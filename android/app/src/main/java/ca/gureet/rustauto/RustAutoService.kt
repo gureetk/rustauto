@@ -209,11 +209,20 @@ class RustAutoService : Service() {
         val encoder = createEncoder(sessionId, handle)
         val source = HostSettings.load(this)
         Log.i(TAG, "Car screen source: $source")
-        val scene = Scene.create(this, source, encoder.layers) { text ->
-            if (activeSession?.id == sessionId) {
-                SessionStatusStore.update { it.copy(carApp = text) }
-            }
-        }
+        val scene = Scene.create(
+            context = this,
+            choice = source,
+            layers = encoder.layers,
+            onCarAppStatus = { text ->
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.update { it.copy(carApp = text) }
+                }
+            },
+            onExitToCar = {
+                Log.i(TAG, "Showing the car's own screen")
+                handle.exitToCar()
+            },
+        )
         return ActiveSession(sessionId, handle, encoder, source, scene)
     }
 
@@ -274,12 +283,21 @@ class RustAutoService : Service() {
             }
         }
 
-        override fun onHeadUnitInfo(name: String, model: String) {
+        override fun onHeadUnitInfo(name: String, model: String, touchWidth: Int, touchHeight: Int) {
             val formatted = listOf(name, model).filter { it.isNotBlank() }.joinToString(" / ")
                 .ifEmpty { "Unknown" }
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
+                    session.scene.onTouchScreen(touchWidth, touchHeight)
                     SessionStatusStore.update { it.copy(headUnit = formatted) }
+                }
+            }
+        }
+
+        override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray) {
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    session.scene.onTouch(action, actionIndex, pointers)
                 }
             }
         }

@@ -14,9 +14,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
-import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -25,20 +23,12 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Paints the turn cards ([NavDisplay]) into a transparent, surface-sized
- * [CanvasLayer] above the car app's map, at the places [OverlayLayout] gives.
- * Painted only when the display or layout changes (about once a second while
- * navigating, as the app updates its distances).
- *
- * [show] is called on the main thread; painting happens on the compositor's
- * GL thread.
+ * Draws the navigation card ([NavDisplay]) at the places [OverlayLayout]
+ * gives: the turn card, the "Then" strip, lanes and the ETA strip as one
+ * card. Part of the car screen's dashboard ([ca.gureet.rustauto.dashboard.DashboardPainter]),
+ * which calls it on the compositor's GL thread.
  */
-class TurnCardPainter : CanvasLayer.Painter {
-    private class Frame(val display: NavDisplay?, val layout: OverlayLayout?)
-
-    private val frame = AtomicReference(Frame(null, null))
-    private val painted = AtomicReference<Frame?>(null)
-
+class TurnCardPainter {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val glyphStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -51,27 +41,14 @@ class TurnCardPainter : CanvasLayer.Painter {
     private val path = Path()
     private val rect = RectF()
 
-    /** Shows [display] laid out by [layout]; null hides the cards. Any thread. */
-    fun show(display: NavDisplay?, layout: OverlayLayout?) {
-        frame.set(Frame(display, layout))
-    }
-
-    override fun needsPaint(): Boolean = painted.get() !== frame.get()
-
-    override fun paint(canvas: Canvas) {
-        val current = frame.get()
-        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        val display = current.display
-        val layout = current.layout
-        if (display != null && layout != null) {
-            try {
-                paintCards(canvas, display, layout)
-            } catch (e: RuntimeException) {
-                // A bad image or text from the app must not stop the video.
-                Log.w(TAG, "turn card paint failed", e)
-            }
+    /** Draws [display] laid out by [layout] over whatever [canvas] holds. */
+    fun draw(canvas: Canvas, display: NavDisplay, layout: OverlayLayout) {
+        try {
+            paintCards(canvas, display, layout)
+        } catch (e: RuntimeException) {
+            // A bad image or text from the app must not stop the video.
+            Log.w(TAG, "turn card paint failed", e)
         }
-        painted.set(current)
     }
 
     private fun paintCards(canvas: Canvas, display: NavDisplay, layout: OverlayLayout) {
@@ -81,14 +58,18 @@ class TurnCardPainter : CanvasLayer.Painter {
 
         val card = layout.turnCard
         val guidance = display.guidance
+        val etaRect = layout.eta
+        val eta = display.eta
+        val etaAttached = card != null && guidance != null && etaRect != null && eta != null
         if (card != null && guidance != null) {
-            val bottom = layout.lanes ?: layout.nextStrip ?: card
+            val bottom = (if (etaAttached) etaRect else null) ?: layout.lanes ?: layout.nextStrip ?: card
             val stack = RectF(card.left.toFloat(), card.top.toFloat(), card.right.toFloat(), bottom.bottom.toFloat())
             drawCardBackground(canvas, stack, cardColor, layout)
 
-            // The strips under the card are a darker shade of it, inside the same rounded shape.
+            // The strips under the card are a darker shade of it, and the ETA
+            // strip is the usual dark card, all inside the same rounded shape.
             val strips = listOfNotNull(layout.nextStrip, layout.lanes)
-            if (strips.isNotEmpty()) {
+            if (strips.isNotEmpty() || etaAttached) {
                 val corner = layout.px(OverlayLayout.CORNER_DP)
                 path.reset()
                 path.addRoundRect(stack, corner, corner, Path.Direction.CW)
@@ -97,6 +78,18 @@ class TurnCardPainter : CanvasLayer.Painter {
                 fill.clearShadowLayer()
                 fill.color = shade(cardColor, STRIP_SHADE)
                 for (strip in strips) canvas.drawRect(rectOf(strip), fill)
+                if (etaAttached && etaRect != null) {
+                    fill.color = CARD
+                    canvas.drawRect(rectOf(etaRect), fill)
+                    fill.color = DIVIDER
+                    canvas.drawRect(
+                        etaRect.left.toFloat(),
+                        etaRect.top.toFloat(),
+                        etaRect.right.toFloat(),
+                        etaRect.top + layout.px(1f).coerceAtLeast(1f),
+                        fill,
+                    )
+                }
                 canvas.restore()
             }
 
@@ -110,9 +103,7 @@ class TurnCardPainter : CanvasLayer.Painter {
             }
         }
 
-        val etaRect = layout.eta
-        val eta = display.eta
-        if (etaRect != null && eta != null) drawEta(canvas, eta, etaRect, layout)
+        if (etaRect != null && eta != null) drawEta(canvas, eta, etaRect, layout, ownCard = !etaAttached)
     }
 
     private fun drawCardBackground(canvas: Canvas, area: RectF, color: Int, layout: OverlayLayout) {
@@ -251,13 +242,17 @@ class TurnCardPainter : CanvasLayer.Painter {
         if (body != null) drawLayout(canvas, body, textLeft, y)
     }
 
-    private fun drawEta(canvas: Canvas, eta: Eta, area: PixelRect, layout: OverlayLayout) {
-        drawCardBackground(canvas, rectOf(area), CARD, layout)
+    /**
+     * One line: time left (in the app's traffic colour), then distance and
+     * arrival. [ownCard] draws a card behind it when it isn't part of the stack.
+     */
+    private fun drawEta(canvas: Canvas, eta: Eta, area: PixelRect, layout: OverlayLayout, ownCard: Boolean) {
+        if (ownCard) drawCardBackground(canvas, rectOf(area), CARD, layout)
         val pad = layout.px(OverlayLayout.PADDING_DP)
-        val width = area.width - 2 * pad
-        if (width <= 0f) return
+        val right = area.right - pad
+        var x = area.left + pad
+        if (right <= x) return
 
-        // Line 1: time left (in the app's traffic colour). Line 2: distance and arrival.
         val primary = eta.remainingTime ?: eta.arrival ?: eta.remainingDistance ?: return
         val rest = when (primary) {
             eta.remainingTime -> listOfNotNull(eta.remainingDistance, eta.arrival)
@@ -268,22 +263,14 @@ class TurnCardPainter : CanvasLayer.Painter {
         text.typeface = Typeface.DEFAULT_BOLD
         text.textSize = layout.px(OverlayLayout.ETA_TIME_TEXT_DP)
         text.color = if (primary == eta.remainingTime) eta.timeColor?.let { readable(it) } ?: Color.WHITE else Color.WHITE
-        val big = text.fontMetrics
-        val bigHeight = big.descent - big.ascent
-        text.textSize = layout.px(OverlayLayout.ETA_DETAIL_TEXT_DP)
-        val small = text.fontMetrics
-        val smallHeight = if (rest.isEmpty()) 0f else small.descent - small.ascent
-        val top = area.top + (area.height - bigHeight - smallHeight) / 2f
-
-        text.textSize = layout.px(OverlayLayout.ETA_TIME_TEXT_DP)
-        canvas.drawText(ellipsize(primary, width), area.left + pad, top - big.ascent, text)
-        if (rest.isEmpty()) return
+        val metrics = text.fontMetrics
+        val baseline = area.top + (area.height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
+        val first = ellipsize(primary, right - x)
+        canvas.drawText(first, x, baseline, text)
+        x += text.measureText(first) + layout.px(10f)
 
         text.typeface = Typeface.DEFAULT
         text.textSize = layout.px(OverlayLayout.ETA_DETAIL_TEXT_DP)
-        val baseline = top + bigHeight - small.ascent
-        var x = area.left + pad
-        val right = area.right - pad
         rest.forEachIndexed { index, part ->
             if (x >= right) return
             val value = if (index == 0) part else " · $part"
@@ -465,6 +452,7 @@ class TurnCardPainter : CanvasLayer.Painter {
         val CARD = Color.rgb(32, 33, 36)
         val SHADOW = Color.argb(110, 0, 0, 0)
         val TEXT_SECONDARY = Color.rgb(189, 193, 198)
+        val DIVIDER = Color.rgb(46, 48, 52)
         val DARK_TEXT = Color.rgb(32, 33, 36)
         val DARK_TEXT_SECONDARY = Color.rgb(60, 64, 67)
 

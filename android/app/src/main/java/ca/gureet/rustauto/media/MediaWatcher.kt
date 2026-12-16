@@ -1,0 +1,236 @@
+package ca.gureet.rustauto.media
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
+import android.service.notification.NotificationListenerService
+import android.util.Log
+import androidx.core.app.NotificationManagerCompat
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** What's playing on the phone, for the car screen's player. */
+data class NowPlaying(
+    /** The media app's name, such as "Spotify". */
+    val appLabel: String,
+    val title: String,
+    /** Artist, or the app's subtitle. */
+    val artist: String,
+    val album: String,
+    /** Album art, already scaled down to at most [MediaWatcher.ART_MAX_PX]. */
+    val art: Bitmap?,
+    val position: PlaybackPosition,
+) {
+    val playing: Boolean get() = position.playing
+}
+
+/**
+ * Empty notification listener. Android only lets an app read other apps'
+ * media sessions (title, art, play/pause) if the user has given it
+ * notification access, which is granted to a listener like this one.
+ * rustauto doesn't read notifications.
+ */
+class MediaListenerService : NotificationListenerService()
+
+/** Notification access, which [MediaWatcher] needs. */
+object MediaAccess {
+    fun component(context: Context): ComponentName = ComponentName(context, MediaListenerService::class.java)
+
+    fun granted(context: Context): Boolean =
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+
+    /** Opens the system screen where the user allows it. */
+    fun settingsIntent(context: Context): Intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, component(context).flattenToString())
+        } else {
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+        }
+}
+
+/**
+ * Follows the phone's active media session (the one playing, else the most
+ * recent) and reports what it plays to [onChange] on the main thread, with
+ * null when there is none or rustauto has no notification access. Also sends
+ * it Play/Pause and Next.
+ *
+ * Main thread only.
+ */
+class MediaWatcher(
+    private val context: Context,
+    private val onChange: (NowPlaying?) -> Unit,
+) {
+    private val main = Handler(Looper.getMainLooper())
+    private val sessions = context.getSystemService(MediaSessionManager::class.java)
+    private var controller: MediaController? = null
+    private var started = false
+    private var artSource: Bitmap? = null
+    private var artScaled: Bitmap? = null
+
+    private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
+        choose(list.orEmpty())
+    }
+
+    private val callback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
+
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            // Another app may have started playing; prefer it.
+            if (state?.state != PlaybackState.STATE_PLAYING) refresh() else publish()
+        }
+
+        override fun onSessionDestroyed() = refresh()
+    }
+
+    /** Starts watching. Returns false without notification access. */
+    fun start(): Boolean {
+        if (started) return true
+        if (!MediaAccess.granted(context)) {
+            Log.i(TAG, "no notification access; the car screen's player stays empty")
+            onChange(null)
+            return false
+        }
+        return try {
+            sessions?.addOnActiveSessionsChangedListener(sessionsListener, MediaAccess.component(context), main)
+            started = true
+            refresh()
+            true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "media sessions not readable", e)
+            onChange(null)
+            false
+        }
+    }
+
+    fun stop() {
+        if (!started) return
+        started = false
+        sessions?.removeOnActiveSessionsChangedListener(sessionsListener)
+        controller?.unregisterCallback(callback)
+        controller = null
+    }
+
+    /** Pauses if playing, plays otherwise. */
+    fun playPause() {
+        val c = controller ?: return
+        when (c.playbackState?.state) {
+            PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> c.transportControls.pause()
+            else -> c.transportControls.play()
+        }
+    }
+
+    fun next() {
+        controller?.transportControls?.skipToNext()
+    }
+
+    private fun refresh() {
+        if (!started) return
+        val list = try {
+            sessions?.getActiveSessions(MediaAccess.component(context)).orEmpty()
+        } catch (e: SecurityException) {
+            Log.w(TAG, "media sessions not readable", e)
+            emptyList()
+        }
+        choose(list)
+    }
+
+    private fun choose(list: List<MediaController>) {
+        if (!started) return
+        // The list is newest first; a playing session beats a paused one.
+        val chosen = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+        val current = controller
+        if (chosen?.sessionToken != current?.sessionToken) {
+            current?.unregisterCallback(callback)
+            controller = chosen
+            chosen?.registerCallback(callback, main)
+            Log.i(TAG, "media session: ${chosen?.packageName ?: "none"}")
+        }
+        publish()
+    }
+
+    private fun publish() {
+        onChange(controller?.let { snapshot(it) })
+    }
+
+    private fun snapshot(c: MediaController): NowPlaying {
+        val meta = c.metadata
+        val state = c.playbackState
+        fun text(vararg keys: String): String =
+            keys.firstNotNullOfOrNull { key -> meta?.getString(key)?.takeIf { it.isNotBlank() } }.orEmpty()
+        val playing = state?.state == PlaybackState.STATE_PLAYING
+        val position = PlaybackPosition(
+            positionMs = state?.position?.coerceAtLeast(0) ?: 0L,
+            updatedAtMs = state?.lastPositionUpdateTime?.takeIf { it > 0 } ?: SystemClock.elapsedRealtime(),
+            speed = state?.playbackSpeed?.takeIf { it > 0f } ?: 1f,
+            playing = playing,
+            durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0) ?: 0L,
+        )
+        return NowPlaying(
+            appLabel = appLabel(c.packageName),
+            title = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
+            artist = text(
+                MediaMetadata.METADATA_KEY_ARTIST,
+                MediaMetadata.METADATA_KEY_ALBUM_ARTIST,
+                MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
+            ),
+            album = text(MediaMetadata.METADATA_KEY_ALBUM),
+            art = art(meta),
+            position = position,
+        )
+    }
+
+    /** The session's art scaled down once, so the car screen never draws a huge bitmap. */
+    private fun art(meta: MediaMetadata?): Bitmap? {
+        val source = meta?.let {
+            it.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+                ?: it.getBitmap(MediaMetadata.METADATA_KEY_ART)
+                ?: it.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        }
+        if (source === artSource) return artScaled
+        artSource = source
+        artScaled = source?.let { scaled(it) }
+        return artScaled
+    }
+
+    private fun scaled(bitmap: Bitmap): Bitmap? = try {
+        val longest = max(bitmap.width, bitmap.height)
+        if (longest <= ART_MAX_PX) {
+            bitmap
+        } else {
+            val ratio = ART_MAX_PX.toFloat() / longest
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
+                (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
+                true,
+            )
+        }
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "album art unusable", e)
+        null
+    }
+
+    private fun appLabel(packageName: String): String = try {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
+    } catch (e: PackageManager.NameNotFoundException) {
+        packageName
+    }
+
+    companion object {
+        private const val TAG = "rustauto"
+        const val ART_MAX_PX = 320
+    }
+}

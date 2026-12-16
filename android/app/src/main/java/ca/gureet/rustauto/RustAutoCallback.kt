@@ -8,7 +8,19 @@ package ca.gureet.rustauto
  */
 interface RustAutoCallback {
     fun onStateChanged(state: String)
-    fun onHeadUnitInfo(name: String, model: String)
+    /**
+     * The head unit described itself. [touchWidth] x [touchHeight] is its
+     * touch screen, in the coordinates [onTouch] uses; 0 x 0 without one.
+     */
+    fun onHeadUnitInfo(name: String, model: String, touchWidth: Int, touchHeight: Int)
+
+    /**
+     * A touch on the car screen. [action] is the head unit's action (0 press,
+     * 1 release, 2 drag, 5 and 6 another finger down and up), [actionIndex]
+     * the finger it's about, and [pointers] every finger down, packed as id,
+     * x, y.
+     */
+    fun onTouch(action: Int, actionIndex: Int, pointers: IntArray)
     /**
      * Video focus was granted. [marginWidth] and [marginHeight] are the
      * pixels the head unit crops (half on each side); [dpi] is its screen

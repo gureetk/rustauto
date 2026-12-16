@@ -22,6 +22,7 @@ use bytes::Bytes;
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
+use crate::input::{self, InputMessage, TouchInput};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
 use crate::video::{VideoChannel, VideoRejectReason};
@@ -133,6 +134,10 @@ pub enum SessionInput {
         /// `false` to send as `AV_MEDIA_WITH_TIMESTAMP_INDICATION` consuming one credit.
         codec_config: bool,
     },
+    /// Ask the head unit to show its own screen instead of rustauto's (the
+    /// rail's exit button). The head unit answers with video focus loss, and
+    /// gives focus back when the driver picks Android Auto again.
+    ExitToNative,
 }
 
 /// Reason a session ended.
@@ -281,6 +286,9 @@ pub enum SessionEvent {
         /// Why the frame was rejected.
         reason: VideoRejectReason,
     },
+    /// A touch on the head unit's screen, in its touch screen's coordinates
+    /// ([`HeadUnitInfo::touch_screen`]).
+    Touch(TouchInput),
     /// The session closed for the given [`CloseCause`].
     Closed(CloseCause),
 }
@@ -486,6 +494,19 @@ pub struct ChannelInfo {
     pub kind: ChannelType,
     /// Video configurations advertised on this channel (populated for video channels).
     pub video_configs: Vec<VideoConfigInfo>,
+    /// Touch screen size advertised on an input channel, if it has one.
+    pub touch_screen: Option<TouchScreenSize>,
+}
+
+/// Size of the head unit's touch screen coordinate space, from its input
+/// channel's `touch_screen_config`. Usually the visible part of the video
+/// (the stream minus its margins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TouchScreenSize {
+    /// Width in touch coordinates.
+    pub width: u32,
+    /// Height in touch coordinates.
+    pub height: u32,
 }
 
 /// Plain Rust summary parsed from the head unit's `SERVICE_DISCOVERY_RESPONSE`.
@@ -524,6 +545,15 @@ impl HeadUnitInfo {
         self.channels
             .iter()
             .find(|ch| matches!(ch.kind, ChannelType::Video))
+    }
+
+    /// Returns the touch screen size of the first input channel that has one.
+    #[must_use]
+    pub fn touch_screen(&self) -> Option<TouchScreenSize> {
+        self.channels
+            .iter()
+            .filter(|ch| matches!(ch.kind, ChannelType::Input))
+            .find_map(|ch| ch.touch_screen)
     }
 
     /// Returns the video configs of the first advertised video channel, or an
@@ -666,6 +696,69 @@ impl Session {
                 timestamp_us,
                 codec_config,
             } => self.handle_video_frame(data, timestamp_us, codec_config),
+            SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
+        }
+    }
+
+    fn handle_exit_to_native(&mut self) -> Vec<SessionOutput> {
+        if self.state != SessionState::Ready {
+            tracing::debug!(state = %self.state, "ignoring exit to the car's screen before Ready");
+            return Vec::new();
+        }
+        match self
+            .video
+            .as_ref()
+            .and_then(VideoChannel::native_focus_request)
+        {
+            Some(msg) => {
+                tracing::info!("asking the head unit to show its own screen");
+                vec![SessionOutput::Send(msg)]
+            }
+            None => {
+                tracing::debug!("ignoring exit to the car's screen while video is not focused");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Whether `channel` is an open input channel.
+    fn is_open_input(&self, channel: u8) -> bool {
+        self.channels.get(&channel).is_some_and(|ch| {
+            ch.state == ChannelState::Open && matches!(ch.kind, ChannelType::Input)
+        })
+    }
+
+    /// Handles a message on an open input channel. A bad touch from the head
+    /// unit is logged and dropped; it never closes the session.
+    fn handle_input_message(channel: u8, payload: &[u8]) -> Vec<SessionOutput> {
+        match input::decode(payload) {
+            Ok(InputMessage::Touch(touch)) => {
+                vec![SessionOutput::Event(SessionEvent::Touch(touch))]
+            }
+            Ok(InputMessage::Buttons { keys }) => {
+                tracing::debug!(channel, keys, "ignoring button events (no keys bound)");
+                Vec::new()
+            }
+            Ok(InputMessage::BindingResponse { status }) => {
+                if status == wifi::status::Enum::Ok as i32 {
+                    tracing::info!(channel, "input binding accepted");
+                } else {
+                    tracing::warn!(channel, status, "head unit refused the input binding");
+                }
+                Vec::new()
+            }
+            Ok(InputMessage::Unknown { id }) => {
+                tracing::debug!(
+                    channel,
+                    id = format_args!("0x{id:04x}"),
+                    "ignoring unknown input message"
+                );
+                Vec::new()
+            }
+            Err(err) => {
+                tracing::warn!(channel, error = %err, "dropping malformed input message");
+                Vec::new()
+            }
         }
     }
 
@@ -1016,6 +1109,9 @@ impl Session {
             {
                 return self.handle_video_message(&msg.payload);
             }
+            if self.is_open_input(msg.channel) {
+                return Ok(Self::handle_input_message(msg.channel, &msg.payload));
+            }
             let id = peek_msg_id(&msg.payload)?;
             tracing::debug!(
                 channel = msg.channel,
@@ -1066,11 +1162,20 @@ impl Session {
 
                 let mut outputs = Vec::new();
                 let is_video = matches!(tracked.kind, ChannelType::Video);
+                let is_input = matches!(tracked.kind, ChannelType::Input);
                 if resp.status == wifi::status::Enum::Ok as i32 {
                     tracked.state = ChannelState::Open;
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelOpened {
                         channel: msg.channel,
                     }));
+                    if is_input {
+                        outputs.push(SessionOutput::Send(OutgoingMessage {
+                            channel: msg.channel,
+                            flags: MessageFlags::new(false, true),
+                            priority: Priority::Input,
+                            payload: input::binding_request(),
+                        }));
+                    }
                     if is_video && self.video.is_none() {
                         let configs = self
                             .head_unit
@@ -1142,8 +1247,9 @@ impl Session {
         require_encrypted(self.state, &msg)?;
 
         // Route channel-specific non-control messages on the video channel to
-        // `VideoChannel`; log and ignore other non-control channels (audio,
-        // input, sensor) rather than mis-decoding overlapping channel-local ids.
+        // `VideoChannel` and input channels to the touch handler; log and ignore
+        // other non-control channels (audio, sensor) rather than mis-decoding
+        // overlapping channel-local ids.
         if msg.channel != CONTROL_CHANNEL_ID && !msg.flags.control {
             if self
                 .video
@@ -1151,6 +1257,9 @@ impl Session {
                 .is_some_and(|v| v.channel() == msg.channel)
             {
                 return self.handle_video_message(&msg.payload);
+            }
+            if self.is_open_input(msg.channel) {
+                return Ok(Self::handle_input_message(msg.channel, &msg.payload));
             }
             let id = peek_msg_id(&msg.payload)?;
             tracing::debug!(
@@ -1465,10 +1574,19 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
         }
         let fields = raw_fields.get(index).map_or(&[][..], Vec::as_slice);
         let (kind, video_configs) = parse_channel_descriptor(desc, fields);
+        let touch_screen = desc
+            .input_channel
+            .as_ref()
+            .and_then(|input| input.touch_screen_config.as_ref())
+            .map(|cfg| TouchScreenSize {
+                width: cfg.width,
+                height: cfg.height,
+            });
         channels.push(ChannelInfo {
             id,
             kind,
             video_configs,
+            touch_screen,
         });
     }
 

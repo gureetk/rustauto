@@ -42,6 +42,16 @@ class SessionHandle(initialHandle: Long = 0L) {
         }
     }
 
+    /** Shows the car's own screen; see [RustAuto.nativeExitToCar]. */
+    fun exitToCar() {
+        lock.read {
+            val handle = rawHandle
+            if (handle != 0L) {
+                RustAuto.nativeExitToCar(handle)
+            }
+        }
+    }
+
     /**
      * Sets the native handle once `nativeStartTcp`/`nativeStartUsb` returns.
      *

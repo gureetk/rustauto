@@ -19,14 +19,14 @@ data class OverlayParts(
 }
 
 /**
- * Where the turn cards go on a car screen, in pixels of the car app's surface
- * (origin at its top left), and which part of the map they leave clear.
+ * Where the navigation card goes, in pixels of the car app's surface (origin
+ * at its top left): the turn card, then the "Then" strip, the lane image and
+ * the ETA strip, stacked as one card in the map's top corner.
  *
- * Sizes are in dp and scaled by the head unit's dpi, so the cards are the same
- * physical size on every screen. On a landscape screen the cards are a column
- * on the left, like Android Auto's; on a portrait screen the turn card spans
- * the top and the ETA card the bottom. Card heights are fixed, so the layout
- * (and the area reported to the app) doesn't jump as the text changes.
+ * Sizes are in dp scaled by the head unit's dpi. [scale] grows the card on
+ * wide or large screens and shrinks it a little when the map is narrow
+ * (split screen on an 800x480 head unit). Heights are fixed, so the card
+ * (and the map area reported to the app) doesn't jump as text changes.
  *
  * Pure Kotlin, unit tested on the JVM.
  */
@@ -37,17 +37,23 @@ data class OverlayLayout(
     val nextStrip: PixelRect?,
     val lanes: PixelRect?,
     val eta: PixelRect?,
-    /**
-     * The part of the surface the cards don't cover. Sent to the app as its
-     * visible and stable area, so it keeps the vehicle and route in view.
-     */
-    val unobstructed: PixelRect,
+    /** Multiplies every size: the screen's UI scale, times [COMPACT_SCALE] for the compact card. */
+    val scale: Float = 1f,
 ) {
-    /** [value] dp in pixels. */
-    fun px(value: Float): Float = value * density
+    /** [value] dp in pixels at this card's [scale]. */
+    fun px(value: Float): Float = value * density * scale
+
+    /** The whole card, or null when nothing shows. */
+    val bounds: PixelRect?
+        get() {
+            val parts = listOfNotNull(turnCard, nextStrip, lanes, eta)
+            val first = parts.firstOrNull() ?: return null
+            val bottom = parts.maxOf { it.bottom }
+            return PixelRect(first.left, first.top, first.width, bottom - first.top)
+        }
 
     companion object {
-        /** Gap between the cards and the screen edge or the map. */
+        /** Gap between the card and the edge of the map. */
         const val MARGIN_DP = 8f
         const val PADDING_DP = 12f
         const val CORNER_DP = 12f
@@ -66,43 +72,43 @@ data class OverlayLayout(
         const val LANES_HEIGHT_DP = 40f
         const val LANES_IMAGE_DP = 32f
 
-        const val ETA_HEIGHT_DP = 64f
-        const val ETA_TIME_TEXT_DP = 24f
+        const val ETA_HEIGHT_DP = 40f
+        const val ETA_TIME_TEXT_DP = 20f
         const val ETA_DETAIL_TEXT_DP = 16f
+
+        /** Card width at scale 1; the compact card is this times [COMPACT_SCALE]. */
+        const val CARD_WIDTH_DP = 272f
+
+        /** Size of the compact card, used when the map is narrower than [COMPACT_BELOW_DP]. */
+        const val COMPACT_SCALE = 0.85f
+        const val COMPACT_BELOW_DP = 560f
 
         /** Turn card height: padding around the icon or the distance plus two lines of road. */
         val TURN_CARD_HEIGHT_DP: Float =
             2 * PADDING_DP + max(ICON_DP, DISTANCE_LINE_DP + ROAD_LINES * ROAD_LINE_DP)
 
-        private const val COLUMN_FRACTION = 0.36f
-        private const val COLUMN_MIN_DP = 220f
-        private const val COLUMN_MAX_DP = 360f
-        private const val COLUMN_MAX_FRACTION = 0.45f
+        /** Nothing to show. */
+        fun empty(density: Float): OverlayLayout = OverlayLayout(density, null, null, null, null)
 
         /**
-         * Lays out [parts] on a [width] x [height] pixel surface at [dpi].
-         * When the screen is too short for everything, the lanes go first,
-         * then the "Then" strip, then the ETA card.
+         * Stacks [parts] into one card whose top left is ([left], [top]),
+         * at most [maxWidth] wide and ending above [maxBottom], with every
+         * size multiplied by [scale]. When there isn't room for everything,
+         * the lanes go first, then the "Then" strip, then the ETA. The turn
+         * card always stays.
          */
-        fun compute(width: Int, height: Int, dpi: Int, parts: OverlayParts): OverlayLayout {
-            val w = width.coerceAtLeast(1)
-            val h = height.coerceAtLeast(1)
-            val density = dpi.coerceAtLeast(1) / 160f
-            val full = PixelRect(0, 0, w, h)
-            if (!parts.any) return OverlayLayout(density, null, null, null, null, full)
-
-            fun px(dp: Float): Int = (dp * density).roundToInt()
-            val margin = px(MARGIN_DP)
-            val landscape = w >= h
-            val columnWidth = if (landscape) {
-                val widthDp = w / density
-                val columnDp = (widthDp * COLUMN_FRACTION)
-                    .coerceIn(COLUMN_MIN_DP, COLUMN_MAX_DP)
-                    .coerceAtMost(widthDp * COLUMN_MAX_FRACTION)
-                px(columnDp)
-            } else {
-                w - 2 * margin
-            }.coerceIn(1, w)
+        fun stack(
+            left: Int,
+            top: Int,
+            maxWidth: Int,
+            maxBottom: Int,
+            density: Float,
+            parts: OverlayParts,
+            scale: Float = 1f,
+        ): OverlayLayout {
+            if (!parts.any) return OverlayLayout(density, null, null, null, null, scale)
+            fun px(dp: Float): Int = (dp * density * scale).roundToInt()
+            val width = px(CARD_WIDTH_DP).coerceAtMost(maxWidth).coerceAtLeast(1)
 
             val cardHeight = px(TURN_CARD_HEIGHT_DP)
             val nextHeight = px(NEXT_HEIGHT_DP)
@@ -112,31 +118,22 @@ data class OverlayLayout(
             var showNext = parts.guidance && parts.next
             var showLanes = parts.guidance && parts.lanes
             var showEta = parts.eta
-            fun stackBottom(): Int = margin +
+            fun bottom(): Int = top +
                 (if (parts.guidance) cardHeight else 0) +
                 (if (showNext) nextHeight else 0) +
-                (if (showLanes) lanesHeight else 0)
-            val etaTop = h - margin - etaHeight
-            fun fits(): Boolean = !parts.guidance || !showEta || stackBottom() + margin <= etaTop
-            if (!fits()) showLanes = false
-            if (!fits()) showNext = false
-            if (!fits()) showEta = false
+                (if (showLanes) lanesHeight else 0) +
+                (if (showEta) etaHeight else 0)
+            if (bottom() > maxBottom) showLanes = false
+            if (bottom() > maxBottom) showNext = false
+            if (bottom() > maxBottom && parts.guidance) showEta = false
 
-            var y = margin
-            val turnCard = if (parts.guidance) PixelRect(margin, y, columnWidth, cardHeight).also { y = it.bottom } else null
-            val nextStrip = if (showNext) PixelRect(margin, y, columnWidth, nextHeight).also { y = it.bottom } else null
-            val lanes = if (showLanes) PixelRect(margin, y, columnWidth, lanesHeight).also { y = it.bottom } else null
-            val eta = if (showEta) PixelRect(margin, etaTop.coerceAtLeast(0), columnWidth, etaHeight) else null
-
-            val unobstructed = if (landscape) {
-                val left = (margin + columnWidth + margin).coerceAtMost(w - 1)
-                PixelRect(left, 0, w - left, h)
-            } else {
-                val top = if (turnCard != null) (y + margin).coerceAtMost(h - 1) else 0
-                val bottom = if (eta != null) eta.top - margin else h
-                PixelRect(0, top, w, (bottom - top).coerceAtLeast(1))
-            }
-            return OverlayLayout(density, turnCard, nextStrip, lanes, eta, unobstructed)
+            var y = top
+            fun next(height: Int): PixelRect = PixelRect(left, y, width, height).also { y = it.bottom }
+            val turnCard = if (parts.guidance) next(cardHeight) else null
+            val nextStrip = if (showNext) next(nextHeight) else null
+            val lanes = if (showLanes) next(lanesHeight) else null
+            val eta = if (showEta) next(etaHeight) else null
+            return OverlayLayout(density, turnCard, nextStrip, lanes, eta, scale)
         }
     }
 }

@@ -4,88 +4,71 @@ import ca.gureet.rustauto.compositor.PixelRect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayLayoutTest {
     private val everything = OverlayParts(guidance = true, next = true, lanes = true, eta = true)
 
     @Test
-    fun nothingToShowLeavesTheWholeSurfaceClear() {
-        val layout = OverlayLayout.compute(800, 480, 160, OverlayParts(guidance = false))
+    fun nothingToShowHasNoCard() {
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, OverlayParts(guidance = false), scale = 1f)
         assertNull(layout.turnCard)
         assertNull(layout.eta)
-        assertEquals(PixelRect(0, 0, 800, 480), layout.unobstructed)
+        assertNull(layout.bounds)
     }
 
     @Test
-    fun dhuLandscapePutsTheCardsInALeftColumn() {
-        val layout = OverlayLayout.compute(800, 480, 160, everything)
-        assertEquals(PixelRect(8, 8, 288, 108), layout.turnCard)
-        assertEquals(PixelRect(8, 116, 288, 40), layout.nextStrip)
-        assertEquals(PixelRect(8, 156, 288, 40), layout.lanes)
-        assertEquals(PixelRect(8, 408, 288, 64), layout.eta)
-        // The map gets everything right of the column.
-        assertEquals(PixelRect(304, 0, 496, 480), layout.unobstructed)
+    fun stacksTurnThenLanesAndEtaAsOneCard() {
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, everything, scale = 1f)
+        assertEquals(PixelRect(8, 8, 272, 108), layout.turnCard)
+        assertEquals(PixelRect(8, 116, 272, 40), layout.nextStrip)
+        assertEquals(PixelRect(8, 156, 272, 40), layout.lanes)
+        assertEquals(PixelRect(8, 196, 272, 40), layout.eta)
+        assertEquals(PixelRect(8, 8, 272, 228), layout.bounds)
+    }
+
+    @Test
+    fun compactCardIsSmallerEverywhere() {
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, everything, scale = OverlayLayout.COMPACT_SCALE)
+        assertEquals(PixelRect(8, 8, 231, 92), layout.turnCard)
+        assertEquals(PixelRect(8, 100, 231, 34), layout.nextStrip)
+        assertEquals(PixelRect(8, 168, 231, 34), layout.eta)
+        assertEquals(0.85f * 30f, layout.px(OverlayLayout.DISTANCE_TEXT_DP), 0.001f)
     }
 
     @Test
     fun cardsKeepTheirPhysicalSizeOnDenseScreens() {
-        val layout = OverlayLayout.compute(1920, 720, 240, everything)
-        // 360 dp column at 1.5 px/dp, 8 dp margins.
-        assertEquals(PixelRect(12, 12, 540, 162), layout.turnCard)
-        assertEquals(PixelRect(564, 0, 1356, 720), layout.unobstructed)
+        val layout = OverlayLayout.stack(12, 12, 1000, 700, 1.5f, everything, scale = 1f)
+        assertEquals(PixelRect(12, 12, 408, 162), layout.turnCard)
     }
 
     @Test
-    fun theColumnNeverTakesMoreThanAboutHalfOfANarrowScreen() {
-        val layout = OverlayLayout.compute(800, 480, 240, everything)
-        val card = layout.turnCard
-        assertNotNull(card)
-        assertEquals(330, card!!.width)
-        assertEquals(354, layout.unobstructed.left)
+    fun narrowMapsLimitTheWidth() {
+        val layout = OverlayLayout.stack(8, 8, 200, 472, 1f, everything, scale = OverlayLayout.COMPACT_SCALE)
+        assertEquals(200, layout.turnCard!!.width)
     }
 
     @Test
-    fun shortScreensDropLanesThenNextStepBeforeTheEta() {
-        val layout = OverlayLayout.compute(800, 320, 240, everything)
-        assertNotNull(layout.turnCard)
-        assertNull(layout.lanes)
-        assertNull(layout.nextStrip)
-        assertNotNull(layout.eta)
+    fun shortMapsDropLanesThenNextStepBeforeTheEta() {
+        val noLanes = OverlayLayout.stack(8, 8, 400, 200, 1f, everything, scale = 1f)
+        assertNull(noLanes.lanes)
+        assertNotNull(noLanes.nextStrip)
+        assertNotNull(noLanes.eta)
+
+        val noNext = OverlayLayout.stack(8, 8, 400, 160, 1f, everything, scale = 1f)
+        assertNull(noNext.lanes)
+        assertNull(noNext.nextStrip)
+        assertEquals(PixelRect(8, 116, 272, 40), noNext.eta)
+
+        val turnOnly = OverlayLayout.stack(8, 8, 400, 120, 1f, everything, scale = 1f)
+        assertNotNull(turnOnly.turnCard)
+        assertNull(turnOnly.eta)
     }
 
     @Test
-    fun veryShortScreensKeepOnlyTheTurnCard() {
-        val layout = OverlayLayout.compute(800, 240, 240, everything)
-        assertNotNull(layout.turnCard)
-        assertNull(layout.nextStrip)
-        assertNull(layout.lanes)
-        assertNull(layout.eta)
-    }
-
-    @Test
-    fun portraitStacksCardsTopAndBottom() {
-        val layout = OverlayLayout.compute(720, 1280, 240, OverlayParts(guidance = true, next = true, eta = true))
-        assertEquals(PixelRect(12, 12, 696, 162), layout.turnCard)
-        assertEquals(PixelRect(12, 174, 696, 60), layout.nextStrip)
-        assertNull(layout.lanes)
-        assertEquals(PixelRect(12, 1172, 696, 96), layout.eta)
-        assertEquals(PixelRect(0, 246, 720, 914), layout.unobstructed)
-    }
-
-    @Test
-    fun etaAloneStillReservesTheColumn() {
-        val layout = OverlayLayout.compute(800, 480, 160, OverlayParts(guidance = false, eta = true))
+    fun etaAloneIsAStripOfItsOwn() {
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, OverlayParts(guidance = false, eta = true), scale = 1f)
         assertNull(layout.turnCard)
-        assertEquals(PixelRect(8, 408, 288, 64), layout.eta)
-        assertEquals(PixelRect(304, 0, 496, 480), layout.unobstructed)
-    }
-
-    @Test
-    fun tinySurfacesDoNotProduceEmptyAreas() {
-        val layout = OverlayLayout.compute(16, 16, 640, everything)
-        assertTrue(layout.unobstructed.width >= 1)
-        assertTrue(layout.unobstructed.height >= 1)
+        assertEquals(PixelRect(8, 8, 272, 40), layout.eta)
     }
 }

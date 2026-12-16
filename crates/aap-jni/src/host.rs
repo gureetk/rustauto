@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::error::{TlsError, TransportError};
 use aap_core::framing;
+pub use aap_core::input::{TouchAction, TouchInput, TouchPointer};
 use aap_core::runner::{
     CommandSender, SessionObserver, command_channel, run_session_with_observer_and_commands,
 };
@@ -300,8 +301,10 @@ pub struct VideoStart {
 pub trait HostEvents: Send + 'static {
     /// Session transitioned to a new state (e.g. `"Ready"`, `"Closed"`).
     fn on_state_changed(&mut self, state: &str);
-    /// Head unit completed service discovery.
-    fn on_head_unit_info(&mut self, name: &str, model: &str);
+    /// Head unit completed service discovery. `touch_width` and
+    /// `touch_height` are its touch screen's coordinate space, or 0 if it
+    /// advertised no touch screen.
+    fn on_head_unit_info(&mut self, name: &str, model: &str, touch_width: u32, touch_height: u32);
     /// Video focus was granted and `START_INDICATION` was sent.
     fn on_video_started(&mut self, video: &VideoStart);
     /// Producer must supply a keyframe (IDR), preceded by codec config if needed.
@@ -312,6 +315,8 @@ pub trait HostEvents: Send + 'static {
     fn on_video_window(&mut self, available: u32);
     /// A submitted video frame was rejected without closing the session.
     fn on_frame_rejected(&mut self, reason: &str);
+    /// A touch on the head unit's screen, in its touch screen's coordinates.
+    fn on_touch(&mut self, touch: &TouchInput);
     /// Session ended permanently with a human-readable cause.
     fn on_closed(&mut self, cause: &str);
 }
@@ -584,6 +589,21 @@ impl SessionHost {
             .map_err(|_| HostError::SessionClosed)
     }
 
+    /// Asks the head unit to show its own screen (the rail's exit button).
+    /// Ignored unless video is streaming. Non-blocking.
+    pub fn exit_to_native(&self) -> Result<(), HostError> {
+        let sender = {
+            let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.clone()
+        };
+        let Some(sender) = sender else {
+            return Err(HostError::SessionClosed);
+        };
+        sender
+            .send(SessionInput::ExitToNative)
+            .map_err(|_| HostError::SessionClosed)
+    }
+
     /// Requests a graceful local shutdown (identical to `rustauto-desk`'s
     /// `Ctrl+C` path). Non-blocking and idempotent.
     pub fn stop(&self) {
@@ -691,7 +711,23 @@ fn dispatch_session_event<E: HostEvents>(
                 info.name,
                 info.model
             );
-            events.on_head_unit_info(&info.name, &info.model);
+            let touch = info.touch_screen();
+            match touch {
+                Some(size) => tracing::info!(
+                    width = size.width,
+                    height = size.height,
+                    "head unit touch screen: {}x{}",
+                    size.width,
+                    size.height
+                ),
+                None => tracing::info!("head unit advertised no touch screen"),
+            }
+            events.on_head_unit_info(
+                &info.name,
+                &info.model,
+                touch.map_or(0, |t| t.width),
+                touch.map_or(0, |t| t.height),
+            );
         }
         SessionEvent::ChannelOpened { channel } => {
             tracing::info!(channel, "channel {channel} opened");
@@ -744,6 +780,14 @@ fn dispatch_session_event<E: HostEvents>(
             let text = reason.to_string();
             tracing::warn!(reason = %text, "video frame rejected: {text}");
             events.on_frame_rejected(&text);
+        }
+        SessionEvent::Touch(touch) => {
+            tracing::debug!(
+                action = ?touch.action,
+                pointers = touch.pointers.len(),
+                "touch from head unit"
+            );
+            events.on_touch(&touch);
         }
         SessionEvent::Closed(cause) => {
             if !*closed_sent {

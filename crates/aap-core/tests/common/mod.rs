@@ -540,10 +540,17 @@ impl<S: Read + Write> FakeHeadUnit<S> {
         }
     }
 
+    /// Receives the next control message, skipping the phone's key
+    /// `BINDING_REQUEST` on the input channel.
     pub fn recv_control(&mut self) -> (Message, ControlMessage) {
-        let msg = self.recv_message();
-        let decoded = control::decode(&msg.payload).expect("HU decode control message");
-        (msg, decoded)
+        loop {
+            let msg = self.recv_message();
+            if msg.channel == CH_INPUT && !msg.flags.control {
+                continue;
+            }
+            let decoded = control::decode(&msg.payload).expect("HU decode control message");
+            return (msg, decoded);
+        }
     }
 
     /// Receives the next AV message on `expected_channel`, answering any
@@ -551,6 +558,11 @@ impl<S: Read + Write> FakeHeadUnit<S> {
     pub fn recv_av(&mut self, expected_channel: u8) -> (Message, AvMessage, Vec<Frame>) {
         loop {
             let (msg, frames) = self.recv_message_with_wire_frames();
+            // The phone sends its key BINDING_REQUEST once the input channel
+            // opens; AV tests don't care about it.
+            if msg.channel == CH_INPUT && expected_channel != CH_INPUT {
+                continue;
+            }
             if msg.channel == CONTROL_CHANNEL_ID {
                 if let Ok(ControlMessage::PingRequest(req)) = control::decode(&msg.payload) {
                     self.send_control(

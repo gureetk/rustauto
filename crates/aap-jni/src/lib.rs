@@ -53,7 +53,9 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::vm::JavaVM;
 use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
 
-use crate::host::{HostConfig, HostEvents, IdentityStore, SessionHost, VideoStart};
+use crate::host::{
+    HostConfig, HostEvents, IdentityStore, SessionHost, TouchInput, TouchPointer, VideoStart,
+};
 
 /// Return codes for `nativeSubmitVideo`.
 const SUBMIT_OK: jint = 0;
@@ -90,6 +92,20 @@ fn handle_to_ptr(handle: jlong) -> Option<*mut SessionHost> {
 
 fn clamp_u32_to_jint(value: u32) -> jint {
     jint::try_from(value).unwrap_or(jint::MAX)
+}
+
+/// Flattens touch pointers into `[id, x, y, id, x, y, ...]` for one `int[]`.
+fn pack_pointers(pointers: &[TouchPointer]) -> Vec<jint> {
+    pointers
+        .iter()
+        .flat_map(|p| {
+            [
+                clamp_u32_to_jint(p.id),
+                clamp_u32_to_jint(p.x),
+                clamp_u32_to_jint(p.y),
+            ]
+        })
+        .collect()
 }
 
 /// Bridges [`HostEvents`] to a Kotlin `ca.gureet.rustauto.RustAutoCallback`
@@ -157,15 +173,39 @@ impl HostEvents for JniEvents {
         });
     }
 
-    fn on_head_unit_info(&mut self, name: &str, model: &str) {
+    fn on_head_unit_info(&mut self, name: &str, model: &str, touch_width: u32, touch_height: u32) {
         self.invoke("onHeadUnitInfo", |env, cb| {
             let jname = JString::from_str(env, name)?;
             let jmodel = JString::from_str(env, model)?;
             env.call_method(
                 cb,
                 jni_str!("onHeadUnitInfo"),
-                jni_sig!((name: JString, model: JString) -> void),
-                &[JValue::Object(&jname), JValue::Object(&jmodel)],
+                jni_sig!((name: JString, model: JString, touch_width: jint, touch_height: jint) -> void),
+                &[
+                    JValue::Object(&jname),
+                    JValue::Object(&jmodel),
+                    JValue::Int(clamp_u32_to_jint(touch_width)),
+                    JValue::Int(clamp_u32_to_jint(touch_height)),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_touch(&mut self, touch: &TouchInput) {
+        self.invoke("onTouch", |env, cb| {
+            let packed = pack_pointers(&touch.pointers);
+            let array = env.new_int_array(packed.len())?;
+            array.set_region(env, 0, &packed)?;
+            env.call_method(
+                cb,
+                jni_str!("onTouch"),
+                jni_sig!((action: jint, action_index: jint, pointers: jint[]) -> void),
+                &[
+                    JValue::Int(touch.action.to_wire()),
+                    JValue::Int(clamp_u32_to_jint(touch.action_index)),
+                    JValue::Object(&array),
+                ],
             )?;
             Ok(())
         });
@@ -612,6 +652,26 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStop<'caller>(
             // freed by `nativeRelease`. `SessionHost::stop` takes `&self`.
             let host = unsafe { &*ptr };
             host.stop();
+        }
+    }));
+}
+
+/// Asks the head unit to show its own screen instead of rustauto's.
+/// Non-blocking; ignored unless video is streaming.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeExitToCar<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. `SessionHost::exit_to_native` takes `&self`.
+            let host = unsafe { &*ptr };
+            if host.exit_to_native().is_err() {
+                tracing::debug!("exit to the car's screen ignored: session closed");
+            }
         }
     }));
 }

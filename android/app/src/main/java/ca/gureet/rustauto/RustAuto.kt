@@ -56,6 +56,13 @@ object RustAuto {
     external fun nativeStop(handle: Long)
 
     /**
+     * Asks the head unit to show its own screen (the "exit" button on the
+     * rail). The session stays connected; the car's Android Auto icon brings
+     * it back. Same threading rules as [nativeStop].
+     */
+    external fun nativeExitToCar(handle: Long)
+
+    /**
      * Frees the native handle exactly once. Callers must ensure no concurrent
      * [nativeSubmitVideo] or [nativeStop] call is in flight for [handle].
      */

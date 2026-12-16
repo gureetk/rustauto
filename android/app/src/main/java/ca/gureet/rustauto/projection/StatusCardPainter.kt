@@ -7,6 +7,7 @@ import android.graphics.Typeface
 import android.text.TextPaint
 import android.text.TextUtils
 import ca.gureet.rustauto.compositor.CanvasLayer
+import ca.gureet.rustauto.compositor.PixelRect
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -15,9 +16,9 @@ import java.util.concurrent.atomic.AtomicReference
  * looking at a black screen. Painted only when the text changes.
  */
 class StatusCardPainter : CanvasLayer.Painter {
-    private data class Text(val title: String, val message: String, val problem: Boolean)
+    private data class Text(val title: String, val message: String, val problem: Boolean, val area: PixelRect?)
 
-    private val text = AtomicReference(Text("rustauto", "", false))
+    private val text = AtomicReference(Text("rustauto", "", false, null))
     private val painted = AtomicReference<Text?>(null)
 
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -31,23 +32,32 @@ class StatusCardPainter : CanvasLayer.Painter {
 
     /** Sets what the card says. Any thread. */
     fun show(title: String, message: String, problem: Boolean = false) {
-        text.set(Text(title, message, problem))
+        text.updateAndGet { it.copy(title = title, message = message, problem = problem) }
+    }
+
+    /** Centres the text in [area] (the map, beside rustauto's rail and player); null for the whole card. */
+    fun setArea(area: PixelRect?) {
+        text.updateAndGet { it.copy(area = area) }
     }
 
     override fun needsPaint(): Boolean = painted.get() != text.get()
 
     override fun paint(canvas: Canvas) {
         val current = text.get()
-        val w = canvas.width.toFloat()
-        val h = canvas.height.toFloat()
         canvas.drawColor(BACKGROUND)
+        val area = current.area
+        val left = area?.left?.toFloat() ?: 0f
+        val top = area?.top?.toFloat() ?: 0f
+        val w = area?.width?.toFloat() ?: canvas.width.toFloat()
+        val h = area?.height?.toFloat() ?: canvas.height.toFloat()
+        val cx = left + w / 2f
 
         titlePaint.textSize = (h * 0.09f).coerceAtLeast(20f)
-        canvas.drawText(fit(current.title, titlePaint, w), w / 2f, h * 0.45f, titlePaint)
+        canvas.drawText(fit(current.title, titlePaint, w), cx, top + h * 0.45f, titlePaint)
 
         messagePaint.color = if (current.problem) PROBLEM else Color.LTGRAY
         messagePaint.textSize = (h * 0.055f).coerceAtLeast(14f)
-        canvas.drawText(fit(current.message, messagePaint, w), w / 2f, h * 0.58f, messagePaint)
+        canvas.drawText(fit(current.message, messagePaint, w), cx, top + h * 0.58f, messagePaint)
 
         painted.set(current)
     }

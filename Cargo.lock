@@ -37,6 +37,7 @@ dependencies = [
  "aap-proto",
  "bytes",
  "jni",
+ "prost",
  "rustls",
  "thiserror",
  "tracing",

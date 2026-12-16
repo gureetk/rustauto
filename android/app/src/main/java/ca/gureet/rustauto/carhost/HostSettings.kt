@@ -2,6 +2,9 @@ package ca.gureet.rustauto.carhost
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.SharedPreferences
+import ca.gureet.rustauto.dashboard.DashboardMode
+import ca.gureet.rustauto.dashboard.PlayerPosition
 
 /** What the car screen shows during a session. */
 sealed interface VideoSourceChoice {
@@ -13,17 +16,25 @@ sealed interface VideoSourceChoice {
 }
 
 /**
- * The user's choice of navigation app, kept in shared preferences. With no
- * choice saved, the first installed navigation app is used (Vela Maps if it's
- * there), and the test pattern if there are none.
+ * The car screen's settings, kept in shared preferences: the navigation app,
+ * where the full-screen mini player goes, and whether the map was last full
+ * screen.
+ *
+ * With no navigation app saved, the first installed one is used (Vela Maps if
+ * it's there), and the test pattern if there are none.
  */
 object HostSettings {
     private const val PREFS = "host_settings"
     private const val KEY_SOURCE = "video_source"
+    private const val KEY_PLAYER = "player_position"
+    private const val KEY_MODE = "dashboard_mode"
     private const val TEST_PATTERN = "test_pattern"
 
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
     fun load(context: Context): VideoSourceChoice {
-        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_SOURCE, null)
+        val saved = prefs(context).getString(KEY_SOURCE, null)
         if (saved == TEST_PATTERN) return VideoSourceChoice.TestPattern
         val apps = CarApps.installed(context)
         val wanted = saved?.let { ComponentName.unflattenFromString(it) }
@@ -36,6 +47,25 @@ object HostSettings {
             VideoSourceChoice.TestPattern -> TEST_PATTERN
             is VideoSourceChoice.CarApp -> choice.component.flattenToString()
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SOURCE, value).apply()
+        prefs(context).edit().putString(KEY_SOURCE, value).apply()
     }
+
+    /** Where the full-screen mini player goes; on the right unless the user picked otherwise. */
+    fun playerPosition(context: Context): PlayerPosition =
+        enumOrNull<PlayerPosition>(prefs(context).getString(KEY_PLAYER, null)) ?: PlayerPosition.RIGHT
+
+    fun savePlayerPosition(context: Context, position: PlayerPosition) {
+        prefs(context).edit().putString(KEY_PLAYER, position.name).apply()
+    }
+
+    /** Split or full screen, as the driver last left it on the car screen. */
+    fun dashboardMode(context: Context): DashboardMode =
+        enumOrNull<DashboardMode>(prefs(context).getString(KEY_MODE, null)) ?: DashboardMode.SPLIT
+
+    fun saveDashboardMode(context: Context, mode: DashboardMode) {
+        prefs(context).edit().putString(KEY_MODE, mode.name).apply()
+    }
+
+    private inline fun <reified T : Enum<T>> enumOrNull(name: String?): T? =
+        enumValues<T>().firstOrNull { it.name == name }
 }

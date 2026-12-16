@@ -52,10 +52,13 @@ class LayerStack {
         /** The car app's map or the test pattern. */
         const val Z_BASE = 0
 
-        /** Host-drawn cards above the map (turn cards in Milestone 3). */
-        const val Z_OVERLAY = 100
-
-        /** Status messages from rustauto itself, above everything. */
+        /** Status messages from rustauto itself, over the map while the car app starts or fails. */
         const val Z_STATUS = 200
+
+        /**
+         * rustauto's dashboard (rail, music player, navigation card), on top
+         * so the driver can always switch screens or leave.
+         */
+        const val Z_DASHBOARD = 300
     }
 }

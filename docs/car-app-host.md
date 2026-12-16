@@ -109,12 +109,10 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
   the app's icons loaded from its package (`IconCompat.loadDrawable`, cached
   by resource id). Distance and duration spans in the text are written out.
   Any other template hides the cards.
-- `TurnCardPainter` draws into a transparent `CanvasLayer` at z slot
-  `Z_OVERLAY`, above the map and below the status card, only when the
-  content changes. `OverlayLayout` places the cards in dp scaled by the head
-  unit's dpi: a column on the left of a landscape screen (36% of the width,
-  220 to 360 dp), or top and bottom on a portrait one. Short screens drop the
-  lane image, then the "Then" strip, then the ETA card.
+- `TurnCardPainter` draws the cards over the map, only when the content
+  changes. `OverlayLayout` places them in dp scaled by the head unit's dpi.
+  Short screens drop the lane image, then the "Then" strip, then the ETA.
+  (Milestone 4 moved the cards into the dashboard; see below.)
 - Maneuver icons use the app's tint. An untinted icon that is dark and grey
   (a black arrow meant to be tinted) is drawn white so it shows on the dark
   card. If an icon can't be loaded, a built-in arrow for the maneuver type is
@@ -129,4 +127,56 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
 
 Not drawn yet: the app's action strip and map buttons (they need touch),
 junction images, and other templates such as route previews and lists.
+
+## How Milestone 4 lays out the car screen
+
+The car screen becomes a dashboard: a rail on the driver's side, the map,
+the navigation card in the map's corner, and a music player. Code:
+`dashboard/`, `media/`, `projection/Scene.kt`.
+
+- `DashboardLayout` computes everything in dp scaled by the head unit's dpi,
+  in pixels of the visible area. A screen narrower than 1.2 times its height
+  counts as portrait (a 2023 Volvo's Android Auto area is about 768x740).
+  - Landscape: a 76 dp rail down the left. Split screen gives the player a
+    panel on the right of 35% of the rest, 240 to 300 dp. Full screen shows
+    the map with a 336x72 dp floating mini player in a bottom corner.
+  - Portrait: a 72 dp rail along the bottom, the map above it, and in split
+    mode the mini player in the map's bottom corner.
+  - The navigation card is one stack in the map's top-left corner: turn
+    card, "Then" strip, lanes and an ETA strip. It shrinks to 85% when the
+    map is narrower than 560 dp (split screen on an 800x480 head unit).
+  - The player and the navigation card grow with the screen: the UI scale is
+    the square root of the screen's area in dp over 800x480 dp, between 1 and
+    1.4. A 1920x720 screen at 240 dpi (1280x480 dp) gets 1.26. The rail and
+    margins stay in plain dp.
+  - The mini player setting (Right, Left, Hidden) picks its corner. Hidden
+    removes it from full screen, for cars with their own media screen; split
+    screen still has the panel.
+- The car app's surface always covers the whole visible area. The dashboard
+  is one transparent `CanvasLayer` at `Z_DASHBOARD`, above the map and the
+  status card, so the rail stays usable while the app starts or if it fails.
+  Switching between split and full screen only repaints it; the app's surface
+  never resizes.
+- The biggest rectangle of map that nothing covers (`ClearArea`) goes to the
+  app as its visible and stable area, whenever it changes. On the DHU at
+  800x480 in split screen, with a turn card showing, that's
+  `Rect(76, 176, 531, 480)`; with the player hidden and the card showing,
+  `Rect(364, 0, 800, 480)`.
+- Media: `MediaWatcher` follows the phone's active media session through
+  `MediaSessionManager.getActiveSessions()`, which needs notification access
+  for rustauto's (empty) `MediaListenerService`. It prefers a playing session
+  and sends Play/Pause and Next through its `TransportControls`. Art is
+  scaled to at most 320 px once per track. Without access, the panel says
+  where to allow it.
+- Touch: the head unit's input channel is opened with an empty key binding,
+  so steering wheel buttons stay with Bluetooth. Touch events go from Rust to
+  `Scene.onTouch()`. `TouchMapping` scales them from the head unit's touch
+  screen size (from service discovery) to the visible area. A tap is a press
+  and a release on the same button, with 8 dp of slop. Everything else is
+  ignored until Milestone 5 passes map touches to the app.
+- Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
+  `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
+  the session stays connected.
+- Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
+  800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 
