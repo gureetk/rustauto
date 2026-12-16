@@ -38,6 +38,7 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.template.CarScreen
+import ca.gureet.rustauto.template.MapGesture
 import ca.gureet.rustauto.template.TemplateTap
 import kotlin.math.min
 
@@ -267,6 +268,25 @@ class CarAppBridge(
         visibleArea = visible
         stableArea = stable
         connection?.let { sendAreas(it) }
+    }
+
+    /**
+     * Passes a gesture on the map to the app through its surface callback,
+     * as Android Auto does on a touch screen: scroll, fling, scale or click.
+     */
+    fun sendMapGesture(gesture: MapGesture) {
+        if (stopped) return
+        val conn = connection ?: return
+        if (!conn.alive) return
+        val callback = conn.surfaceCallback ?: return
+        guarded("map ${gesture.javaClass.simpleName}") {
+            when (gesture) {
+                is MapGesture.Scroll -> callback.onScroll(gesture.distanceX, gesture.distanceY)
+                is MapGesture.Fling -> callback.onFling(gesture.velocityX, gesture.velocityY)
+                is MapGesture.Scale -> callback.onScale(gesture.focusX, gesture.focusY, gesture.factor)
+                is MapGesture.Click -> callback.onClick(gesture.x, gesture.y)
+            }
+        }
     }
 
     /**

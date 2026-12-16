@@ -295,9 +295,11 @@ class RustAutoService : Service() {
         }
 
         override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray) {
+            // Timed on arrival, before the hop to the main thread, for fling speeds.
+            val timeMs = SystemClock.uptimeMillis()
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
-                    session.scene.onTouch(action, actionIndex, pointers)
+                    session.scene.onTouch(action, actionIndex, pointers, timeMs)
                 }
             }
         }

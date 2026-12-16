@@ -272,6 +272,28 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
   screen changes (`rustauto-carhost`), and `car screen tap: "Search"`,
   `car screen tap: row 2 "Gas stations"` and so on (`rustauto`).
 
-Not drawn yet: alerts (`showAlert`), pan mode's arrow buttons, compose and
-media playback actions, and a driving lock for the keyboard and long lists.
-Touches on the map itself aren't sent to the app yet.
+- Map touch: a finger that lands on the map, not on rustauto's cards or the
+  app's buttons and list, is turned into the gestures Android Auto sends a
+  navigation app on a touch screen (`MapGestures`), with Android's own
+  thresholds (`GestureDetector`, `ScaleGestureDetector`):
+  - a drag past 8 dp: `onScroll(distanceX, distanceY)`, previous minus
+    current position, the first one including the slop so the map stays
+    under the finger;
+  - lifting a finger that's still moving: `onFling(velocityX, velocityY)` in
+    pixels per second, over the last 100 ms, at least 50 dp/s and at most
+    8000 dp/s;
+  - two fingers: `onScroll` as their midpoint moves, and `onScale(focusX,
+    focusY, factor)` about it once their spread has changed by 16 dp;
+  - a double tap within 300 ms: `onScale` by 2 at the first tap;
+  - a single tap: `onClick(x, y)`, sent 300 ms later once no second tap
+    came.
+  Coordinates are surface pixels, which are the visible area's. Touches are
+  timed when they arrive from the head unit, before the hop to the main
+  thread. The app doesn't need a pan button for this: Vela pans and zooms on
+  `onScroll` and `onScale` directly, as on Android Auto's touch screens.
+  Logs (`rustauto`): `map: drag (14 moves), fling -1200,0 px/s`,
+  `map: zoom x1.62`, `map: double tap`, `map: tap at 412,230`.
+
+Not drawn yet: alerts (`showAlert`), pan mode (`Action.PAN` and its arrow
+buttons, for apps that ask for it), compose and media playback actions, and
+a driving lock for the keyboard and long lists.

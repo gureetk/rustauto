@@ -239,6 +239,7 @@ the app. Background in
      a place and tap the search key, then tap a result.
    - Settings: the toggles switch, and the back arrow returns to the map.
    - Go on a route preview: navigation starts, with turn cards.
+   - Drag the map: it pans. Double tap: it zooms in.
 4. Logs:
    ```sh
    adb logcat -s rustauto rustauto-carhost
@@ -246,7 +247,13 @@ the app. Background in
    Look for `screen: …` when a screen opens, `car screen tap: …` for each
    tap, and `FAIL: … was rejected by the app` if the app turned one down.
 
-Dragging the map itself doesn't pan it yet.
+Touch on the map goes to the app too:
+
+- Drag to pan, and let go while moving to fling.
+- Pinch with two fingers to zoom (the DHU window takes one mouse pointer, so
+  this needs a touch screen head unit or the car), or double tap to zoom in.
+- Logs show `map: drag (… moves)`, `map: zoom x…`, `map: double tap` and
+  `map: tap at …`.
 
 ## Architecture notes
 

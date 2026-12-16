@@ -110,7 +110,7 @@ Works on the DHU (2026-12-16); in-car test pending. See
 
 ## Milestone 5: Vela's own screens and touch on the map
 
-In progress. Android Auto draws a car app's screens from its templates: with
+Works on the DHU (2026-12-16); in-car test pending. Android Auto draws a car app's screens from its templates: with
 no destination set, Vela shows a search button, a list button, saved places
 and settings over the map, plus recentre and zoom buttons, and the list
 button opens nearby places (gas, EV charging, food, parking). rustauto draws
@@ -136,10 +136,10 @@ can be used from the car screen without touching the phone. See
       checked change, selection, search text, visible rows) and the back
       button through `onBackPressed()`; show the app's toasts.
 - [x] An on-screen keyboard for search.
-- [ ] Map touch: pan, fling, pinch zoom and tap on the map, sent to the app
-      through `ISurfaceCallback` (`onScroll`, `onFling`, `onScale`,
-      `onClick`).
-- [ ] Confirmed on the DHU.
+- [x] Map touch: drag, fling, pinch zoom, double tap and tap on the map,
+      sent to the app through `ISurfaceCallback` (`onScroll`, `onFling`,
+      `onScale`, `onClick`).
+- [x] Confirmed on the DHU with Vela (2026-12-16).
 - [ ] Confirmed in the car.
 
 Not in this milestone: alerts (`showAlert`), pan mode's arrow buttons,
