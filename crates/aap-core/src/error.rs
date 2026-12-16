@@ -6,8 +6,11 @@
 //! malformed input must become an error, never a panic.
 
 use std::fmt;
+use std::io;
 
 use thiserror::Error;
+
+use crate::writer::Priority;
 
 /// Top-level error type for `aap-core`.
 #[derive(Debug, Error)]
@@ -19,6 +22,10 @@ pub enum Error {
     /// TLS configuration, identity import, handshake, or record crypto error.
     #[error(transparent)]
     Tls(#[from] TlsError),
+
+    /// Transport, writer queue, or blocking I/O error.
+    #[error(transparent)]
+    Transport(#[from] TransportError),
 }
 
 /// Specific fragment ordering violation observed during message reassembly.
@@ -191,4 +198,46 @@ pub enum TlsError {
     /// Unexpected in-memory buffer I/O error while driving the TLS state machine.
     #[error("TLS buffer I/O error: {0}")]
     Io(String),
+}
+
+/// Errors produced by the single writer and blocking transport layer.
+#[derive(Debug, Error)]
+pub enum TransportError {
+    /// The outgoing queue for `priority` has reached its configured capacity.
+    #[error("writer queue full for priority {priority}")]
+    QueueFull {
+        /// Priority lane whose queue is full.
+        priority: Priority,
+    },
+
+    /// The writer queue has been closed and will not accept new messages.
+    #[error("writer queue is closed")]
+    Closed,
+
+    /// An encrypted frame was queued or received with no TLS session installed.
+    #[error("no TLS session installed for encrypted frame")]
+    NoTlsSession,
+
+    /// A shared lock (TLS slot, writer queue, or event hub) was poisoned.
+    #[error("shared transport lock was poisoned")]
+    LockPoisoned,
+
+    /// Underlying blocking I/O or thread spawn error.
+    #[error("transport I/O error: {0}")]
+    Io(#[from] io::Error),
+
+    /// TLS encryption, decryption, or handshake state error.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+
+    /// AAP frame encoding, decoding, splitting, or reassembly error.
+    #[error(transparent)]
+    Framing(#[from] FramingError),
+
+    /// A transport worker thread panicked before completing.
+    #[error("transport {thread} thread panicked")]
+    ThreadPanicked {
+        /// Name of the panicked worker thread (`"reader"` or `"writer"`).
+        thread: &'static str,
+    },
 }
