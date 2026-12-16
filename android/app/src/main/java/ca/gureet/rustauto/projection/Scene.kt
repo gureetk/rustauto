@@ -27,6 +27,9 @@ import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.OverlayParts
 import ca.gureet.rustauto.template.CarScreen
+import ca.gureet.rustauto.template.Finger
+import ca.gureet.rustauto.template.MapGesture
+import ca.gureet.rustauto.template.MapGestures
 import ca.gureet.rustauto.template.TemplateController
 import ca.gureet.rustauto.template.TemplatePainter
 import kotlin.math.roundToInt
@@ -47,9 +50,10 @@ interface Scene {
     /**
      * A touch on the car screen: [action] as sent by the head unit (0 press,
      * 1 release, 2 drag, 5 and 6 a second finger down and up), [pointers]
-     * packed as id, x, y for each finger.
+     * packed as id, x, y for each finger, [timeMs] when it arrived
+     * (`SystemClock.uptimeMillis()`).
      */
-    fun onTouch(action: Int, actionIndex: Int, pointers: IntArray) {}
+    fun onTouch(action: Int, actionIndex: Int, pointers: IntArray, timeMs: Long) {}
 
     /**
      * The session is ending. Tell whoever draws to stop; [onStopped] runs on
@@ -120,8 +124,9 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * the map and the dashboard, inside the dashboard's map area.
  *
  * A touch belongs to whatever the finger lands on first: rustauto's rail,
- * player and cards, then the app's screen. Touches on the map itself are
- * ignored for now (Milestone 5 passes them to the app).
+ * player and cards, then the app's screen, then the map: drags, flings,
+ * pinches and taps there go to the app through [MapGestures], as Android
+ * Auto sends them.
  */
 class CarAppScene(
     private val context: Context,
@@ -141,6 +146,10 @@ class CarAppScene(
     )
     private val touch = TouchMapping()
     private var owner = TouchOwner.NONE
+    private val mapGestures = MapGestures()
+    private val confirmMapTap = Runnable {
+        if (!stopped) mapGestures.confirmTap(SystemClock.uptimeMillis())?.let { sendToMap(listOf(it)) }
+    }
     private val playerPosition = HostSettings.playerPosition(context)
     private var mode = HostSettings.dashboardMode(context)
     private var appLayer: SurfaceLayer? = null
@@ -263,17 +272,9 @@ class CarAppScene(
         geometry?.let { logTouchMapping(it) }
     }
 
-    override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray) {
+    override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray, timeMs: Long) {
         if (stopped) return
         val current = layout ?: return
-        if (action == ACTION_POINTER_DOWN) {
-            // Two fingers aren't a tap on a button.
-            touch.cancel()
-            templates.cancel()
-            owner = TouchOwner.NONE
-            render()
-            return
-        }
         val rawX = pointers.getOrNull(1) ?: return
         val rawY = pointers.getOrNull(2) ?: return
         if (action == TouchMapping.ACTION_PRESS) {
@@ -284,6 +285,14 @@ class CarAppScene(
                 templates.press(x, y) -> TouchOwner.APP_SCREEN
                 else -> TouchOwner.MAP
             }
+        }
+        if (action == ACTION_POINTER_DOWN && owner != TouchOwner.MAP) {
+            // Two fingers aren't a tap on a button.
+            touch.cancel()
+            templates.cancel()
+            owner = TouchOwner.NONE
+            render()
+            return
         }
         when (owner) {
             TouchOwner.DASHBOARD -> {
@@ -299,10 +308,44 @@ class CarAppScene(
                 TouchMapping.scale(rawX, touch.touchWidth, current.width),
                 TouchMapping.scale(rawY, touch.touchHeight, current.height),
             )
-            TouchOwner.MAP, TouchOwner.NONE -> Unit
+            TouchOwner.MAP -> onMapTouch(action, actionIndex, fingers(pointers, current), timeMs)
+            TouchOwner.NONE -> Unit
         }
         if (action == TouchMapping.ACTION_RELEASE) owner = TouchOwner.NONE
     }
+
+    /** A finger that landed on the map: its gestures go to the app, as on Android Auto. */
+    private fun onMapTouch(action: Int, actionIndex: Int, fingers: List<Finger>, timeMs: Long) {
+        sendToMap(mapGestures.onTouch(action, actionIndex, fingers, timeMs))
+        if (action != TouchMapping.ACTION_RELEASE) return
+        mapGestures.lastSummary?.let { Log.i(TAG, "map: $it") }
+        if (mapGestures.tapPending) {
+            // A tap is a click unless a second one follows.
+            main.removeCallbacks(confirmMapTap)
+            main.postDelayed(confirmMapTap, MapGestures.DOUBLE_TAP_TIMEOUT_MS)
+        }
+    }
+
+    private fun sendToMap(gestures: List<MapGesture>) {
+        for (gesture in gestures) {
+            when (gesture) {
+                is MapGesture.Click -> Log.i(TAG, "map: tap at ${gesture.x.roundToInt()},${gesture.y.roundToInt()}")
+                is MapGesture.Scale -> if (gesture.factor == MapGestures.DOUBLE_TAP_FACTOR) Log.i(TAG, "map: double tap")
+                else -> Unit
+            }
+            bridge?.sendMapGesture(gesture)
+        }
+    }
+
+    /** Every finger in [pointers] (id, x, y each), in visible-area pixels. */
+    private fun fingers(pointers: IntArray, current: DashboardLayout): List<Finger> =
+        (0 until pointers.size / 3).map { i ->
+            Finger(
+                id = pointers[i * 3],
+                x = TouchMapping.scale(pointers[i * 3 + 1], touch.touchWidth, current.width).toFloat(),
+                y = TouchMapping.scale(pointers[i * 3 + 2], touch.touchHeight, current.height).toFloat(),
+            )
+        }
 
     /**
      * Whether a finger landing at ([x], [y]) is rustauto's: a rail or player
@@ -375,6 +418,7 @@ class CarAppScene(
             layout = next
             statusPainter.setArea(next.map)
         }
+        mapGestures.density = next.density
         val cards = dashboardCards(next)
         templates.place(next.map, next.density, next.uiScale, cards)
         // The app's own card (a place list) covers the map too; the map centres beside it.
@@ -422,6 +466,8 @@ class CarAppScene(
     override fun stop(onStopped: () -> Unit) {
         stopped = true
         main.removeCallbacks(ticker)
+        main.removeCallbacks(confirmMapTap)
+        mapGestures.cancel()
         templates.stop()
         media?.stop()
         media = null

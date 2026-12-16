@@ -131,9 +131,9 @@ can be used from the car screen without touching the phone. See
       checked change, selection, search text, visible rows) and the back
       button through `onBackPressed()`; show the app's toasts.
 - [x] An on-screen keyboard for search.
-- [ ] Map touch: pan, fling, pinch zoom and tap on the map, sent to the app
-      through `ISurfaceCallback` (`onScroll`, `onFling`, `onScale`,
-      `onClick`).
+- [x] Map touch: drag, fling, pinch zoom, double tap and tap on the map,
+      sent to the app through `ISurfaceCallback` (`onScroll`, `onFling`,
+      `onScale`, `onClick`).
 - [ ] Confirmed on the DHU.
 - [ ] Confirmed in the car.
 
