@@ -6,9 +6,9 @@ frame video window were dropped; see [`design-review.md`](design-review.md).
 
 ## Phase 0: desk test harness
 
-- [ ] Source AAP `.proto` files (`mrmees/open-android-auto` or the
+- [x] Source AAP `.proto` files (`mrmees/open-android-auto` or the
       `android-auto` crate) into `crates/aap-proto`, with licence checked.
-- [ ] Set up Google's Desktop Head Unit and the `android-auto` crate as test
+- [x] Set up Google's Desktop Head Unit and the `android-auto` crate as test
       head units. See [`desk-testing.md`](desk-testing.md).
 - [ ] Have a phone certificate and key (PEM) to import.
 - [ ] Check which `androidx.car.app` version Vela Maps uses and whether its
@@ -20,25 +20,29 @@ frame video window were dropped; see [`design-review.md`](design-review.md).
 
 Rust, roughly in PR order:
 
-1. `framing` + `error`: frame encode/decode, stream decoder, reassembler,
-   unit tests, fuzz target.
-2. `tls`: backend trait, rustls backend with v1 cert support via
-   `CertifiedKey` + resolver, ClientHello logging, import-time key check.
-3. `transport` + `writer`: two blocking threads, single writer with priority
-   queues, tests over a `UnixStream` pair. Also accept a TCP stream for the DHU.
-4. `aap-proto` generation, `control` messages, `session` state machine through
-   service discovery, ping and bye.
-5. Video channel: setup, focus, `max_unacked` window, keyframe requests.
-6. `aap-jni` entry points.
+- [x] 1. `framing` + `error`: frame encode/decode, stream decoder, reassembler,
+      unit tests, fuzz target.
+- [x] 2. `tls`: backend trait, rustls backend with v1 cert support via
+      `CertifiedKey` + resolver, ClientHello logging, import-time key check.
+- [x] 3. `transport` + `writer`: two blocking threads, single writer with
+      priority queues, tests over a `UnixStream` pair. Also accept a TCP stream
+      for the DHU.
+- [x] 4. `aap-proto` generation, `control` messages, `session` state machine
+      through service discovery, ping and bye.
+- [x] 5. Video channel: setup, focus, `max_unacked` window, keyframe requests.
+- [x] 6. `aap-jni` entry points.
 
 Android:
 
-- `UsbAttachActivity` + foreground service; `detachFd()` on the original
-  `ParcelFileDescriptor`.
-- OpenGL compositor into the encoder's input surface, paced by Rust; honours
-  head-unit resolution, dpi and margins.
-- `MediaCodec` H.264: Baseline, no B-frames, `KEY_LATENCY` 1,
-  `KEY_REPEAT_PREVIOUS_FRAME_AFTER`, keyframe on video focus.
+- [x] `UsbAttachActivity` + foreground service (`RustAutoService`);
+      `detachFd()` on the original `ParcelFileDescriptor`, plus TCP desk mode
+      and SAF certificate/key import in `MainActivity`.
+- [ ] OpenGL compositor into the encoder's input surface, paced by Rust;
+      honours head-unit resolution, dpi and margins. (Canvas test pattern is
+      wired for Milestone 1.)
+- [x] `MediaCodec` H.264 test-pattern encoder: Baseline, no B-frames,
+      `KEY_LATENCY` 1 (API 30+), `KEY_PRIORITY` 0, pre-encoder credit pacing,
+      keyframe on video focus.
 
 Exit criteria: animated test pattern with a millisecond timer on the DHU at the
 head unit's advertised frame rate; measured latency; clean recovery over

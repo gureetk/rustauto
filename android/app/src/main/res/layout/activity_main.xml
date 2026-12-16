@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/desk_hint"
+            android:textSize="14sp" />
+
+        <Button
+            android:id="@+id/btnImportCert"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="@string/btn_import_cert" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnStartDesk"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:text="@string/btn_start_desk" />
+
+            <Button
+                android:id="@+id/btnStop"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:text="@string/btn_stop" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="@string/label_certificate"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtCertStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/cert_not_imported"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_session_state"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtSessionState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/status_none"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_head_unit"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtHeadUnit"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/status_none"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_video"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtVideo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/status_none"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_frames_sent"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtFramesSent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/frames_zero"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_last_error"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtLastError"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/status_none"
+            android:typeface="monospace" />
+
+    </LinearLayout>
+</ScrollView>

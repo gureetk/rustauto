@@ -34,8 +34,13 @@ name = "aap-jni"
 version = "0.1.0"
 dependencies = [
  "aap-core",
+ "aap-proto",
+ "bytes",
  "jni",
+ "rustls",
+ "thiserror",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

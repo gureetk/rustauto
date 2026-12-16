@@ -52,7 +52,7 @@ pub struct SessionConfig {
     /// Zero-based index into the [`TlsBackend`]'s imported phone identities.
     pub identity_index: usize,
     /// Zero-based index into the video channel's advertised `video_configs`
-    /// requested in `SETUP_REQUEST` and `START_INDICATION`.
+    /// sent in `START_INDICATION`.
     pub video_config_index: usize,
     /// Interval between phone-initiated `PING_REQUEST` messages while `Ready`.
     pub ping_interval: Duration,

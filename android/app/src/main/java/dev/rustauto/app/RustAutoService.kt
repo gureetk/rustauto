@@ -1,0 +1,484 @@
+package dev.rustauto.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Foreground service (`foregroundServiceType="connectedDevice"`) owning at most
+ * one active AAP session (TCP desk mode or USB accessory fd) plus its
+ * [TestPatternEncoder].
+ */
+class RustAutoService : Service() {
+    private class ActiveSession(
+        val id: Long,
+        val handle: SessionHandle,
+        val encoder: TestPatternEncoder,
+        val released: AtomicBoolean = AtomicBoolean(false),
+    )
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val nextSessionId = AtomicLong(1L)
+    private var activeSession: ActiveSession? = null
+    private var lastFrameUiUpdateMs = 0L
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START_TCP -> {
+                val port = intent.getIntExtra(EXTRA_TCP_PORT, DEFAULT_DESK_PORT)
+                startForegroundWithText("Starting desk mode on 127.0.0.1:$port...")
+                startTcpSession(port)
+            }
+            ACTION_START_USB -> {
+                val fd = intent.getIntExtra(EXTRA_USB_FD, -1)
+                startForegroundWithText("Starting USB accessory session...")
+                startUsbSession(fd)
+            }
+            ACTION_STOP -> {
+                stopActiveSession(userRequested = true)
+            }
+            else -> {
+                if (activeSession == null) {
+                    stopSelf()
+                }
+            }
+        }
+        // Never redeliver an intent containing a raw USB fd integer after restart.
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        val current = activeSession
+        activeSession = null
+        if (current != null) {
+            teardownSession(current)
+        }
+        SessionStatusStore.update {
+            it.copy(
+                isRunning = false,
+                sessionState = if (it.isRunning) "Stopped" else it.sessionState,
+            )
+        }
+        super.onDestroy()
+    }
+
+    private fun startTcpSession(port: Int) {
+        if (activeSession != null) {
+            Log.w(TAG, "Ignoring startTcpSession: a session is already active")
+            return
+        }
+        if (!ensureIdentityLoaded()) {
+            stopServiceCleanly()
+            return
+        }
+
+        val sessionId = nextSessionId.getAndIncrement()
+        lateinit var sessionHolder: ActiveSession
+        val callback = createCallback(sessionId) { sessionHolder }
+
+        val rawHandle = try {
+            RustAuto.nativeStartTcp(port, callback)
+        } catch (err: Throwable) {
+            Log.e(TAG, "nativeStartTcp threw", err)
+            0L
+        }
+        if (rawHandle == 0L) {
+            val msg = "Failed to bind desk TCP port $port (check certificate and port availability)"
+            Log.e(TAG, msg)
+            SessionStatusStore.update {
+                it.copy(
+                    isRunning = false,
+                    sessionState = "Failed",
+                    lastError = msg,
+                )
+            }
+            stopServiceCleanly()
+            return
+        }
+
+        val handle = SessionHandle(rawHandle)
+        val encoder = createEncoder(sessionId, handle)
+        sessionHolder = ActiveSession(sessionId, handle, encoder)
+        activeSession = sessionHolder
+
+        val stateText = "Listening on 127.0.0.1:$port"
+        SessionStatusStore.update {
+            it.copy(
+                isRunning = true,
+                sessionState = stateText,
+                headUnit = "—",
+                videoInfo = "—",
+                framesSent = 0L,
+                lastError = null,
+            )
+        }
+        updateNotification(stateText)
+    }
+
+    private fun startUsbSession(fd: Int) {
+        if (fd < 0) {
+            val msg = "USB attach failed: invalid file descriptor"
+            Log.e(TAG, msg)
+            SessionStatusStore.setLastError(msg)
+            stopServiceCleanly()
+            return
+        }
+        if (activeSession != null) {
+            Log.w(TAG, "Ignoring USB attach while another session is active; closing rejected fd")
+            closeDetachedFd(fd)
+            return
+        }
+        if (!ensureIdentityLoaded()) {
+            closeDetachedFd(fd)
+            stopServiceCleanly()
+            return
+        }
+
+        val sessionId = nextSessionId.getAndIncrement()
+        lateinit var sessionHolder: ActiveSession
+        val callback = createCallback(sessionId) { sessionHolder }
+
+        // Rust ALWAYS takes ownership of `fd` inside `nativeStartUsb` and closes
+        // it once even if startup returns 0.
+        val rawHandle = try {
+            RustAuto.nativeStartUsb(fd, callback)
+        } catch (err: Throwable) {
+            Log.e(TAG, "nativeStartUsb threw", err)
+            0L
+        }
+        if (rawHandle == 0L) {
+            val msg = "Failed to start USB session (check imported certificate)"
+            Log.e(TAG, msg)
+            SessionStatusStore.update {
+                it.copy(
+                    isRunning = false,
+                    sessionState = "Failed",
+                    lastError = msg,
+                )
+            }
+            stopServiceCleanly()
+            return
+        }
+
+        val handle = SessionHandle(rawHandle)
+        val encoder = createEncoder(sessionId, handle)
+        sessionHolder = ActiveSession(sessionId, handle, encoder)
+        activeSession = sessionHolder
+
+        val stateText = "USB attached (awaiting handshake)"
+        SessionStatusStore.update {
+            it.copy(
+                isRunning = true,
+                sessionState = stateText,
+                headUnit = "—",
+                videoInfo = "—",
+                framesSent = 0L,
+                lastError = null,
+            )
+        }
+        updateNotification(stateText)
+    }
+
+    private fun createEncoder(sessionId: Long, handle: SessionHandle): TestPatternEncoder {
+        return TestPatternEncoder(
+            sessionHandle = handle,
+            onFrameSubmitted = { total ->
+                val now = SystemClock.uptimeMillis()
+                if (total == 1L || now - lastFrameUiUpdateMs >= FRAME_UI_THROTTLE_MS) {
+                    lastFrameUiUpdateMs = now
+                    mainHandler.post {
+                        if (activeSession?.id == sessionId) {
+                            SessionStatusStore.update { it.copy(framesSent = total) }
+                        }
+                    }
+                }
+            },
+            onEncoderError = { msg ->
+                mainHandler.post {
+                    if (activeSession?.id == sessionId) {
+                        SessionStatusStore.setLastError(msg)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun createCallback(
+        sessionId: Long,
+        sessionProvider: () -> ActiveSession,
+    ): RustAutoCallback = object : RustAutoCallback {
+        override fun onStateChanged(state: String) {
+            // Fast handoff to main thread; never block the Rust event thread.
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.update { it.copy(sessionState = state) }
+                    updateNotification("State: $state")
+                }
+            }
+        }
+
+        override fun onHeadUnitInfo(name: String, model: String) {
+            val formatted = listOf(name, model).filter { it.isNotBlank() }.joinToString(" / ")
+                .ifEmpty { "Unknown" }
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.update { it.copy(headUnit = formatted) }
+                }
+            }
+        }
+
+        override fun onVideoStarted(width: Int, height: Int, fps: Int, maxUnacked: Int) {
+            sessionProvider().encoder.onVideoStarted(width, height, fps, maxUnacked)
+            val info = "${width}x${height} @ ${fps} fps (window=$maxUnacked)"
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.update { it.copy(videoInfo = info) }
+                    updateNotification("Streaming ${width}x${height} @ ${fps}fps")
+                }
+            }
+        }
+
+        override fun onKeyframeNeeded() {
+            sessionProvider().encoder.onKeyframeNeeded()
+        }
+
+        override fun onVideoPaused() {
+            sessionProvider().encoder.onVideoPaused()
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.update {
+                        it.copy(videoInfo = "${it.videoInfo} (paused)")
+                    }
+                }
+            }
+        }
+
+        override fun onVideoWindow(available: Int) {
+            sessionProvider().encoder.onVideoWindow(available)
+        }
+
+        override fun onFrameRejected(reason: String) {
+            sessionProvider().encoder.onFrameRejected()
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.setLastError("Frame rejected: $reason")
+                }
+            }
+        }
+
+        override fun onClosed(cause: String) {
+            // Immediately tell encoder to stop drawing/draining on its own threads.
+            sessionProvider().encoder.onClosed()
+            mainHandler.post {
+                val current = activeSession
+                if (current != null && current.id == sessionId) {
+                    activeSession = null
+                    teardownSession(current)
+                    val isNormalLocalStop = cause.contains("local shutdown", ignoreCase = true)
+                    SessionStatusStore.update {
+                        it.copy(
+                            isRunning = false,
+                            sessionState = "Closed",
+                            lastError = if (isNormalLocalStop) it.lastError else cause,
+                        )
+                    }
+                    stopServiceCleanly()
+                }
+            }
+        }
+    }
+
+    private fun stopActiveSession(userRequested: Boolean) {
+        val current = activeSession
+        if (current == null) {
+            stopServiceCleanly()
+            return
+        }
+        Log.i(TAG, "Stopping active session (userRequested=$userRequested)")
+        current.encoder.onClosed()
+        current.handle.stop()
+        SessionStatusStore.update { it.copy(sessionState = "Stopping...") }
+        updateNotification("Stopping...")
+
+        // Fallback cleanup if a USB head unit ignores SHUTDOWN_REQUEST while
+        // the cable remains plugged in.
+        val targetId = current.id
+        mainHandler.postDelayed({
+            val stillActive = activeSession
+            if (stillActive != null && stillActive.id == targetId) {
+                activeSession = null
+                teardownSession(stillActive)
+                SessionStatusStore.update {
+                    it.copy(
+                        isRunning = false,
+                        sessionState = "Stopped",
+                    )
+                }
+                stopServiceCleanly()
+            }
+        }, STOP_FALLBACK_TIMEOUT_MS)
+    }
+
+    private fun teardownSession(session: ActiveSession) {
+        if (!session.released.compareAndSet(false, true)) {
+            return
+        }
+        session.encoder.onClosed()
+        session.handle.stop()
+        // Release MediaCodec off the main thread, then free the Rust handle once
+        // the encoder drain thread can no longer call nativeSubmitVideo.
+        Thread({
+            session.encoder.closeAndJoin(1_500L)
+            session.handle.release()
+        }, "rustauto-teardown").start()
+    }
+
+    private fun ensureIdentityLoaded(): Boolean {
+        return when (val res = IdentityStorage.loadSavedIntoNative(this)) {
+            is IdentityStorage.LoadResult.Loaded -> {
+                SessionStatusStore.setCertificateLabel(res.displayName)
+                true
+            }
+            IdentityStorage.LoadResult.Missing -> {
+                val msg = "No certificate imported. Tap 'Import certificate' first."
+                SessionStatusStore.update {
+                    it.copy(certificateLabel = null, lastError = msg)
+                }
+                false
+            }
+            is IdentityStorage.LoadResult.Failure -> {
+                SessionStatusStore.setLastError(res.message)
+                false
+            }
+        }
+    }
+
+    private fun stopServiceCleanly() {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun ensureNotificationChannel() {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notification_channel_description)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun startForegroundWithText(text: String) {
+        val notification = buildNotification(text)
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
+        )
+    }
+
+    private fun updateNotification(text: String) {
+        val nm = getSystemService(NotificationManager::class.java) ?: return
+        nm.notify(NOTIFICATION_ID, buildNotification(text))
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, RustAutoService::class.java).apply {
+                action = ACTION_STOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.notification_title))
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(openAppIntent)
+            .addAction(0, getString(R.string.notification_action_stop), stopIntent)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "rustauto"
+        private const val NOTIFICATION_CHANNEL_ID = "rustauto_session"
+        private const val NOTIFICATION_ID = 1001
+        private const val FRAME_UI_THROTTLE_MS = 200L
+        private const val STOP_FALLBACK_TIMEOUT_MS = 3_000L
+
+        const val DEFAULT_DESK_PORT = 5277
+        const val ACTION_START_TCP = "dev.rustauto.app.action.START_TCP"
+        const val ACTION_START_USB = "dev.rustauto.app.action.START_USB"
+        const val ACTION_STOP = "dev.rustauto.app.action.STOP"
+        const val EXTRA_TCP_PORT = "dev.rustauto.app.extra.TCP_PORT"
+        const val EXTRA_USB_FD = "dev.rustauto.app.extra.USB_FD"
+
+        fun startDeskMode(context: Context, port: Int = DEFAULT_DESK_PORT) {
+            val intent = Intent(context, RustAutoService::class.java).apply {
+                action = ACTION_START_TCP
+                putExtra(EXTRA_TCP_PORT, port)
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun startUsbMode(context: Context, detachedFd: Int) {
+            val intent = Intent(context, RustAutoService::class.java).apply {
+                action = ACTION_START_USB
+                putExtra(EXTRA_USB_FD, detachedFd)
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun stopSession(context: Context) {
+            val intent = Intent(context, RustAutoService::class.java).apply {
+                action = ACTION_STOP
+            }
+            context.startService(intent)
+        }
+
+        fun closeDetachedFd(fd: Int) {
+            if (fd < 0) return
+            runCatching {
+                ParcelFileDescriptor.adoptFd(fd).close()
+            }.onFailure { err ->
+                Log.w(TAG, "Failed to close detached fd $fd", err)
+            }
+        }
+    }
+}
