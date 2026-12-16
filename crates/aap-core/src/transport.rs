@@ -342,7 +342,7 @@ impl Transport {
                         writer: writer_close,
                     };
                     if let Err(err) = writer_queue.run(writer, writer_tls) {
-                        finish_hub(&writer_hub, CloseReason::WriterFailed(Arc::new(err)));
+                        finish_hub(&writer_hub, writer_close_reason(err));
                     }
                 })?;
 
@@ -565,6 +565,10 @@ fn reader_loop<R: Read>(
             }
             Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if is_peer_hangup(&err) => {
+                tracing::info!(kind = ?err.kind(), "peer closed the connection");
+                return CloseReason::Eof;
+            }
             Err(err) if is_enodev(&err) => {
                 tracing::info!("USB accessory disconnected (ENODEV)");
                 return CloseReason::Disconnected;
@@ -641,6 +645,34 @@ fn send_message_to_hub(hub: &Arc<Mutex<EventHub>>, msg: Message) -> Result<bool,
 fn finish_hub(hub: &Arc<Mutex<EventHub>>, reason: CloseReason) {
     let mut guard = hub.lock().unwrap_or_else(PoisonError::into_inner);
     guard.finish(reason);
+}
+
+/// Maps a writer-thread error to a close reason. A write that fails because
+/// the peer already hung up (or the accessory was unplugged) is reported the
+/// same way the reader would report it, so the cause doesn't depend on which
+/// thread noticed first.
+fn writer_close_reason(err: TransportError) -> CloseReason {
+    if let TransportError::Io(io_err) = &err {
+        if is_enodev(io_err) {
+            return CloseReason::Disconnected;
+        }
+        if is_peer_hangup(io_err) {
+            return CloseReason::Eof;
+        }
+    }
+    CloseReason::WriterFailed(Arc::new(err))
+}
+
+/// Errors that mean the peer closed or reset the connection. Reported as
+/// [`CloseReason::Eof`] whichever thread sees them first.
+fn is_peer_hangup(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::NotConnected
+    )
 }
 
 fn is_enodev(err: &io::Error) -> bool {
