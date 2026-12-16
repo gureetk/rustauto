@@ -25,16 +25,17 @@ use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
 use crate::writer::{OutgoingMessage, Priority};
 
-// TODO: verify against DHU: currently accept any major == 1 and echo the HU's
-// minor version (answering 1.0 with status 0xFFFF on mismatch).
+// Accept major 1 and echo the HU's minor version (answering 1.0 with status
+// 0xFFFF on mismatch). Confirmed with DHU 2.0: it requests 1.7 and accepts 1.7.
 const SUPPORTED_MAJOR_VERSION: u16 = 1;
 const FALLBACK_MINOR_VERSION: u16 = 0;
 
-// TODO: verify against DHU: confirm ChannelOpenRequest.priority = 0 is accepted
-// across all channel types.
+// Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio and
+// mic channels. (The video channel is not opened yet.)
 const DEFAULT_CHANNEL_OPEN_PRIORITY: i32 = 0;
 
-// TODO: verify against DHU: confirm default keepalive and shutdown timeouts.
+// DHU 2.0 pings us every second and answered our 5 s pings in under 10 ms.
+// Shutdown timeout not yet exercised against a real head unit.
 const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -390,8 +391,13 @@ pub enum ChannelType {
     },
     /// Wireless projection setup channel.
     Wifi,
-    /// Unrecognized channel descriptor.
-    Unknown,
+    /// Unrecognized channel descriptor. `detail` says what was seen (the
+    /// raw AV stream type, or the descriptor's protobuf field numbers), so a
+    /// log from a real head unit shows what to add support for.
+    Unknown {
+        /// Human-readable description of the unrecognized descriptor.
+        detail: String,
+    },
 }
 
 impl ChannelType {
@@ -399,9 +405,9 @@ impl ChannelType {
     /// this channel type during startup.
     #[must_use]
     pub const fn should_open(&self) -> bool {
-        // TODO: verify against DHU: currently opens every advertised channel
-        // except vendor-extension (and unknown descriptors).
-        !matches!(self, Self::VendorExtension { .. } | Self::Unknown)
+        // Opens every advertised channel except vendor extensions and unknown
+        // descriptors. DHU 2.0 accepted all of them.
+        !matches!(self, Self::VendorExtension { .. } | Self::Unknown { .. })
     }
 }
 
@@ -628,8 +634,8 @@ impl Session {
         match decoded {
             ControlMessage::VersionRequest { major, minor } => {
                 let mut outputs = Vec::new();
-                // TODO: verify against DHU: accept HU major 1 and echo HU's minor
-                // with status 0x0000; otherwise answer 1.0 with status 0xFFFF and close.
+                // Accept HU major 1 and echo HU's minor with status 0x0000 (confirmed
+                // with DHU 2.0); otherwise answer 1.0 with status 0xFFFF and close.
                 if major == SUPPORTED_MAJOR_VERSION {
                     self.negotiated_version = Some((SUPPORTED_MAJOR_VERSION, minor));
                     outputs.push(SessionOutput::Send(control_outgoing(
@@ -839,7 +845,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         match decoded {
             ControlMessage::ServiceDiscoveryResponse(resp) => {
-                let info = parse_head_unit_info(&resp);
+                let info = parse_head_unit_info(&resp, msg.payload.get(2..).unwrap_or_default());
                 let mut outputs = Vec::new();
                 outputs.push(SessionOutput::Event(SessionEvent::HeadUnit(info.clone())));
 
@@ -1131,13 +1137,12 @@ impl Session {
                         self.close_with(CloseCause::PingTimeout, &mut outputs);
                     }
                 } else if self.next_ping_at.is_some_and(|next| now >= next) {
-                    // TODO: verify against DHU whether PingRequest.timestamp is
-                    // expected in microseconds or milliseconds (currently
-                    // elapsed microseconds since entering Ready).
+                    // Milliseconds, matching the head unit's own pings (the DHU
+                    // sends a millisecond counter and echoes ours unchanged).
                     let elapsed = self
                         .ready_at
                         .map_or(Duration::ZERO, |start| now.saturating_duration_since(start));
-                    let timestamp = i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX);
+                    let timestamp = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
                     let deadline = now.checked_add(self.config.ping_timeout).unwrap_or(now);
 
                     self.pending_ping = Some(PendingPing {
@@ -1236,9 +1241,9 @@ enum HandshakeStepError {
 }
 
 fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
-    // TODO: verify against DHU: channel 0 control messages use control=false
-    // (MESSAGE_TYPE_SPECIFIC), while CHANNEL_OPEN_REQUEST on non-zero channels
-    // sets control=true.
+    // Channel 0 control messages use control=false (MESSAGE_TYPE_SPECIFIC),
+    // while CHANNEL_OPEN_REQUEST on non-zero channels sets control=true.
+    // Confirmed with DHU 2.0.
     OutgoingMessage {
         channel: CONTROL_CHANNEL_ID,
         flags: MessageFlags::new(false, encrypted),
@@ -1281,9 +1286,12 @@ fn log_unknown_message(state: SessionState, channel: u8, id: u16) {
     );
 }
 
-fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse) -> HeadUnitInfo {
+fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> HeadUnitInfo {
+    // prost drops fields our .proto doesn't know, so scan the raw bytes for
+    // each descriptor's field numbers to describe unrecognized channels.
+    let raw_fields = channel_descriptor_field_numbers(raw);
     let mut channels = Vec::with_capacity(resp.channels.len());
-    for desc in &resp.channels {
+    for (index, desc) in resp.channels.iter().enumerate() {
         let Ok(id) = u8::try_from(desc.channel_id) else {
             tracing::warn!(
                 channel_id = desc.channel_id,
@@ -1295,7 +1303,8 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse) -> HeadUnitInfo {
             tracing::warn!("ignoring channel descriptor for reserved control channel 0");
             continue;
         }
-        let (kind, video_configs) = parse_channel_descriptor(desc);
+        let fields = raw_fields.get(index).map_or(&[][..], Vec::as_slice);
+        let (kind, video_configs) = parse_channel_descriptor(desc, fields);
         channels.push(ChannelInfo {
             id,
             kind,
@@ -1319,12 +1328,19 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse) -> HeadUnitInfo {
     }
 }
 
-fn parse_channel_descriptor(desc: &wifi::ChannelDescriptor) -> (ChannelType, Vec<VideoConfigInfo>) {
+fn parse_channel_descriptor(
+    desc: &wifi::ChannelDescriptor,
+    raw_fields: &[u32],
+) -> (ChannelType, Vec<VideoConfigInfo>) {
     if desc.sensor_channel.is_some() {
         return (ChannelType::Sensor, Vec::new());
     }
     if let Some(ref av) = desc.av_channel {
-        if av.stream_type == wifi::av_stream_type::Enum::Video as i32 {
+        // Video if the stream type says so, or if video configs are present
+        // (newer head units may send a codec value here instead).
+        if av.stream_type == wifi::av_stream_type::Enum::Video as i32
+            || !av.video_configs.is_empty()
+        {
             let video_configs = av
                 .video_configs
                 .iter()
@@ -1339,7 +1355,10 @@ fn parse_channel_descriptor(desc: &wifi::ChannelDescriptor) -> (ChannelType, Vec
                 .collect();
             return (ChannelType::Video, video_configs);
         }
-        if av.stream_type == wifi::av_stream_type::Enum::Audio as i32 {
+        if av.stream_type == wifi::av_stream_type::Enum::Audio as i32
+            || av.audio_type.is_some()
+            || !av.audio_configs.is_empty()
+        {
             return (
                 ChannelType::Audio {
                     audio_type: av.audio_type.map(AudioStreamType::from_wire),
@@ -1347,7 +1366,15 @@ fn parse_channel_descriptor(desc: &wifi::ChannelDescriptor) -> (ChannelType, Vec
                 Vec::new(),
             );
         }
-        return (ChannelType::Unknown, Vec::new());
+        return (
+            ChannelType::Unknown {
+                detail: format!(
+                    "av_channel with stream_type={} and no audio or video configs",
+                    av.stream_type
+                ),
+            },
+            Vec::new(),
+        );
     }
     if desc.input_channel.is_some() {
         return (ChannelType::Input, Vec::new());
@@ -1375,5 +1402,164 @@ fn parse_channel_descriptor(desc: &wifi::ChannelDescriptor) -> (ChannelType, Vec
     if desc.wifi_channel.is_some() {
         return (ChannelType::Wifi, Vec::new());
     }
-    (ChannelType::Unknown, Vec::new())
+    (
+        ChannelType::Unknown {
+            detail: format!("no recognized service; descriptor fields {raw_fields:?}"),
+        },
+        Vec::new(),
+    )
+}
+
+/// Returns, for each `channels` entry (field 1) of a raw
+/// `ServiceDiscoveryResponse`, the top-level field numbers present in that
+/// `ChannelDescriptor`, in order. Malformed input yields what was parsed so far.
+fn channel_descriptor_field_numbers(raw: &[u8]) -> Vec<Vec<u32>> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some((field, wire_type, value, next)) = next_wire_field(rest) {
+        rest = next;
+        if field == 1 && wire_type == 2 {
+            let mut fields = Vec::new();
+            let mut inner = value;
+            while let Some((f, _, _, n)) = next_wire_field(inner) {
+                fields.push(f);
+                inner = n;
+            }
+            out.push(fields);
+        }
+    }
+    out
+}
+
+/// Reads one protobuf field: returns (field number, wire type, length-delimited
+/// value or empty, remaining input). `None` at end of input or on bad data.
+fn next_wire_field(buf: &[u8]) -> Option<(u32, u8, &[u8], &[u8])> {
+    let (key, rest) = read_varint(buf)?;
+    let field = u32::try_from(key >> 3).ok()?;
+    let wire_type = u8::try_from(key & 0x7).ok()?;
+    match wire_type {
+        0 => {
+            let (_, rest) = read_varint(rest)?;
+            Some((field, wire_type, &[], rest))
+        }
+        1 => Some((field, wire_type, &[], rest.get(8..)?)),
+        2 => {
+            let (len, rest) = read_varint(rest)?;
+            let len = usize::try_from(len).ok()?;
+            let value = rest.get(..len)?;
+            Some((field, wire_type, value, rest.get(len..)?))
+        }
+        5 => Some((field, wire_type, &[], rest.get(4..)?)),
+        _ => None,
+    }
+}
+
+fn read_varint(buf: &[u8]) -> Option<(u64, &[u8])> {
+    let mut value = 0u64;
+    for (i, byte) in buf.iter().enumerate().take(10) {
+        value |= u64::from(byte & 0x7f) << (7 * i);
+        if byte & 0x80 == 0 {
+            return Some((value, buf.get(i + 1..)?));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn varint(mut v: u64, out: &mut Vec<u8>) {
+        loop {
+            let byte = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    fn len_field(field: u64, value: &[u8], out: &mut Vec<u8>) {
+        varint(field << 3 | 2, out);
+        varint(value.len() as u64, out);
+        out.extend_from_slice(value);
+    }
+
+    #[test]
+    fn field_scanner_lists_descriptor_fields_including_unknown_ones() {
+        // Descriptor: channel_id=2 (field 1, varint), field 3 (av_channel),
+        // and an unknown field 21.
+        let mut desc = Vec::new();
+        varint(1 << 3, &mut desc);
+        varint(2, &mut desc);
+        len_field(3, &[0x08, 0x07], &mut desc);
+        len_field(21, &[0x01], &mut desc);
+
+        let mut resp = Vec::new();
+        len_field(1, &desc, &mut resp);
+        len_field(2, b"Google", &mut resp);
+
+        assert_eq!(
+            channel_descriptor_field_numbers(&resp),
+            vec![vec![1, 3, 21]]
+        );
+    }
+
+    #[test]
+    fn field_scanner_survives_garbage() {
+        assert!(channel_descriptor_field_numbers(&[0xff; 12]).is_empty());
+        assert!(channel_descriptor_field_numbers(&[0x0a, 0x50, 0x01]).is_empty());
+    }
+
+    #[test]
+    fn av_channel_with_video_configs_is_video_whatever_the_stream_type() {
+        let desc = wifi::ChannelDescriptor {
+            channel_id: 2,
+            av_channel: Some(wifi::AvChannel {
+                stream_type: 7,
+                video_configs: vec![wifi::VideoConfig {
+                    video_resolution: 2,
+                    video_fps: 1,
+                    margin_width: 0,
+                    margin_height: 0,
+                    dpi: 160,
+                    additional_depth: None,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (kind, configs) = parse_channel_descriptor(&desc, &[1, 3]);
+        assert_eq!(kind, ChannelType::Video);
+        assert_eq!(configs.len(), 1);
+    }
+
+    #[test]
+    fn unknown_descriptor_reports_stream_type_or_fields() {
+        let av = wifi::ChannelDescriptor {
+            channel_id: 2,
+            av_channel: Some(wifi::AvChannel {
+                stream_type: 7,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (kind, _) = parse_channel_descriptor(&av, &[1, 3]);
+        assert!(
+            matches!(&kind, ChannelType::Unknown { detail } if detail.contains("stream_type=7")),
+            "{kind:?}"
+        );
+
+        let none = wifi::ChannelDescriptor {
+            channel_id: 2,
+            ..Default::default()
+        };
+        let (kind, _) = parse_channel_descriptor(&none, &[1, 21]);
+        assert!(
+            matches!(&kind, ChannelType::Unknown { detail } if detail.contains("[1, 21]")),
+            "{kind:?}"
+        );
+    }
 }
