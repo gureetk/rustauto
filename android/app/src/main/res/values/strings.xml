@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">rustauto</string>
+    <string name="desk_hint">Desk test: run "adb forward tcp:5277 tcp:5277" on your PC, tap Start desk mode, then start the DHU.</string>
+    <string name="btn_import_cert">Import certificate</string>
+    <string name="btn_start_desk">Start desk mode</string>
+    <string name="btn_stop">Stop</string>
+    <string name="label_certificate">Certificate</string>
+    <string name="label_session_state">Session state</string>
+    <string name="label_head_unit">Head unit</string>
+    <string name="label_video">Video</string>
+    <string name="label_frames_sent">Frames sent</string>
+    <string name="label_last_error">Last error</string>
+    <string name="status_none">—</string>
+    <string name="frames_zero">0</string>
+    <string name="cert_not_imported">Not imported</string>
+    <string name="pick_cert_prompt">Step 1/2: select certificate PEM file</string>
+    <string name="pick_key_prompt">Step 2/2: select matching private key PEM file</string>
+    <string name="notification_channel_name">rustauto projection</string>
+    <string name="notification_channel_description">Active Android Auto projection session</string>
+    <string name="notification_title">rustauto</string>
+    <string name="notification_action_stop">Stop</string>
+</resources>

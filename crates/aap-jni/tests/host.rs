@@ -1,0 +1,513 @@
+//! Host-only integration tests for `aap-jni`'s [`SessionHost`] against the
+//! shared scripted `FakeHeadUnit` (no JVM required).
+
+#[path = "../../aap-core/tests/common/mod.rs"]
+mod common;
+
+use std::collections::BTreeSet;
+use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use aap_core::av::AvMessage;
+use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
+use aap_proto::wifi;
+use bytes::Bytes;
+use rustauto::host::{HostConfig, HostError, HostEvents, SessionHost, import_identity_pem};
+
+use common::{
+    CH_AUDIO, CH_INPUT, CH_SENSOR, CH_VIDEO, FakeHeadUnit, RSA_V1_CERT, RSA_V1_KEY, TEST_TIMEOUT,
+    TestV1CertVerifier, make_tls12_client, parse_first_cert_der,
+    realistic_service_discovery_response,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecordedEvent {
+    StateChanged(String),
+    HeadUnitInfo {
+        name: String,
+        model: String,
+    },
+    VideoStarted {
+        width: u32,
+        height: u32,
+        fps: u32,
+        max_unacked: u32,
+    },
+    KeyframeNeeded,
+    VideoPaused,
+    VideoWindow(u32),
+    FrameRejected(String),
+    Closed(String),
+}
+
+struct ChannelEvents {
+    tx: mpsc::Sender<RecordedEvent>,
+}
+
+impl HostEvents for ChannelEvents {
+    fn on_state_changed(&mut self, state: &str) {
+        let _ = self.tx.send(RecordedEvent::StateChanged(state.to_owned()));
+    }
+
+    fn on_head_unit_info(&mut self, name: &str, model: &str) {
+        let _ = self.tx.send(RecordedEvent::HeadUnitInfo {
+            name: name.to_owned(),
+            model: model.to_owned(),
+        });
+    }
+
+    fn on_video_started(&mut self, width: u32, height: u32, fps: u32, max_unacked: u32) {
+        let _ = self.tx.send(RecordedEvent::VideoStarted {
+            width,
+            height,
+            fps,
+            max_unacked,
+        });
+    }
+
+    fn on_keyframe_needed(&mut self) {
+        let _ = self.tx.send(RecordedEvent::KeyframeNeeded);
+    }
+
+    fn on_video_paused(&mut self) {
+        let _ = self.tx.send(RecordedEvent::VideoPaused);
+    }
+
+    fn on_video_window(&mut self, available: u32) {
+        let _ = self.tx.send(RecordedEvent::VideoWindow(available));
+    }
+
+    fn on_frame_rejected(&mut self, reason: &str) {
+        let _ = self
+            .tx
+            .send(RecordedEvent::FrameRejected(reason.to_owned()));
+    }
+
+    fn on_closed(&mut self, cause: &str) {
+        let _ = self.tx.send(RecordedEvent::Closed(cause.to_owned()));
+    }
+}
+
+fn wait_for_event(
+    rx: &mpsc::Receiver<RecordedEvent>,
+    seen: &mut Vec<RecordedEvent>,
+    predicate: impl Fn(&RecordedEvent) -> bool,
+) -> RecordedEvent {
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "timed out waiting for expected HostEvents callback; seen so far: {seen:?}"
+        );
+        let ev = rx
+            .recv_timeout(remaining)
+            .unwrap_or_else(|err| panic!("event channel failed ({err}); seen so far: {seen:?}"));
+        let matched = predicate(&ev);
+        seen.push(ev.clone());
+        if matched {
+            return ev;
+        }
+    }
+}
+
+fn drain_remaining_events(rx: &mpsc::Receiver<RecordedEvent>, seen: &mut Vec<RecordedEvent>) {
+    while let Ok(ev) = rx.try_recv() {
+        seen.push(ev);
+    }
+}
+
+fn test_host_config() -> HostConfig {
+    HostConfig {
+        device_name: "rustauto-jni-test".to_owned(),
+        device_brand: "rustauto".to_owned(),
+        identity_index: 0,
+        video_config_index: 0,
+        ping_interval: Duration::from_secs(5),
+        ping_timeout: Duration::from_secs(2),
+        shutdown_timeout: Duration::from_millis(300),
+    }
+}
+
+#[test]
+fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_events() {
+    let identity =
+        import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
+    let cfg = test_host_config();
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
+        .expect("start_tcp on ephemeral port");
+    let addr = host.local_addr().expect("TCP listener address");
+
+    let stream = TcpStream::connect(addr).expect("connect to SessionHost");
+    let client = make_tls12_client(
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "dhu.android-shell.test",
+    );
+    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+
+    hu.perform_version_and_tls(1, 7);
+    let opened = hu.perform_auth_and_discovery(
+        &cfg.device_name,
+        &cfg.device_brand,
+        realistic_service_discovery_response(),
+    );
+    assert_eq!(
+        opened.iter().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([CH_SENSOR, CH_AUDIO, CH_VIDEO, CH_INPUT])
+    );
+
+    for ch in &opened {
+        hu.send_control(
+            *ch,
+            true,
+            true,
+            &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                status: wifi::status::Enum::Ok as i32,
+            }),
+        );
+    }
+
+    let mut seen = Vec::new();
+    wait_for_event(
+        &ev_rx,
+        &mut seen,
+        |ev| matches!(ev, RecordedEvent::StateChanged(s) if s == "Ready"),
+    );
+    assert!(
+        seen.contains(&RecordedEvent::HeadUnitInfo {
+            name: "Desk Head Unit".to_owned(),
+            model: "DHU-2".to_owned(),
+        }),
+        "expected HeadUnitInfo callback; seen={seen:?}"
+    );
+
+    let max_unacked = 3u32;
+    hu.perform_video_setup(CH_VIDEO, max_unacked);
+    let video_session = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
+
+    // Wait for VideoStarted + KeyframeNeeded + initial VideoWindow(3).
+    wait_for_event(
+        &ev_rx,
+        &mut seen,
+        |ev| matches!(ev, RecordedEvent::VideoWindow(w) if *w == max_unacked),
+    );
+    assert!(
+        seen.contains(&RecordedEvent::VideoStarted {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            max_unacked,
+        }),
+        "expected VideoStarted(1280x720@30, max_unacked=3); seen={seen:?}"
+    );
+    assert!(
+        seen.contains(&RecordedEvent::KeyframeNeeded),
+        "expected KeyframeNeeded; seen={seen:?}"
+    );
+
+    // Submit codec config (SPS+PPS) first; FakeHeadUnit ACKs codec config as well as frames.
+    let codec_config: &[u8] = &[
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80, // PPS
+    ];
+    host.submit_video(codec_config, 0, true)
+        .expect("submit codec config");
+
+    let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
+    assert_eq!(
+        cc_msg,
+        AvMessage::MediaIndication {
+            data: Bytes::from_static(codec_config),
+        }
+    );
+    // Window drops to 2 on send and returns to 3 once the HU's ACK is processed.
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::VideoWindow(2))
+    });
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::VideoWindow(3))
+    });
+
+    // Submit three frames to fill the max_unacked = 3 window, then verify an
+    // extra frame triggers on_frame_rejected without closing the session.
+    let frames: &[(&[u8], u64)] = &[
+        (&[0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x01], 1_000),
+        (&[0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x38, 0x02], 34_333),
+        (&[0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x38, 0x03], 67_666),
+        (&[0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x38, 0x04], 101_000),
+    ];
+    for &(payload, ts) in frames.get(..3).expect("first 3 frames") {
+        host.submit_video(payload, ts, false)
+            .expect("submit video frame");
+    }
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::VideoWindow(0))
+    });
+
+    // Window is 0: submitting while unacked fires FrameRejected without closing.
+    host.submit_video(b"\x00\x00\x00\x01\x41\xff", 99_999, false)
+        .expect("submit over-window frame");
+    wait_for_event(
+        &ev_rx,
+        &mut seen,
+        |ev| matches!(ev, RecordedEvent::FrameRejected(r) if r.contains("window full")),
+    );
+
+    // Receive and ACK the first frame; window opens to 1 so the 4th frame succeeds.
+    let (msg0, _) = hu.recv_video_media(CH_VIDEO, video_session);
+    assert_eq!(
+        msg0,
+        AvMessage::MediaWithTimestamp {
+            timestamp_us: frames[0].1,
+            data: Bytes::copy_from_slice(frames[0].0),
+        }
+    );
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::VideoWindow(1))
+    });
+
+    host.submit_video(frames[3].0, frames[3].1, false)
+        .expect("submit 4th video frame");
+
+    for &(expected_payload, expected_ts) in frames.get(1..).expect("remaining 3 frames") {
+        let (msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
+        assert_eq!(
+            msg,
+            AvMessage::MediaWithTimestamp {
+                timestamp_us: expected_ts,
+                data: Bytes::copy_from_slice(expected_payload),
+            }
+        );
+    }
+
+    // Focus loss -> STOP_INDICATION + VideoPaused callback.
+    hu.send_video_focus(CH_VIDEO, false, true);
+    let (_, stop_msg, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(stop_msg, AvMessage::StopIndication(_)));
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::VideoPaused)
+    });
+
+    // Clean HU-initiated shutdown -> ShutdownResponse + Closed callback.
+    hu.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        true,
+        &ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+            reason: wifi::shutdown_reason::Enum::Quit as i32,
+        }),
+    );
+    loop {
+        let msg = hu.recv_message();
+        if msg.channel == CONTROL_CHANNEL_ID {
+            if let Ok(ControlMessage::ShutdownResponse(_)) = aap_core::control::decode(&msg.payload)
+            {
+                break;
+            }
+        }
+    }
+    drop(hu);
+
+    // Wait for Closed event before joining.
+    let closed_ev = wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::Closed(_))
+    });
+    let RecordedEvent::Closed(cause_text) = closed_ev else {
+        unreachable!();
+    };
+    assert!(
+        cause_text.contains("shutdown"),
+        "expected peer shutdown cause, got: {cause_text}"
+    );
+
+    // Submitting after close must report SessionClosed without panicking.
+    assert!(matches!(
+        host.submit_video(b"late", 200_000, false),
+        Err(HostError::SessionClosed)
+    ));
+
+    host.join();
+    drain_remaining_events(&ev_rx, &mut seen);
+    let closed_count = seen
+        .iter()
+        .filter(|ev| matches!(ev, RecordedEvent::Closed(_)))
+        .count();
+    assert_eq!(closed_count, 1, "on_closed must fire exactly once");
+}
+
+#[test]
+fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
+    let identity =
+        import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
+    let cfg = test_host_config();
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
+        .expect("start_tcp");
+    let addr = host.local_addr().expect("addr");
+
+    let stream = TcpStream::connect(addr).expect("connect");
+    let client = make_tls12_client(
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "stop-silent-peer.test",
+    );
+    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+
+    hu.perform_version_and_tls(1, 7);
+    let opened = hu.perform_auth_and_discovery(
+        &cfg.device_name,
+        &cfg.device_brand,
+        realistic_service_discovery_response(),
+    );
+    for ch in &opened {
+        hu.send_control(
+            *ch,
+            true,
+            true,
+            &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                status: wifi::status::Enum::Ok as i32,
+            }),
+        );
+    }
+
+    let mut seen = Vec::new();
+    wait_for_event(
+        &ev_rx,
+        &mut seen,
+        |ev| matches!(ev, RecordedEvent::StateChanged(s) if s == "Ready"),
+    );
+
+    // Trigger local stop while peer keeps socket open and never replies.
+    let started_stop = Instant::now();
+    host.stop();
+    let closed = wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::Closed(_))
+    });
+    assert!(
+        started_stop.elapsed() < Duration::from_secs(3),
+        "local stop took too long: {:?}",
+        started_stop.elapsed()
+    );
+    assert!(matches!(closed, RecordedEvent::Closed(_)));
+
+    host.join();
+    drop(hu);
+}
+
+#[test]
+fn tcp_session_stop_before_connect_exits_and_emits_closed() {
+    let identity =
+        import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let host = SessionHost::start_tcp(
+        0,
+        vec![identity],
+        test_host_config(),
+        ChannelEvents { tx: ev_tx },
+    )
+    .expect("start_tcp");
+
+    let start = Instant::now();
+    host.stop();
+    host.join();
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "stopping idle listener took too long: {:?}",
+        start.elapsed()
+    );
+
+    let mut seen = Vec::new();
+    drain_remaining_events(&ev_rx, &mut seen);
+    assert!(
+        seen.iter().any(|ev| matches!(ev, RecordedEvent::Closed(_))),
+        "expected Closed event when stopped before connect; seen={seen:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_fd_session_streams_frames_over_owned_fd() {
+    let identity =
+        import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
+    let cfg = test_host_config();
+
+    let (phone_stream, hu_stream) = UnixStream::pair().expect("UnixStream::pair");
+    let owned_fd = OwnedFd::from(phone_stream);
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let host = SessionHost::start_fd(
+        owned_fd,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+    )
+    .expect("start_fd");
+    assert!(host.local_addr().is_none());
+
+    let client = make_tls12_client(
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "usb-fd.test",
+    );
+    let mut hu = FakeHeadUnit::from_unix(hu_stream, client);
+
+    hu.perform_version_and_tls(1, 7);
+    let opened = hu.perform_auth_and_discovery(
+        &cfg.device_name,
+        &cfg.device_brand,
+        realistic_service_discovery_response(),
+    );
+    for ch in &opened {
+        hu.send_control(
+            *ch,
+            true,
+            true,
+            &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                status: wifi::status::Enum::Ok as i32,
+            }),
+        );
+    }
+
+    hu.perform_video_setup(CH_VIDEO, 2);
+    let video_session = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
+
+    let mut seen = Vec::new();
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::VideoWindow(2))
+    });
+
+    let cc = b"\x00\x00\x00\x01\x67\x42\x00\x1f";
+    let frame = b"\x00\x00\x00\x01\x65\x88\x84";
+    host.submit_video(cc, 0, true).expect("submit cc");
+    host.submit_video(frame, 42_000, false)
+        .expect("submit frame");
+
+    let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
+    assert_eq!(
+        cc_msg,
+        AvMessage::MediaIndication {
+            data: Bytes::from_static(cc),
+        }
+    );
+    let (frame_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
+    assert_eq!(
+        frame_msg,
+        AvMessage::MediaWithTimestamp {
+            timestamp_us: 42_000,
+            data: Bytes::from_static(frame),
+        }
+    );
+
+    // Peer closes stream (simulating cable unplug / EOF).
+    drop(hu);
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        matches!(ev, RecordedEvent::Closed(_))
+    });
+    host.join();
+}

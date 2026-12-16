@@ -1,12 +1,617 @@
-//! JNI surface for the Kotlin shell. Builds `librustauto.so`.
+//! JNI surface for the Kotlin shell (`dev.rustauto.app.RustAuto`). Builds
+//! `librustauto.so`.
 //!
-//! Planned entry points (none implemented yet):
-//! - attach an accessory fd (from `detachFd()`; Rust takes ownership),
-//! - import certificate/key PEM files (validated in Rust),
-//! - submit an encoded H.264 access unit (copied once, then queued),
-//! - stop the session,
-//! - callbacks to Kotlin: session state, video config, keyframe request,
-//!   "window has room" for paced rendering.
+//! All real session and protocol logic lives in [`host`] so it can be unit- and
+//! integration-tested on the host without a JVM. This crate root contains only
+//! thin JNI entry points: argument conversion, JVM thread attachment, panic
+//! containment, and error reporting.
 //!
-//! Keep this crate thin: argument conversion and thread attachment only.
-//! No `panic` may cross the FFI boundary; catch it and report an error.
+//! # Handle lifecycle and threading rules
+//!
+//! - `nativeInit()` may be called from any thread and is idempotent.
+//! - `nativeImportIdentity(cert, key, label)` may be called from any thread
+//!   before starting a session. Re-importing with the same `label` replaces the
+//!   existing identity in place; distinct labels append additional identities.
+//! - `nativeStartTcp(port, callback)` and `nativeStartUsb(fd, callback)` return
+//!   an opaque non-zero `jlong` handle (`Box<SessionHost>`) on success or `0` on
+//!   failure.
+//!   - `nativeStartUsb` **always** takes ownership of `fd` (when `fd >= 0`)
+//!     immediately via `OwnedFd::from_raw_fd`: even if startup fails (for
+//!     example, no identity imported), Rust closes `fd` once so the USB
+//!     accessory driver is never left in `EBUSY`.
+//! - `nativeSubmitVideo(handle, buffer, offset, size, ptsUs, codecConfig)` and
+//!   `nativeStop(handle)` are thread-safe with respect to each other and may be
+//!   called concurrently from any thread (for example, the MediaCodec drain
+//!   thread and the Android main thread) while `handle` is live.
+//! - `nativeRelease(handle)` frees the boxed [`host::SessionHost`] **exactly
+//!   once**. The caller must ensure no concurrent `nativeSubmitVideo` or
+//!   `nativeStop` call is in progress for `handle` when `nativeRelease` runs,
+//!   and must never pass `handle` again afterwards. `nativeRelease` is
+//!   non-blocking (it signals graceful shutdown and drops the handle without
+//!   joining blocking transport threads).
+//! - All `RustAutoCallback` methods are invoked sequentially on one dedicated
+//!   Rust event thread (`"rustauto-events"`), attached to the JVM once via
+//!   `JavaVM::attach_current_thread`. Any pending Java exception thrown by a
+//!   callback is logged and cleared immediately so it never corrupts subsequent
+//!   JNI calls.
+
+pub mod android_log;
+pub mod host;
+
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
+#[cfg(unix)]
+use std::os::fd::OwnedFd;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+use bytes::Bytes;
+use jni::errors::Error as JniError;
+use jni::objects::{JByteArray, JByteBuffer, JObject, JString};
+use jni::refs::Global;
+use jni::sys::{jboolean, jint, jlong};
+use jni::vm::JavaVM;
+use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
+
+use crate::host::{HostConfig, HostEvents, IdentityStore, SessionHost};
+
+/// Return codes for `nativeSubmitVideo`.
+const SUBMIT_OK: jint = 0;
+const SUBMIT_ERR_CLOSED: jint = 1;
+const SUBMIT_ERR_INVALID_ARG: jint = 2;
+
+static IDENTITIES: LazyLock<Mutex<IdentityStore>> =
+    LazyLock::new(|| Mutex::new(IdentityStore::new()));
+
+fn lock_identities() -> std::sync::MutexGuard<'static, IdentityStore> {
+    IDENTITIES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn host_to_handle(host: SessionHost) -> jlong {
+    let raw = Box::into_raw(Box::new(host));
+    let addr = raw.expose_provenance();
+    let Ok(addr_u64) = u64::try_from(addr) else {
+        // Reclaim so we never leak on an unsupported >64-bit pointer platform.
+        // SAFETY: `raw` came directly from `Box::into_raw` above.
+        drop(unsafe { Box::from_raw(raw) });
+        return 0;
+    };
+    i64::from_ne_bytes(addr_u64.to_ne_bytes())
+}
+
+fn handle_to_ptr(handle: jlong) -> Option<*mut SessionHost> {
+    if handle == 0 {
+        return None;
+    }
+    let addr_u64 = u64::from_ne_bytes(handle.to_ne_bytes());
+    let addr = usize::try_from(addr_u64).ok()?;
+    Some(std::ptr::with_exposed_provenance_mut(addr))
+}
+
+fn clamp_u32_to_jint(value: u32) -> jint {
+    jint::try_from(value).unwrap_or(jint::MAX)
+}
+
+/// Bridges [`HostEvents`] to a Kotlin `dev.rustauto.app.RustAutoCallback`
+/// global reference on the single dedicated `"rustauto-events"` thread.
+struct JniEvents {
+    jvm: JavaVM,
+    callback: Global<JObject<'static>>,
+}
+
+impl JniEvents {
+    fn new(jvm: JavaVM, callback: Global<JObject<'static>>) -> Self {
+        Self { jvm, callback }
+    }
+
+    fn invoke<F>(&self, method_name: &'static str, f: F)
+    where
+        F: FnOnce(&mut Env<'_>, &JObject<'_>) -> Result<(), JniError>,
+    {
+        // `attach_current_thread` attaches the `"rustauto-events"` thread
+        // permanently on the first callback, reuses the TLS attachment cheaply
+        // on all subsequent callbacks, pushes/pops a fresh JNI local frame per
+        // call, and detaches automatically when the thread exits.
+        let res = self
+            .jvm
+            .attach_current_thread(|env| -> Result<(), JniError> {
+                let call_res = f(env, self.callback.as_obj());
+                if env.exception_check() {
+                    tracing::error!(
+                        method = method_name,
+                        "Kotlin callback threw a Java exception; clearing"
+                    );
+                    env.exception_describe();
+                    env.exception_clear();
+                } else if let Err(err) = call_res {
+                    tracing::error!(
+                        method = method_name,
+                        error = %err,
+                        "JNI callback invocation failed"
+                    );
+                }
+                Ok(())
+            });
+
+        if let Err(err) = res {
+            tracing::error!(
+                method = method_name,
+                error = %err,
+                "failed to attach event thread for JNI callback"
+            );
+        }
+    }
+}
+
+impl HostEvents for JniEvents {
+    fn on_state_changed(&mut self, state: &str) {
+        self.invoke("onStateChanged", |env, cb| {
+            let jstate = JString::from_str(env, state)?;
+            env.call_method(
+                cb,
+                jni_str!("onStateChanged"),
+                jni_sig!((state: JString) -> void),
+                &[JValue::Object(&jstate)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_head_unit_info(&mut self, name: &str, model: &str) {
+        self.invoke("onHeadUnitInfo", |env, cb| {
+            let jname = JString::from_str(env, name)?;
+            let jmodel = JString::from_str(env, model)?;
+            env.call_method(
+                cb,
+                jni_str!("onHeadUnitInfo"),
+                jni_sig!((name: JString, model: JString) -> void),
+                &[JValue::Object(&jname), JValue::Object(&jmodel)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_video_started(&mut self, width: u32, height: u32, fps: u32, max_unacked: u32) {
+        self.invoke("onVideoStarted", |env, cb| {
+            env.call_method(
+                cb,
+                jni_str!("onVideoStarted"),
+                jni_sig!((width: jint, height: jint, fps: jint, max_unacked: jint) -> void),
+                &[
+                    JValue::Int(clamp_u32_to_jint(width)),
+                    JValue::Int(clamp_u32_to_jint(height)),
+                    JValue::Int(clamp_u32_to_jint(fps)),
+                    JValue::Int(clamp_u32_to_jint(max_unacked)),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_keyframe_needed(&mut self) {
+        self.invoke("onKeyframeNeeded", |env, cb| {
+            env.call_method(cb, jni_str!("onKeyframeNeeded"), jni_sig!(() -> void), &[])?;
+            Ok(())
+        });
+    }
+
+    fn on_video_paused(&mut self) {
+        self.invoke("onVideoPaused", |env, cb| {
+            env.call_method(cb, jni_str!("onVideoPaused"), jni_sig!(() -> void), &[])?;
+            Ok(())
+        });
+    }
+
+    fn on_video_window(&mut self, available: u32) {
+        self.invoke("onVideoWindow", |env, cb| {
+            env.call_method(
+                cb,
+                jni_str!("onVideoWindow"),
+                jni_sig!((available: jint) -> void),
+                &[JValue::Int(clamp_u32_to_jint(available))],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_frame_rejected(&mut self, reason: &str) {
+        self.invoke("onFrameRejected", |env, cb| {
+            let jreason = JString::from_str(env, reason)?;
+            env.call_method(
+                cb,
+                jni_str!("onFrameRejected"),
+                jni_sig!((reason: JString) -> void),
+                &[JValue::Object(&jreason)],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn on_closed(&mut self, cause: &str) {
+        self.invoke("onClosed", |env, cb| {
+            let jcause = JString::from_str(env, cause)?;
+            env.call_method(
+                cb,
+                jni_str!("onClosed"),
+                jni_sig!((cause: JString) -> void),
+                &[JValue::Object(&jcause)],
+            )?;
+            Ok(())
+        });
+    }
+}
+
+fn prepare_jni_events<'caller>(
+    env: &mut Env<'caller>,
+    callback: &JObject<'caller>,
+) -> Result<JniEvents, String> {
+    if callback.is_null() {
+        return Err("callback must not be null".to_owned());
+    }
+    let jvm = env
+        .get_java_vm()
+        .map_err(|err| format!("failed to obtain JavaVM: {err}"))?;
+    let global_cb = env
+        .new_global_ref(callback)
+        .map_err(|err| format!("failed to create GlobalRef for callback: {err}"))?;
+    Ok(JniEvents::new(jvm, global_cb))
+}
+
+fn rotation_hook() -> host::AuthRejectionHook {
+    Box::new(|failed_index| {
+        lock_identities().rotate_after_auth_rejection(failed_index);
+    })
+}
+
+/// Initializes Rust logging to Android logcat (tag `"rustauto"`). Idempotent.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeInit<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        android_log::init_logging();
+    }));
+}
+
+/// Imports and validates a PEM certificate chain and private key.
+///
+/// Returns `null` on success or a human-readable error message on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeImportIdentity<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    cert: JByteArray<'caller>,
+    key: JByteArray<'caller>,
+    label: JString<'caller>,
+) -> JString<'caller> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let outcome = unowned_env.with_env(|env| -> Result<JString<'caller>, JniError> {
+            let cert_bytes = match env.convert_byte_array(&cert) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    return JString::from_str(
+                        env,
+                        format!("failed to read certificate bytes: {err}"),
+                    );
+                }
+            };
+            let key_bytes = match env.convert_byte_array(&key) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    return JString::from_str(
+                        env,
+                        format!("failed to read private key bytes: {err}"),
+                    );
+                }
+            };
+            let label_str = if label.is_null() {
+                "phone".to_owned()
+            } else {
+                match label.try_to_string(env) {
+                    Ok(s) if !s.is_empty() => s,
+                    Ok(_) => "phone".to_owned(),
+                    Err(err) => {
+                        return JString::from_str(env, format!("invalid label string: {err}"));
+                    }
+                }
+            };
+
+            let import_res = lock_identities().import_pem(&cert_bytes, &key_bytes, label_str);
+            match import_res {
+                Ok(_) => Ok(JString::null()),
+                Err(err) => JString::from_str(env, err.to_string()),
+            }
+        });
+
+        outcome.resolve::<jni::errors::LogErrorAndDefault>()
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!("panic caught in nativeImportIdentity");
+        JString::null()
+    })
+}
+
+/// Binds `127.0.0.1:port`, accepts one TCP connection, and runs an AAP session.
+///
+/// Returns a non-zero session handle on success or `0` on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStartTcp<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    port: jint,
+    callback: JObject<'caller>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
+            let Ok(port_u16) = u16::try_from(port) else {
+                tracing::error!(port, "nativeStartTcp called with out-of-range port");
+                return Ok(0);
+            };
+            if port_u16 == 0 {
+                tracing::error!("nativeStartTcp called with port 0");
+                return Ok(0);
+            }
+
+            let events = match prepare_jni_events(env, &callback) {
+                Ok(events) => events,
+                Err(err) => {
+                    tracing::error!(error = %err, "nativeStartTcp invalid callback");
+                    return Ok(0);
+                }
+            };
+
+            let (identities, identity_index) = match lock_identities().snapshot_for_session() {
+                Ok(snap) => snap,
+                Err(err) => {
+                    tracing::error!(error = %err, "nativeStartTcp failed");
+                    return Ok(0);
+                }
+            };
+
+            let config = HostConfig {
+                identity_index,
+                ..HostConfig::default()
+            };
+
+            match SessionHost::start_tcp_with_hook(
+                port_u16,
+                identities,
+                config,
+                events,
+                Some(rotation_hook()),
+            ) {
+                Ok(host) => Ok(host_to_handle(host)),
+                Err(err) => {
+                    tracing::error!(port = port_u16, error = %err, "nativeStartTcp failed");
+                    Ok(0)
+                }
+            }
+        });
+
+        outcome.resolve::<jni::errors::LogErrorAndDefault>()
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!("panic caught in nativeStartTcp");
+        0
+    })
+}
+
+/// Takes ownership of a detached USB accessory `fd` (from
+/// `ParcelFileDescriptor.detachFd()`) and runs an AAP session over USB.
+///
+/// Always closes `fd` exactly once — either when the session ends or
+/// immediately if startup fails. Returns a non-zero handle on success or `0` on
+/// failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStartUsb<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    fd: jint,
+    callback: JObject<'caller>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        if fd < 0 {
+            tracing::error!(fd, "nativeStartUsb called with negative fd");
+            return 0;
+        }
+
+        #[cfg(not(unix))]
+        {
+            let _ = (&mut unowned_env, &callback);
+            tracing::error!("nativeStartUsb is only supported on Unix/Android targets");
+            return 0;
+        }
+
+        #[cfg(unix)]
+        {
+            // SAFETY: Kotlin obtained `fd` from `ParcelFileDescriptor.detachFd()`
+            // on the original descriptor, transferring sole ownership to Rust.
+            // Wrapping it in `OwnedFd` immediately ensures every error path
+            // below closes `fd` exactly once.
+            let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+
+            let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
+                let events = match prepare_jni_events(env, &callback) {
+                    Ok(events) => events,
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartUsb invalid callback");
+                        return Ok(0);
+                    }
+                };
+
+                let (identities, identity_index) = match lock_identities().snapshot_for_session() {
+                    Ok(snap) => snap,
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartUsb failed");
+                        return Ok(0);
+                    }
+                };
+
+                let config = HostConfig {
+                    identity_index,
+                    ..HostConfig::default()
+                };
+
+                match SessionHost::start_fd_with_hook(
+                    owned_fd,
+                    identities,
+                    config,
+                    events,
+                    Some(rotation_hook()),
+                ) {
+                    Ok(host) => Ok(host_to_handle(host)),
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartUsb failed");
+                        Ok(0)
+                    }
+                }
+            });
+
+            outcome.resolve::<jni::errors::LogErrorAndDefault>()
+        }
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!("panic caught in nativeStartUsb");
+        0
+    })
+}
+
+/// Copies one encoded H.264 access unit (or codec config) once out of a direct
+/// `ByteBuffer` and queues it onto the running session.
+///
+/// Returns `0` on success, `1` if the session is closed (or handle is `0`), or
+/// `2` if the buffer or `(offset, size)` bounds are invalid.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeSubmitVideo<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+    buffer: JByteBuffer<'caller>,
+    offset: jint,
+    size: jint,
+    pts_us: jlong,
+    codec_config: jboolean,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(ptr) = handle_to_ptr(handle) else {
+            return SUBMIT_ERR_CLOSED;
+        };
+
+        let outcome = unowned_env.with_env(|env| -> Result<jint, JniError> {
+            let Ok(offset_usize) = usize::try_from(offset) else {
+                tracing::warn!(offset, "nativeSubmitVideo rejected negative offset");
+                return Ok(SUBMIT_ERR_INVALID_ARG);
+            };
+            let Ok(size_usize) = usize::try_from(size) else {
+                tracing::warn!(size, "nativeSubmitVideo rejected negative size");
+                return Ok(SUBMIT_ERR_INVALID_ARG);
+            };
+
+            let Ok(buf_ptr) = env.get_direct_buffer_address(&buffer) else {
+                tracing::warn!("nativeSubmitVideo requires a non-null direct ByteBuffer");
+                return Ok(SUBMIT_ERR_INVALID_ARG);
+            };
+            let Ok(capacity) = env.get_direct_buffer_capacity(&buffer) else {
+                tracing::warn!("nativeSubmitVideo failed to query direct ByteBuffer capacity");
+                return Ok(SUBMIT_ERR_INVALID_ARG);
+            };
+            let Some(end) = offset_usize.checked_add(size_usize) else {
+                tracing::warn!(
+                    offset = offset_usize,
+                    size = size_usize,
+                    "nativeSubmitVideo offset + size overflowed"
+                );
+                return Ok(SUBMIT_ERR_INVALID_ARG);
+            };
+            if end > capacity {
+                tracing::warn!(
+                    offset = offset_usize,
+                    size = size_usize,
+                    capacity,
+                    "nativeSubmitVideo slice out of direct ByteBuffer bounds"
+                );
+                return Ok(SUBMIT_ERR_INVALID_ARG);
+            }
+
+            // Copy the encoded access unit once inside the JNI call (AGENTS.md rule 9).
+            let data = if size_usize == 0 {
+                Bytes::new()
+            } else {
+                // SAFETY: `buf_ptr` is non-null and valid for `capacity` bytes
+                // while `buffer` is live in this JNI frame, and we verified
+                // `offset_usize + size_usize <= capacity`.
+                let slice =
+                    unsafe { std::slice::from_raw_parts(buf_ptr.add(offset_usize), size_usize) };
+                Bytes::copy_from_slice(slice)
+            };
+
+            let timestamp_us = u64::try_from(pts_us).unwrap_or(0);
+            let is_codec_config: bool = codec_config;
+
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. `SessionHost::submit_video_bytes` takes
+            // `&self` and is thread-safe.
+            let host = unsafe { &*ptr };
+            match host.submit_video_bytes(data, timestamp_us, is_codec_config) {
+                Ok(()) => Ok(SUBMIT_OK),
+                Err(_) => Ok(SUBMIT_ERR_CLOSED),
+            }
+        });
+
+        match outcome.into_outcome() {
+            jni::Outcome::Ok(code) => code,
+            jni::Outcome::Err(err) => {
+                tracing::error!(error = %err, "JNI error in nativeSubmitVideo");
+                SUBMIT_ERR_INVALID_ARG
+            }
+            jni::Outcome::Panic(_) => {
+                tracing::error!("panic caught in nativeSubmitVideo");
+                SUBMIT_ERR_CLOSED
+            }
+        }
+    }))
+    .unwrap_or_else(|_| {
+        tracing::error!("outer panic caught in nativeSubmitVideo");
+        SUBMIT_ERR_CLOSED
+    })
+}
+
+/// Triggers graceful local shutdown on a live session handle. Non-blocking.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStop<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. `SessionHost::stop` takes `&self`.
+            let host = unsafe { &*ptr };
+            host.stop();
+        }
+    }));
+}
+
+/// Frees a [`SessionHost`] handle allocated by `nativeStartTcp` or
+/// `nativeStartUsb` exactly once.
+///
+/// Caller must ensure no concurrent `nativeSubmitVideo` or `nativeStop` calls
+/// are in flight for `handle`, and must never use `handle` again afterwards.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeRelease<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: `ptr` was returned by `host_to_handle` (`Box::into_raw`),
+            // and the caller guarantees exclusive ownership for this single
+            // release call.
+            let host = unsafe { Box::from_raw(ptr) };
+            drop(host);
+        }
+    }));
+}

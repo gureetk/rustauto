@@ -105,6 +105,27 @@ different `--cert` / `--key` pair; if you supplied multiple pairs on the
 command line, simply reconnect the DHU and `rustauto-desk` will present the
 next identity automatically.
 
+## Testing the Android app against the DHU (`adb forward`)
+
+Once `rustauto-desk` works, you can test the full phone-side stack (`MediaCodec`
+H.264 encoder + `aap-jni` + `aap-core`) against the same DHU on your PC:
+
+1. Build and install the Android app (see [`android/README.md`](../android/README.md))
+   and import your certificate and key PEM files in the app.
+2. Make sure `rustauto-desk` is not running on port `5277`, then forward port
+   `5277` to the phone over `adb`:
+   ```sh
+   adb forward tcp:5277 tcp:5277
+   ```
+3. In the **rustauto** app on the phone, tap **Start desk mode** (listens on
+   `127.0.0.1:5277` on the phone).
+4. Start the DHU on your PC:
+   ```sh
+   $ANDROID_HOME/extras/google/auto/desktop-head-unit
+   ```
+5. Check live Rust and Kotlin logs with `adb logcat -s rustauto`. When done,
+   run `adb forward --remove tcp:5277` before running `rustauto-desk` again.
+
 ## The `android-auto` crate
 
 A head-unit implementation in Rust (LGPL-3.0, compatible with our GPL-3.0).
