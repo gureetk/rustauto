@@ -1,0 +1,20 @@
+[package]
+name = "aap-jni"
+description = "JNI bindings between the rustauto Android shell and aap-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "rustauto"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aap-core.workspace = true
+jni.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

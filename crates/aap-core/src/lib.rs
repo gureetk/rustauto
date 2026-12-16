@@ -1,0 +1,18 @@
+//! rustauto protocol core: the phone side of the Android Auto Protocol.
+//!
+//! Layout (each module documents its contract; read `AGENTS.md` first):
+//! - [`error`]: the crate's `thiserror` error types.
+//! - [`framing`]: AAP frame encode/decode and message reassembly. Pure, no I/O.
+//! - [`tls`]: TLS 1.2 server behind a backend trait (rustls now, OpenSSL later).
+//! - [`control`]: control channel messages (version, TLS handshake, discovery, ping, bye).
+//! - [`session`]: the session state machine. Pure, no I/O.
+//! - [`writer`]: single writer with per-priority plaintext queues; encrypts at write time.
+//! - [`transport`]: sole owner of the USB accessory fd; blocking reader and writer threads.
+
+pub mod control;
+pub mod error;
+pub mod framing;
+pub mod session;
+pub mod tls;
+pub mod transport;
+pub mod writer;
