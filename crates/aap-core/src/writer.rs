@@ -17,6 +17,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
@@ -139,6 +140,7 @@ struct QueueState {
     input: VecDeque<OutgoingMessage>,
     audio: VecDeque<OutgoingMessage>,
     video: VecDeque<OutgoingMessage>,
+    in_flight: bool,
     closed: bool,
 }
 
@@ -150,6 +152,13 @@ impl QueueState {
             Priority::Audio => &mut self.audio,
             Priority::Video => &mut self.video,
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.control.is_empty()
+            && self.input.is_empty()
+            && self.audio.is_empty()
+            && self.video.is_empty()
     }
 
     fn pop_highest(&mut self) -> Option<OutgoingMessage> {
@@ -180,6 +189,7 @@ struct QueueShared {
     limits: QueueLimits,
     state: Mutex<QueueState>,
     notify: Condvar,
+    drained: Condvar,
 }
 
 /// Producer handle for enqueuing plaintext messages into a [`WriterQueue`].
@@ -220,6 +230,41 @@ impl WriterHandle {
         Ok(())
     }
 
+    /// Waits up to `timeout` for all currently queued and in-flight messages to
+    /// finish writing, or for the queue to close.
+    ///
+    /// Returns `true` if the writer became idle or closed before `timeout`
+    /// elapsed, or `false` on timeout.
+    #[must_use]
+    pub fn flush(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now().checked_add(timeout);
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        while !state.closed && (!state.is_empty() || state.in_flight) {
+            let remaining = match deadline {
+                Some(end) => end.saturating_duration_since(Instant::now()),
+                None => timeout,
+            };
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next_state, wait_res) = self
+                .inner
+                .drained
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            state = next_state;
+            if wait_res.timed_out() && !state.closed && (!state.is_empty() || state.in_flight) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Marks the queue closed and wakes the writer thread.
     ///
     /// Subsequent [`Self::send`] calls fail with [`TransportError::Closed`].
@@ -234,6 +279,7 @@ impl WriterHandle {
             .unwrap_or_else(PoisonError::into_inner);
         state.closed = true;
         self.inner.notify.notify_all();
+        self.inner.drained.notify_all();
     }
 
     /// Returns `true` if the queue has been marked closed.
@@ -267,6 +313,7 @@ impl WriterQueue {
                 limits,
                 state: Mutex::new(QueueState::default()),
                 notify: Condvar::new(),
+                drained: Condvar::new(),
             }),
         }
     }
@@ -313,6 +360,16 @@ impl WriterQueue {
                 log_exit_dropped(dropped, Some(&err));
                 return Err(err);
             }
+
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            state.in_flight = false;
+            if state.is_empty() {
+                self.inner.drained.notify_all();
+            }
         }
     }
 
@@ -328,6 +385,7 @@ impl WriterQueue {
                 return Ok(NextAction::Closed);
             }
             if let Some(msg) = state.pop_highest() {
+                state.in_flight = true;
                 return Ok(NextAction::Message(msg));
             }
             state = self
@@ -386,8 +444,10 @@ fn encrypt_payload(tls: &SharedTls, plaintext: &[u8]) -> Result<Bytes, Transport
 fn close_and_drain(inner: &QueueShared) -> usize {
     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
     state.closed = true;
+    state.in_flight = false;
     let dropped = state.clear_and_count();
     inner.notify.notify_all();
+    inner.drained.notify_all();
     dropped
 }
 
