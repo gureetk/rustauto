@@ -1,0 +1,66 @@
+# Roadmap
+
+Updated after the design review. The original plan's `trust.rs`, tokio-based
+USB I/O, `dup().detachFd()` handoff, zero-copy MediaCodec path and fixed 2–3
+frame video window were dropped; see [`design-review.md`](design-review.md).
+
+## Phase 0: desk test harness
+
+- [ ] Source AAP `.proto` files (`mrmees/open-android-auto` or the
+      `android-auto` crate) into `crates/aap-proto`, with licence checked.
+- [ ] Set up Google's Desktop Head Unit and the `android-auto` crate as test
+      head units. See [`desk-testing.md`](desk-testing.md).
+- [ ] Have a phone certificate and key (PEM) to import.
+- [ ] Check which `androidx.car.app` version Vela Maps uses and whether its
+      `HostValidator` would accept rustauto.
+- Deferred: in-car probe that logs each car's ClientHello, video configs,
+  margins and `max_unacked`, and checks Bluetooth audio during projection.
+
+## Milestone 1: protocol core and a test pattern on the DHU
+
+Rust, roughly in PR order:
+
+1. `framing` + `error`: frame encode/decode, stream decoder, reassembler,
+   unit tests, fuzz target.
+2. `tls`: backend trait, rustls backend with v1 cert support via
+   `CertifiedKey` + resolver, ClientHello logging, import-time key check.
+3. `transport` + `writer`: two blocking threads, single writer with priority
+   queues, tests over a `UnixStream` pair. Also accept a TCP stream for the DHU.
+4. `aap-proto` generation, `control` messages, `session` state machine through
+   service discovery, ping and bye.
+5. Video channel: setup, focus, `max_unacked` window, keyframe requests.
+6. `aap-jni` entry points.
+
+Android:
+
+- `UsbAttachActivity` + foreground service; `detachFd()` on the original
+  `ParcelFileDescriptor`.
+- OpenGL compositor into the encoder's input surface, paced by Rust; honours
+  head-unit resolution, dpi and margins.
+- `MediaCodec` H.264: Baseline, no B-frames, `KEY_LATENCY` 1,
+  `KEY_REPEAT_PREVIOUS_FRAME_AFTER`, keyframe on video focus.
+
+Exit criteria: animated test pattern with a millisecond timer on the DHU at the
+head unit's advertised frame rate; measured latency; clean recovery over
+repeated disconnects; fuzzer runs clean.
+
+## Milestone 2: Vela Maps on the car screen (MVP)
+
+- Phone UI to import cert/key files and pick the navigation app.
+- Bind to the app's `CarAppService`, drive its lifecycle, pass the
+  compositor's map surface through `ISurfaceCallback.onSurfaceAvailable()`.
+- `HostValidator` access: preferred fix is a PR to Vela adding rustauto's
+  signing digest. The `TEMPLATE_RENDERER` permission trick only works for apps
+  on car-app library 1.8.0-beta01 or older.
+
+## Milestone 3: turn-by-turn overlay
+
+- Turn cards and ETA from the trip data the app sends through
+  `NavigationManager.updateTrip()`, drawn by the compositor.
+- Report stable and visible areas so the map centres correctly.
+
+## Later
+
+- Split-screen with a media card; host-owned touch for its buttons.
+- Forwarding car touch to the app (`onClick`, `onScroll`, `onScale`).
+- Wireless projection.

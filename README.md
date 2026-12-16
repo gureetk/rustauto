@@ -14,7 +14,7 @@ Status: workspace skeleton only. Nothing connects to a head unit yet.
 | `crates/aap-jni` | JNI bindings; builds `librustauto.so` for the Android app. |
 | `android/` | Thin Kotlin shell (not started). |
 | `fuzz/` | `cargo-fuzz` targets for the frame parser. |
-| `docs/` | Design notes and the desk test setup. |
+| `docs/` | [Architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [design review](docs/design-review.md), [desk testing](docs/desk-testing.md). |
 
 Contributors, human or AI: read [`AGENTS.md`](AGENTS.md) before writing code.
 

@@ -1,6 +1,6 @@
 # Rules for contributors and coding agents
 
-These come from a review of the original plan. Several were confirmed by
+These come from a review of the original plan ([`docs/design-review.md`](docs/design-review.md); overview in [`docs/architecture.md`](docs/architecture.md), plan in [`docs/roadmap.md`](docs/roadmap.md)). Several were confirmed by
 building and testing against an OpenSSL client. Follow them unless a PR
 explains, with evidence, why one is wrong.
 
