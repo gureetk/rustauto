@@ -1055,7 +1055,10 @@ mod tests {
             payload: Bytes::from(payload),
         };
         obs.on_outgoing(&out(vec![0x00, 0x01, 0, 0, 0, 1, 0x67]), t0);
-        obs.on_outgoing(&out(vec![0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 1, 0x65, 0x88]), t0);
+        obs.on_outgoing(
+            &out(vec![0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 1, 0x65, 0x88]),
+            t0,
+        );
         let ack = av::encode(&av::AvMessage::MediaAck(
             aap_proto::wifi::AvMediaAckIndication {
                 session: 1,
