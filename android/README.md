@@ -180,22 +180,26 @@ cards leave clear. Background in
 
 The car screen shows a rail on the driver's side (clock, navigation app,
 music, split/full toggle, exit to the car's screen), the map with the turn
-card in its corner, and a music player: a panel beside the map in split
-screen, or a floating mini player over the map in full screen and on
-portrait screens. The player and turn card grow a little on wide or large
+card in its corner, and a music player: in split screen a panel beside the
+map, or a strip under it on portrait screens; in full screen a floating mini
+player over the map. The player and turn card grow a little on wide or large
 screens. Background in
 [`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-4-lays-out-the-car-screen).
 
 1. In rustauto, tap **Car screen settings**:
    - **Mini player in full screen**: Right (default), Left or Hidden. Hidden
      suits a car with its own media screen. Split screen always has the
-     music panel on the right.
+     music player.
+   - **Music player on portrait screens**: Large, Standard (default) or
+     Compact, for the strip under the map in split screen.
    - **Media access**: tap **Allow media access** and turn rustauto on. On
      Android 13 and later a sideloaded app may show "Restricted setting":
      open App info for rustauto, tap ⋮, choose **Allow restricted settings**,
      then try again.
 2. Play something in a music app on the phone, then start desk mode and the
-   DHU as above.
+   DHU as above. To try a portrait screen like a Volvo's, start the DHU with
+   [`dhu/portrait.ini`](dhu/portrait.ini): `desktop-head-unit -c
+   path/to/rustauto/android/dhu/portrait.ini`.
 3. Tap the rail and the player's buttons in the DHU window: the toggle
    switches split and full screen (and is remembered), the arrow button
    goes full screen, the note goes back to split, Previous, Play/Pause and

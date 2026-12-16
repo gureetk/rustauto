@@ -147,8 +147,11 @@ the navigation card in the map's corner, and a music player. Code:
   - Landscape: a 76 dp rail down the left. Split screen gives the player a
     panel on the right of 35% of the rest, 240 to 300 dp. Full screen shows
     the map with a 400x72 dp floating mini player in a bottom corner.
-  - Portrait: a 72 dp rail along the bottom, the map above it, and in split
-    mode the mini player in the map's bottom corner.
+  - Portrait: a 72 dp rail along the bottom and the map above it. Split
+    screen puts a full-width music strip between the map and the rail: 208,
+    112 or 80 dp tall (the Large, Standard and Compact setting; Standard by
+    default), drawn at that size rather than the UI scale. Full screen shows
+    the floating mini player, as on landscape.
   - The navigation card is one stack in the map's top-left corner: turn
     card, "Then" strip, lanes and an ETA strip. It shrinks to 85% when the
     map is narrower than 560 dp (split screen on an 800x480 head unit).
