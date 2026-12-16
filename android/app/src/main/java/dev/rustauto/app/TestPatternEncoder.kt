@@ -157,8 +157,9 @@ class TestPatternEncoder(
                     requestSyncFrame(current.codec)
                 }
 
-                // Wait until head unit's credit window has room BEFORE drawing.
-                if (pacer.effectiveDrawCredits() <= 0) {
+                // Wait until head unit's credit window has room BEFORE drawing
+                // (or the pacer's encoder-stall allowance applies).
+                if (!pacer.canDraw()) {
                     pacer.awaitDrawOrWake(
                         timeoutNanos = 50_000_000L,
                         wakeCondition = {
@@ -437,6 +438,7 @@ class TestPatternEncoder(
             if (outIndex < 0) {
                 continue
             }
+            pacer.onEncoderOutput()
 
             try {
                 if (info.size <= 0) {

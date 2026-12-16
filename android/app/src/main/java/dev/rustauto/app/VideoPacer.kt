@@ -26,8 +26,18 @@ import kotlin.concurrent.withLock
  *    immediately by the first IDR frame (even when `max_unacked == 1`), the
  *    drain thread submits codec config first and waits for the ACK window
  *    before submitting the IDR frame, never dropping an encoded buffer.
+ * 3. A hardware encoder that holds more input frames than the window allows
+ *    before emitting its first output cannot deadlock the pipeline: if the head
+ *    unit's window has room but every free credit is reserved by drawn frames
+ *    still inside the encoder, and the encoder has produced nothing for
+ *    [ENCODER_STALL_NANOS], one extra frame may be drawn (at most
+ *    [MAX_ENCODER_OVERDRAW] beyond the window). Submission to Rust is still
+ *    gated by the real window, so the head unit's `max_unacked` is never
+ *    exceeded.
+ *
+ * [clock] returns monotonic nanoseconds; tests inject a fake clock.
  */
-class VideoPacer {
+class VideoPacer(private val clock: () -> Long = System::nanoTime) {
     enum class SubmitPermit {
         /** A credit was reserved; caller must submit this buffer to Rust now. */
         READY,
@@ -58,6 +68,7 @@ class VideoPacer {
     private var prevReportedWindow = 0
     private var drawnNotSubmitted = 0
     private var submittedNotReflected = 0
+    private var lastProgressNanos = 0L
 
     fun onVideoStarted(maxUnacked: Int, fps: Int) {
         lock.withLock {
@@ -69,9 +80,23 @@ class VideoPacer {
             this.prevReportedWindow = clampedWindow
             this.drawnNotSubmitted = 0
             this.submittedNotReflected = 0
+            this.lastProgressNanos = clock()
             changed.signalAll()
         }
     }
+
+    /** Called by the drain thread for every buffer the encoder outputs. */
+    fun onEncoderOutput() {
+        lock.withLock {
+            lastProgressNanos = clock()
+        }
+    }
+
+    /**
+     * Returns `true` if [tryReserveDraw] would succeed now: either a window
+     * credit is free, or the encoder-stall allowance applies.
+     */
+    fun canDraw(): Boolean = lock.withLock { canDrawLocked(clock()) }
 
     fun onVideoPaused() {
         lock.withLock {
@@ -147,11 +172,22 @@ class VideoPacer {
      * encoder's input Surface. Returns `true` iff a credit was reserved.
      */
     fun tryReserveDraw(): Boolean = lock.withLock {
-        if (!streaming || closed || effectiveDrawCreditsLocked() <= 0) {
+        val now = clock()
+        if (!streaming || closed) {
             return false
         }
-        drawnNotSubmitted += 1
-        true
+        if (effectiveDrawCreditsLocked() > 0) {
+            drawnNotSubmitted += 1
+            return true
+        }
+        if (encoderStallOverdrawAllowedLocked(now)) {
+            // Restart the stall timer so at most one extra frame is drawn per
+            // stall period.
+            lastProgressNanos = now
+            drawnNotSubmitted += 1
+            return true
+        }
+        false
     }
 
     /**
@@ -272,6 +308,19 @@ class VideoPacer {
         }
     }
 
+    private fun canDrawLocked(now: Long): Boolean {
+        if (!streaming || closed) return false
+        return effectiveDrawCreditsLocked() > 0 || encoderStallOverdrawAllowedLocked(now)
+    }
+
+    private fun encoderStallOverdrawAllowedLocked(now: Long): Boolean {
+        val submitCredits = effectiveSubmitCreditsLocked()
+        return submitCredits > 0 &&
+            drawnNotSubmitted > 0 &&
+            drawnNotSubmitted < submitCredits + MAX_ENCODER_OVERDRAW &&
+            now - lastProgressNanos >= ENCODER_STALL_NANOS
+    }
+
     private fun effectiveDrawCreditsLocked(): Int {
         if (!streaming || closed) return 0
         return (sessionWindow - submittedNotReflected - drawnNotSubmitted).coerceAtLeast(0)
@@ -284,5 +333,11 @@ class VideoPacer {
 
     companion object {
         const val DEFAULT_FPS = 30
+
+        /** No encoder output for this long, with window room free, counts as a stall. */
+        const val ENCODER_STALL_NANOS = 100_000_000L
+
+        /** Most frames that may sit in the encoder beyond the free window. */
+        const val MAX_ENCODER_OVERDRAW = 3
     }
 }

@@ -9,10 +9,73 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class VideoPacerTest {
+    // A clock that never advances, so the encoder-stall allowance never fires
+    // in tests that are not about it.
+    private val frozenClock: () -> Long = { 0L }
+
+    @Test
+    fun encoderStallAllowsOneExtraDrawPerStallPeriodWithoutExceedingSubmitWindow() {
+        var now = 0L
+        val pacer = VideoPacer { now }
+        pacer.onVideoStarted(maxUnacked = 2, fps = 30)
+
+        // Fill the window with draws; the encoder has produced nothing yet.
+        assertTrue(pacer.tryReserveDraw())
+        assertTrue(pacer.tryReserveDraw())
+        assertFalse(pacer.canDraw())
+        assertFalse(pacer.tryReserveDraw())
+
+        // Shortly after: still no stall.
+        now += VideoPacer.ENCODER_STALL_NANOS - 1
+        assertFalse(pacer.canDraw())
+
+        // Stalled: the window has room (nothing submitted) but every credit is
+        // held by frames inside the encoder. One extra draw is allowed.
+        now += 1
+        assertTrue(pacer.canDraw())
+        assertTrue(pacer.tryReserveDraw())
+        assertEquals(3, pacer.snapshot().drawnNotSubmitted)
+
+        // The stall timer restarted, so no second extra draw right away.
+        assertFalse(pacer.tryReserveDraw())
+
+        // Submission stays gated by the real window: only 2 may be submitted.
+        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertFalse(pacer.tryReserveSubmit(codecConfig = false))
+        assertEquals(0, pacer.effectiveSubmitCredits())
+
+        // With the window full, a stall never allows more draws.
+        now += 10 * VideoPacer.ENCODER_STALL_NANOS
+        assertFalse(pacer.canDraw())
+        assertFalse(pacer.tryReserveDraw())
+    }
+
+    @Test
+    fun encoderOutputResetsStallTimerAndOverdrawIsCapped() {
+        var now = 0L
+        val pacer = VideoPacer { now }
+        pacer.onVideoStarted(maxUnacked = 1, fps = 30)
+        assertTrue(pacer.tryReserveDraw())
+
+        // Output keeps arriving, so it is not a stall.
+        now += VideoPacer.ENCODER_STALL_NANOS
+        pacer.onEncoderOutput()
+        assertFalse(pacer.tryReserveDraw())
+
+        // Repeated stalls allow at most MAX_ENCODER_OVERDRAW extra frames.
+        var extra = 0
+        repeat(10) {
+            now += VideoPacer.ENCODER_STALL_NANOS
+            if (pacer.tryReserveDraw()) extra += 1
+        }
+        assertEquals(VideoPacer.MAX_ENCODER_OVERDRAW, extra)
+        assertEquals(1 + VideoPacer.MAX_ENCODER_OVERDRAW, pacer.snapshot().drawnNotSubmitted)
+    }
 
     @Test
     fun startsPausedWithZeroCredits() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         assertFalse(pacer.isStreaming())
         assertFalse(pacer.isClosed())
         assertEquals(0, pacer.effectiveDrawCredits())
@@ -23,7 +86,7 @@ class VideoPacerTest {
 
     @Test
     fun drawSubmitAndWindowUpdatesReconcileExactly() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 3, fps = 30)
         assertTrue(pacer.isStreaming())
         assertEquals(30, pacer.currentFps())
@@ -56,7 +119,7 @@ class VideoPacerTest {
 
     @Test
     fun strictMaxUnackedOneHandlesCodecConfigThenIdrWithoutOverdrawingOrDropping() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 1, fps = 30)
 
         // Draw frame 0 -> window exhausted for further draws.
@@ -103,7 +166,7 @@ class VideoPacerTest {
 
     @Test
     fun ackArrivingBeforeRustReflectsInFlightSubmitNeverOverdraws() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 2, fps = 30)
 
         // Frame 0 drawn, submitted, processed by Rust -> window = 1.
@@ -129,7 +192,7 @@ class VideoPacerTest {
 
     @Test
     fun frameRejectedAndUnusedDrawRestoreCredits() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 2, fps = 60)
 
         assertTrue(pacer.tryReserveDraw())
@@ -148,7 +211,7 @@ class VideoPacerTest {
 
     @Test
     fun pauseResetsWindowAndRestartRestoresFreshState() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 3, fps = 30)
         assertTrue(pacer.tryReserveDraw())
         assertTrue(pacer.tryReserveDraw())
@@ -170,7 +233,7 @@ class VideoPacerTest {
 
     @Test
     fun awaitSubmitPermitBlocksUntilAckThenResumesAndStopsOnClose() {
-        val pacer = VideoPacer()
+        val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 1, fps = 30)
         assertTrue(pacer.tryReserveDraw())
         assertTrue(pacer.tryReserveSubmit(codecConfig = true))

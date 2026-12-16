@@ -317,10 +317,19 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeImportIdentity<'caller>(
                 }
             };
 
-            let import_res = lock_identities().import_pem(&cert_bytes, &key_bytes, label_str);
+            // Catch a panic here, while `env` is still usable, so it is reported
+            // as an error. Letting it reach the outer handler would return null,
+            // which Kotlin reads as a successful import.
+            let import_res = catch_unwind(AssertUnwindSafe(|| {
+                lock_identities().import_pem(&cert_bytes, &key_bytes, label_str)
+            }));
             match import_res {
-                Ok(_) => Ok(JString::null()),
-                Err(err) => JString::from_str(env, err.to_string()),
+                Ok(Ok(_)) => Ok(JString::null()),
+                Ok(Err(err)) => JString::from_str(env, err.to_string()),
+                Err(_) => {
+                    tracing::error!("panic caught while importing identity");
+                    JString::from_str(env, "internal error while importing certificate")
+                }
             }
         });
 

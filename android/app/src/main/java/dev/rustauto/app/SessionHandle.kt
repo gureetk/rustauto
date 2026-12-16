@@ -12,7 +12,7 @@ import kotlin.concurrent.write
  * [stop] (main thread) calls can never race with [release] freeing the boxed
  * Rust host.
  */
-class SessionHandle(initialHandle: Long) {
+class SessionHandle(initialHandle: Long = 0L) {
     private val lock = ReentrantReadWriteLock()
     private var rawHandle: Long = initialHandle
 
@@ -39,6 +39,20 @@ class SessionHandle(initialHandle: Long) {
             if (handle != 0L) {
                 RustAuto.nativeStop(handle)
             }
+        }
+    }
+
+    /**
+     * Sets the native handle once `nativeStartTcp`/`nativeStartUsb` returns.
+     *
+     * The handle object (and the callback that uses it) must exist before the
+     * native start call, because Rust can deliver callbacks before that call
+     * returns. Until this runs, [submitVideo] reports the session as closed.
+     */
+    fun attach(handle: Long) {
+        lock.write {
+            check(rawHandle == 0L) { "SessionHandle already attached" }
+            rawHandle = handle
         }
     }
 
