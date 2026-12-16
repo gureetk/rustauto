@@ -64,7 +64,7 @@ object MediaAccess {
  * Follows the phone's active media session (the one playing, else the most
  * recent) and reports what it plays to [onChange] on the main thread, with
  * null when there is none or rustauto has no notification access. Also sends
- * it Play/Pause and Next.
+ * it Previous, Play/Pause and Next.
  *
  * Main thread only.
  */
@@ -133,6 +133,11 @@ class MediaWatcher(
 
     fun next() {
         controller?.transportControls?.skipToNext()
+    }
+
+    /** Back a track, or to the start of this one; the app decides, as on its own screen. */
+    fun previous() {
+        controller?.transportControls?.skipToPrevious()
     }
 
     private fun refresh() {

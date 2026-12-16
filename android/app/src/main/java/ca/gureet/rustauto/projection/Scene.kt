@@ -326,6 +326,7 @@ class CarAppScene(
             Control.MAPS -> setMode(DashboardMode.FULL)
             Control.MUSIC -> setMode(DashboardMode.SPLIT)
             Control.TOGGLE -> setMode(if (mode == DashboardMode.FULL) DashboardMode.SPLIT else DashboardMode.FULL)
+            Control.PREVIOUS -> media?.previous()
             Control.PLAY_PAUSE -> media?.playPause()
             Control.NEXT -> media?.next()
             Control.EXIT -> onExitToCar()

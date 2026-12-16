@@ -94,7 +94,8 @@ Works on the DHU (2026-12-16); in-car test pending. See
       screens bigger than 800x480 dp); the rail stays the same size.
 - [x] Now Playing from the phone's active media session
       (`MediaSessionManager`, with notification access granted in the app's
-      settings): app, art, title, artist, progress, Play/Pause and Next.
+      settings): app, art, title, artist, progress, Previous, Play/Pause and
+      Next.
 - [x] Setting for the full-screen mini player: Right, Left or Hidden (for
       cars with their own media screen).
 - [x] Input channel: head unit touches reach the app; rustauto handles taps
@@ -139,6 +140,41 @@ can be used from the car screen without touching the phone. See
 Not in this milestone: alerts (`showAlert`), pan mode's arrow buttons,
 voice search, and locking the keyboard and long lists while driving (rustauto
 has no driving signal from the car yet).
+
+## Milestone 6: messages on the car screen
+
+Planned. Android Auto doesn't run messaging apps on the car screen. Apps
+post `MessagingStyle` notifications with a reply action (a `RemoteInput`)
+and a mark-as-read action, and the host shows them and reads them out.
+rustauto can do the same with the notification access the music player
+already has, so Signal, Google Messages and similar apps work with no
+changes on their side.
+
+- [ ] Read `MessagingStyle` notifications that carry reply and
+      mark-as-read actions, through the notification listener the music
+      player already uses: conversation, sender, latest messages, app name
+      and icon. Other notifications are left out.
+- [ ] A compact banner on the car screen for a new message (app, sender,
+      first line), which stays clear of the navigation card and the rail,
+      and a way to see unread conversations.
+- [ ] Read aloud with Android's text-to-speech on the phone. Audio stays on
+      the car's Bluetooth link like navigation voice, so this needs no audio
+      channel to the head unit.
+- [ ] Quick replies: a few canned replies (such as "On my way" or "Driving,
+      I'll reply later") sent through the app's reply action, and mark as
+      read through its mark-as-read action.
+- [ ] Keep on-screen text short, as Android Auto does; longer messages are
+      read aloud.
+
+Not in this milestone:
+
+- Voice replies. They need the head unit's microphone (an audio input
+  channel) and speech-to-text on the phone, which is a bigger step.
+- Notifications from apps that aren't messaging apps.
+- Calls. Calling apps, including SIP clients such as baresip, reach the car
+  through Android's Telecom framework (`ConnectionService`) and the car's
+  Bluetooth hands-free link, not through anything Android Auto specific. An
+  app's calls show up in the car if it registers them with Telecom.
 
 ## Later
 
