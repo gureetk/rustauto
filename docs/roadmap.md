@@ -11,8 +11,10 @@ frame video window were dropped; see [`design-review.md`](design-review.md).
 - [x] Set up Google's Desktop Head Unit and the `android-auto` crate as test
       head units. See [`desk-testing.md`](desk-testing.md).
 - [ ] Have a phone certificate and key (PEM) to import.
-- [ ] Check which `androidx.car.app` version Vela Maps uses and whether its
-      `HostValidator` would accept rustauto.
+- [x] Check which `androidx.car.app` version Vela Maps uses and whether its
+      `HostValidator` would accept rustauto: 1.8.0-rc01 with
+      `ALLOW_ALL_HOSTS_VALIDATOR`, so yes by source. Device check pending with
+      the debug Car app probe. See [`car-app-host.md`](car-app-host.md).
 - Deferred: in-car probe that logs each car's ClientHello, video configs,
   margins and `max_unacked`, and checks Bluetooth audio during projection.
 
@@ -53,9 +55,11 @@ repeated disconnects; fuzzer runs clean.
 - Phone UI to import cert/key files and pick the navigation app.
 - Bind to the app's `CarAppService`, drive its lifecycle, pass the
   compositor's map surface through `ISurfaceCallback.onSurfaceAvailable()`.
-- `HostValidator` access: preferred fix is a PR to Vela adding rustauto's
-  signing digest. The `TEMPLATE_RENDERER` permission trick only works for apps
-  on car-app library 1.8.0-beta01 or older.
+- `HostValidator` access: Vela allows all hosts, so nothing is needed for
+  Vela. Other apps on the default validator need rustauto's signing digest in
+  their allow-list.
+- Vela draws with `lockCanvas()`, so its surface goes through a GL
+  passthrough into the encoder (first slice of the compositor).
 
 ## Milestone 3: turn-by-turn overlay
 
