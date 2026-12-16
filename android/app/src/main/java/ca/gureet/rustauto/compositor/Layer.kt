@@ -52,6 +52,12 @@ class LayerStack {
         /** The car app's map or the test pattern. */
         const val Z_BASE = 0
 
+        /**
+         * The car app's own screen (its template's buttons, lists, search),
+         * drawn by rustauto over the map.
+         */
+        const val Z_TEMPLATE = 100
+
         /** Status messages from rustauto itself, over the map while the car app starts or fails. */
         const val Z_STATUS = 200
 

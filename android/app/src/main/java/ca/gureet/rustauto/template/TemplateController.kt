@@ -1,0 +1,230 @@
+package ca.gureet.rustauto.template
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.dashboard.TouchMapping
+
+/**
+ * The car app's own screen on the car screen. Keeps the screen the app's
+ * template asks for ([show]), lays it out in the part of the dashboard that
+ * shows the map ([place]), hands it to the [painter], and turns the
+ * driver's taps into calls to the app ([perform]): button and row clicks,
+ * toggles, list selection, search text from rustauto's keyboard, and back.
+ *
+ * Scrolling, the keyboard and the typed text belong to one screen and start
+ * over when the app shows another.
+ *
+ * Main thread only.
+ */
+class TemplateController(
+    private val painter: TemplatePainter,
+    private val perform: (TemplateTap) -> Unit,
+    /** The screen changed in a way that may move its card; the scene lays everything out again. */
+    private val onScreenChanged: () -> Unit,
+) {
+    private data class Placement(val area: PixelRect, val density: Float, val scale: Float, val obstacles: List<PixelRect>)
+
+    private val main = Handler(Looper.getMainLooper())
+    private val touch = TemplateTouch()
+    private var screen: CarScreen? = null
+    private var state = TemplateState()
+    private var placement: Placement? = null
+    private var toast: String? = null
+    private var lastVisible: Pair<Int, Int>? = null
+    private val hideToast = Runnable {
+        toast = null
+        relayout()
+    }
+
+    /** Where the current screen is drawn, or null when there's none. */
+    var layout: TemplateLayout? = null
+        private set
+
+    /** The part of the map the screen's card covers, for the app's visible area. */
+    val covered: PixelRect? get() = layout?.covered
+
+    /** The screen covers the whole map (a list, search or message), so nothing floats over it. */
+    val coversMap: Boolean get() = screen?.kind == ScreenKind.FULL
+
+    /** The app sent [next] (or stopped, for null). */
+    fun show(next: CarScreen?) {
+        val previous = screen
+        screen = next
+        if (next == null || previous == null || next.id != previous.id || next.template != previous.template) {
+            val search = next?.search
+            state = TemplateState(query = search?.initialText.orEmpty(), keyboard = search?.showKeyboard == true)
+            touch.cancel()
+            lastVisible = null
+        } else {
+            // Once the app's own selection matches the driver's choice, the app's wins again.
+            val selected = state.selected
+            if (selected != null && next.list?.selected == selected) state = state.copy(selected = null)
+        }
+        onScreenChanged()
+    }
+
+    /**
+     * Lays the screen out in [area] (the dashboard's map), keeping clear of
+     * rustauto's own cards in [obstacles].
+     */
+    fun place(area: PixelRect, density: Float, scale: Float, obstacles: List<PixelRect>) {
+        val next = Placement(area, density, scale, obstacles)
+        if (next != placement) touch.cancel()
+        placement = next
+        relayout()
+    }
+
+    /** Shows the app's toast for two seconds, or three and a half for a long one. */
+    fun toast(text: String, long: Boolean) {
+        toast = text
+        main.removeCallbacks(hideToast)
+        main.postDelayed(hideToast, if (long) LONG_TOAST_MS else SHORT_TOAST_MS)
+        relayout()
+    }
+
+    /** A finger went down at ([x], [y]) in visible-area pixels. Returns false if it's not on the screen's cards or buttons. */
+    fun press(x: Int, y: Int): Boolean {
+        val current = layout ?: return false
+        val mine = touch.press(x, y, current)
+        if (mine) render()
+        return mine
+    }
+
+    /** The finger that [press] took moved ([TouchMapping.ACTION_DRAG]) or came up ([TouchMapping.ACTION_RELEASE]). */
+    fun onTouch(action: Int, x: Int, y: Int) {
+        val current = layout ?: return
+        when (action) {
+            TouchMapping.ACTION_DRAG -> {
+                val dy = touch.drag(x, y, current)
+                if (dy != 0) {
+                    state = state.copy(scroll = state.scroll + dy)
+                    relayout()
+                } else {
+                    render()
+                }
+            }
+            TouchMapping.ACTION_RELEASE -> {
+                val tapped = touch.release(x, y, current)
+                render()
+                tapped?.let { tap(it) }
+            }
+        }
+    }
+
+    /** Forgets the finger (a second one landed, or the layout changed). */
+    fun cancel() {
+        touch.cancel()
+        render()
+    }
+
+    fun stop() {
+        main.removeCallbacks(hideToast)
+    }
+
+    /** Hands the painter what to draw now. */
+    fun render() {
+        val s = screen
+        val l = layout
+        painter.show(if (s == null || l == null) null else TemplateFrame(s, l, state, touch.pressed, toast.takeIf { l.toast != null }))
+    }
+
+    private fun relayout() {
+        val s = screen
+        val p = placement
+        val next = if (s == null || p == null) {
+            null
+        } else {
+            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast)
+        }
+        layout = next
+        // The layout keeps the scroll inside the list.
+        if (next != null && next.scroll != state.scroll) state = state.copy(scroll = next.scroll)
+        reportVisibleRows(s, next)
+        render()
+    }
+
+    /** Tells an app that asked (`OnItemVisibilityChangedListener`) which rows are on screen. */
+    private fun reportVisibleRows(s: CarScreen?, l: TemplateLayout?) {
+        val handle = s?.list?.visibilityHandle ?: return
+        if (handle == Handle.NONE) return
+        val range = l?.visibleRange() ?: return
+        if (range == lastVisible) return
+        lastVisible = range
+        perform(TemplateTap.Visible(handle, range.first, range.second))
+    }
+
+    private fun tap(target: TemplateTarget) {
+        val s = screen ?: return
+        when (target) {
+            is TemplateTarget.Button -> tapAction(s, target.action)
+            is TemplateTarget.Row -> tapRow(s, target.row)
+            TemplateTarget.SearchBox -> {
+                Log.i(TAG, "car screen tap: search box")
+                state = state.copy(keyboard = true)
+                relayout()
+            }
+            is TemplateTarget.KeyTarget -> type(s, target.key)
+            TemplateTarget.Surface -> Unit
+        }
+    }
+
+    private fun tapAction(s: CarScreen, action: ScreenAction) {
+        Log.i(TAG, "car screen tap: ${action.describe()}")
+        if (!action.enabled) return
+        when (action.kind) {
+            ActionKind.BACK -> if (s.search != null && state.keyboard) {
+                // Back closes the keyboard first, as on a phone.
+                state = state.copy(keyboard = false)
+                relayout()
+            } else {
+                perform(TemplateTap.Back)
+            }
+            ActionKind.CUSTOM -> if (action.handle != Handle.NONE) perform(TemplateTap.Click(action.handle))
+            ActionKind.APP_ICON, ActionKind.PAN -> Unit
+        }
+    }
+
+    private fun tapRow(s: CarScreen, row: ScreenRow) {
+        val list = s.list ?: return
+        Log.i(TAG, "car screen tap: row ${row.index} \"${row.title}\"")
+        val toggle = row.toggle
+        when {
+            list.selectable -> {
+                state = state.copy(selected = row.index)
+                relayout()
+                if (list.selectHandle != Handle.NONE) perform(TemplateTap.Select(list.selectHandle, row.index))
+            }
+            toggle != null -> if (toggle.enabled) perform(TemplateTap.Toggle(toggle.handle, !toggle.checked))
+            row.handle != Handle.NONE -> perform(TemplateTap.Click(row.handle))
+        }
+    }
+
+    private fun type(s: CarScreen, key: Key) {
+        val search = s.search ?: return
+        when (key) {
+            Key.Mode -> state = state.copy(numbers = !state.numbers)
+            Key.Search -> {
+                // The query itself stays out of the log.
+                Log.i(TAG, "car screen search: submitted ${state.query.length} characters")
+                state = state.copy(keyboard = false)
+                perform(TemplateTap.SearchSubmitted(search.handle, state.query))
+            }
+            else -> {
+                val next = Keyboard.type(state.query, key)
+                if (next != state.query) {
+                    state = state.copy(query = next, scroll = 0)
+                    perform(TemplateTap.SearchChanged(search.handle, next))
+                }
+            }
+        }
+        relayout()
+    }
+
+    private companion object {
+        const val TAG = "rustauto"
+        const val SHORT_TOAST_MS = 2_000L
+        const val LONG_TOAST_MS = 3_500L
+    }
+}

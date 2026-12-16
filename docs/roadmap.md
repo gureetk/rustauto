@@ -105,8 +105,42 @@ Works on the DHU (2026-12-16); in-car test pending. See
 - [x] Confirmed on the DHU (2026-12-16).
 - [ ] Confirmed in the car.
 
+## Milestone 5: Vela's own screens and touch on the map
+
+In progress. Android Auto draws a car app's screens from its templates: with
+no destination set, Vela shows a search button, a list button, saved places
+and settings over the map, plus recentre and zoom buttons, and the list
+button opens nearby places (gas, EV charging, food, parking). rustauto draws
+the same templates in its own style and sends taps back to the app, so Vela
+can be used from the car screen without touching the phone. See
+[`car-app-host.md`](car-app-host.md#how-milestone-5-draws-the-apps-screens).
+
+- [x] Read every template a navigation app can send: `NavigationTemplate`
+      (action strip and map action strip), `PlaceListNavigationTemplate`,
+      `RoutePreviewNavigationTemplate`, `MapWithContentTemplate`,
+      `ListTemplate` (with sections and toggles), `SearchTemplate`,
+      `MessageTemplate`, `LongMessageTemplate`, `PaneTemplate` and
+      `GridTemplate`. Others show a "can't show this screen yet" message with
+      a back button.
+- [x] Draw them as a layer between the map and the dashboard: buttons over
+      the map, a list card beside the map for place lists and route previews,
+      and full-screen lists, search and messages inside the map area. The map
+      keeps centring beside the list card.
+- [x] Send taps to the app through the template's own callbacks (`onClick`,
+      checked change, selection, search text, visible rows) and the back
+      button through `onBackPressed()`; show the app's toasts.
+- [x] An on-screen keyboard for search.
+- [ ] Map touch: pan, fling, pinch zoom and tap on the map, sent to the app
+      through `ISurfaceCallback` (`onScroll`, `onFling`, `onScale`,
+      `onClick`).
+- [ ] Confirmed on the DHU.
+- [ ] Confirmed in the car.
+
+Not in this milestone: alerts (`showAlert`), pan mode's arrow buttons,
+voice search, and locking the keyboard and long lists while driving (rustauto
+has no driving signal from the car yet).
+
 ## Later
 
-- Forwarding car touch to the app's map (`onClick`, `onScroll`, `onScale`).
 - An app launcher behind the rail's apps button.
 - Wireless projection.

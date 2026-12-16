@@ -21,7 +21,13 @@ import androidx.car.app.IAppManager
 import androidx.car.app.ICarApp
 import androidx.car.app.IOnDoneCallback
 import androidx.car.app.ISurfaceCallback
+import androidx.car.app.OnDoneCallback
 import androidx.car.app.SurfaceContainer
+import androidx.car.app.model.OnCheckedChangeDelegate
+import androidx.car.app.model.OnClickDelegate
+import androidx.car.app.model.OnItemVisibilityChangedDelegate
+import androidx.car.app.model.OnSelectedDelegate
+import androidx.car.app.model.SearchCallbackDelegate
 import androidx.car.app.model.Template
 import androidx.car.app.model.TemplateWrapper
 import androidx.car.app.navigation.model.NavigationTemplate
@@ -31,6 +37,8 @@ import androidx.car.app.versioning.CarAppApiLevels
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.overlay.NavDisplay
+import ca.gureet.rustauto.template.CarScreen
+import ca.gureet.rustauto.template.TemplateTap
 import kotlin.math.min
 
 /**
@@ -46,15 +54,17 @@ import kotlin.math.min
  * has been called, the app gets the surface plus its visible and stable
  * areas ([setAreas]: the part of the map the turn cards leave clear).
  *
- * Each time the app invalidates, the bridge fetches its template. A
- * `NavigationTemplate` (plus the app's `updateTrip` data) becomes a
- * [NavDisplay] for the turn-card overlay ([Listener.onNavigation]).
+ * Each time the app invalidates, the bridge fetches its template. Every
+ * template becomes a [CarScreen] for rustauto to draw ([Listener.onScreen]):
+ * its buttons, lists, search and messages. A `NavigationTemplate` (plus the
+ * app's `updateTrip` data) also becomes a [NavDisplay] for the turn cards
+ * ([Listener.onNavigation]). Taps on the screen come back through [perform],
+ * which calls the template's listeners in the app, as Android Auto does.
  *
  * If the app's process dies, Android restarts it (the binding uses
  * `BIND_AUTO_CREATE`) and the bridge runs the handshake again.
  *
- * Not here yet: drawing other templates (lists, route previews, buttons),
- * touch input, and more than one app at a time.
+ * Not here yet: touch on the map, and more than one app at a time.
  *
  * Main thread only. Binder callbacks are posted to the main thread.
  */
@@ -76,6 +86,16 @@ class CarAppBridge(
          * content. Main thread.
          */
         fun onNavigation(display: NavDisplay?)
+
+        /**
+         * The app's current screen, or null when it has none (it stopped).
+         * Called after every template fetch, often with an equal screen.
+         * Main thread.
+         */
+        fun onScreen(screen: CarScreen?)
+
+        /** The app asked for a toast ([long] for `LENGTH_LONG`). Main thread. */
+        fun onToast(text: String, long: Boolean)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -94,8 +114,11 @@ class CarAppBridge(
     private var visibleArea: PixelRect? = null
     private var stableArea: PixelRect? = null
 
-    private val reader = NavigationReader(context)
+    private val content = AppContent(context)
+    private val reader = NavigationReader(context, content)
+    private val templates = TemplateReader(context, content, target.packageName)
     private var lastNavigationLog: String? = null
+    private var lastScreenLog: String? = null
 
     /** One binding's worth of state. A new one replaces it on reconnect. */
     private inner class Connection(val app: ICarApp) {
@@ -107,6 +130,7 @@ class CarAppBridge(
         var sentStable: Rect? = null
         var lastTemplate: String? = null
         var template: Template? = null
+        var handles: TemplateHandles? = null
         var navigating = false
         var trip: Trip? = null
         val alive get() = connection === this && !stopped
@@ -133,7 +157,11 @@ class CarAppBridge(
 
         override fun invalidate() = post { connection?.let { conn -> guarded("getTemplate") { fetchTemplate(conn) } } }
 
-        override fun showToast(text: CharSequence?, duration: Int) = post { log("app toast: \"$text\"") }
+        override fun showToast(text: CharSequence?, duration: Int) = post {
+            log("app toast: \"$text\"")
+            val shown = text?.toString()?.trim().orEmpty()
+            if (shown.isNotEmpty() && !stopped) listener.onToast(shown, long = duration == TOAST_LONG)
+        }
 
         override fun setSurfaceCallback(callback: ISurfaceCallback?) = post { onSurfaceCallback(callback) }
 
@@ -177,6 +205,7 @@ class CarAppBridge(
             log("app process went away; Android will restart it")
             connection = null
             listener.onNavigation(null)
+            listener.onScreen(null)
             listener.onStatus("${label()} stopped, restarting it…", true)
         }
 
@@ -185,6 +214,7 @@ class CarAppBridge(
             log("binding died")
             connection = null
             listener.onNavigation(null)
+            listener.onScreen(null)
             unbind()
             if (rebinds < MAX_REBINDS) {
                 rebinds++
@@ -385,23 +415,94 @@ class CarAppBridge(
 
     /**
      * Asks for the app's current template, as a host does after
-     * `invalidate()`. A `NavigationTemplate` feeds the turn cards; the
-     * template's name goes in the log when the app changes screen.
+     * `invalidate()`. Every template becomes a [CarScreen]; a
+     * `NavigationTemplate` also feeds the turn cards. The template's name
+     * goes in the log when the app changes screen.
      */
     private fun fetchTemplate(conn: Connection) {
         val manager = conn.appManager ?: return
         manager.getTemplate(
             done(conn, "getTemplate") { result ->
-                val template = (result as? TemplateWrapper)?.template
+                val wrapper = result as? TemplateWrapper
+                val template = wrapper?.template
                 val name = template?.javaClass?.simpleName ?: result?.javaClass?.simpleName
                 if (name != conn.lastTemplate) {
                     conn.lastTemplate = name
                     log("app template: $name")
                 }
                 conn.template = template
+                publishScreen(conn, wrapper)
                 publishNavigation(conn)
             },
         )
+    }
+
+    /** Reads the template into the screen rustauto draws, and keeps its listeners for [perform]. */
+    private fun publishScreen(conn: Connection, wrapper: TemplateWrapper?) {
+        val read = wrapper?.let {
+            try {
+                templates.read(it.template, it.id)
+            } catch (e: Exception) {
+                log("couldn't read the app's ${it.template.javaClass.simpleName}: $e")
+                null
+            }
+        }
+        conn.handles = read?.handles
+        val line = read?.screen?.describe() ?: "none"
+        if (line != lastScreenLog) {
+            lastScreenLog = line
+            log("screen: $line")
+        }
+        listener.onScreen(read?.screen)
+    }
+
+    /**
+     * Does what a tap on the app's screen asks: calls the template's click,
+     * toggle, selection or search listener in the app, or its back handler.
+     * The app usually answers by invalidating, and the bridge fetches its
+     * new template.
+     */
+    fun perform(tap: TemplateTap) {
+        val conn = connection ?: return
+        if (!conn.alive) return
+        val handles = conn.handles
+        // The tap's name only: search taps carry what the driver typed.
+        guarded("tap ${tap.javaClass.simpleName}") {
+            when (tap) {
+                is TemplateTap.Click ->
+                    (handles?.get(tap.handle) as? OnClickDelegate)?.sendClick(appCallback("onClick"))
+                        ?: log("tap: no click listener ${tap.handle}")
+                TemplateTap.Back -> {
+                    val manager = conn.appManager ?: return@guarded
+                    manager.onBackPressed(done(conn, "onBackPressed"))
+                }
+                is TemplateTap.Toggle ->
+                    (handles?.get(tap.handle) as? OnCheckedChangeDelegate)
+                        ?.sendCheckedChange(tap.checked, appCallback("onCheckedChange"))
+                is TemplateTap.Select ->
+                    (handles?.get(tap.handle) as? OnSelectedDelegate)?.sendSelected(tap.index, appCallback("onSelected"))
+                is TemplateTap.SearchChanged ->
+                    (handles?.get(tap.handle) as? SearchCallbackDelegate)
+                        ?.sendSearchTextChanged(tap.text, appCallback("onSearchTextChanged"))
+                is TemplateTap.SearchSubmitted ->
+                    (handles?.get(tap.handle) as? SearchCallbackDelegate)
+                        ?.sendSearchSubmitted(tap.text, appCallback("onSearchSubmitted"))
+                is TemplateTap.Visible ->
+                    (handles?.get(tap.handle) as? OnItemVisibilityChangedDelegate)
+                        ?.sendItemVisibilityChanged(tap.start, tap.end, appCallback("onItemVisibilityChanged"))
+            }
+        }
+    }
+
+    /** A reply handler for a template listener; only failures are logged. */
+    private fun appCallback(step: String): OnDoneCallback = object : OnDoneCallback {
+        override fun onFailure(response: Bundleable) {
+            post {
+                val failure = runCatching { response.get() as? FailureResponse }.getOrNull()
+                val trace = failure?.stackTrace?.lineSequence()?.take(4)?.joinToString("\n    ")
+                log("FAIL: $step was rejected by the app:\n    ${trace ?: "no details"}")
+            }
+        }
     }
 
     private fun onTrip(bundle: Bundleable?) {
@@ -584,6 +685,9 @@ class CarAppBridge(
 
         /** How long [stop] waits for the app to let go of its surface. */
         const val SURFACE_RELEASE_TIMEOUT_MS = 500L
+
+        /** `CarToast.LENGTH_LONG`. */
+        private const val TOAST_LONG = 1
 
         private const val MAX_REBINDS = 3
         private const val REBIND_DELAY_MS = 1_000L
