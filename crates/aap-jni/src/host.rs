@@ -272,6 +272,30 @@ impl IdentityStore {
     }
 }
 
+/// The negotiated video stream, passed to [`HostEvents::on_video_started`].
+///
+/// `margin_width` and `margin_height` are the pixels of the stream the head
+/// unit does not show (half on each side). Content should be laid out in the
+/// inner `(width - margin_width) x (height - margin_height)` area. `dpi` is the
+/// head unit's screen density; `0` means the head unit didn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VideoStart {
+    /// Stream width in pixels.
+    pub width: u32,
+    /// Stream height in pixels.
+    pub height: u32,
+    /// Frames per second.
+    pub fps: u32,
+    /// Most frames the head unit accepts without an ACK.
+    pub max_unacked: u32,
+    /// Horizontal pixels the head unit crops, in total.
+    pub margin_width: u32,
+    /// Vertical pixels the head unit crops, in total.
+    pub margin_height: u32,
+    /// Screen density in dots per inch.
+    pub dpi: u32,
+}
+
 /// Application callbacks invoked sequentially on one dedicated event thread.
 pub trait HostEvents: Send + 'static {
     /// Session transitioned to a new state (e.g. `"Ready"`, `"Closed"`).
@@ -279,7 +303,7 @@ pub trait HostEvents: Send + 'static {
     /// Head unit completed service discovery.
     fn on_head_unit_info(&mut self, name: &str, model: &str);
     /// Video focus was granted and `START_INDICATION` was sent.
-    fn on_video_started(&mut self, width: u32, height: u32, fps: u32, max_unacked: u32);
+    fn on_video_started(&mut self, video: &VideoStart);
     /// Producer must supply a keyframe (IDR), preceded by codec config if needed.
     fn on_keyframe_needed(&mut self);
     /// Video focus was lost; producer must stop submitting new frames.
@@ -680,18 +704,30 @@ fn dispatch_session_event<E: HostEvents>(
             max_unacked,
         } => {
             let (width, height) = resolution_dimensions(config.resolution);
-            let fps = resolve_fps(config.fps);
+            let video = VideoStart {
+                width,
+                height,
+                fps: resolve_fps(config.fps),
+                max_unacked,
+                margin_width: config.margin_width,
+                margin_height: config.margin_height,
+                dpi: config.dpi,
+            };
             tracing::info!(
                 width,
                 height,
-                fps,
+                fps = video.fps,
                 max_unacked,
-                margin_width = config.margin_width,
-                margin_height = config.margin_height,
-                dpi = config.dpi,
-                "video started: {width}x{height} @ {fps} fps (max_unacked={max_unacked})"
+                margin_width = video.margin_width,
+                margin_height = video.margin_height,
+                dpi = video.dpi,
+                "video started: {width}x{height} @ {} fps (max_unacked={max_unacked}, margins {}x{}, {} dpi)",
+                video.fps,
+                video.margin_width,
+                video.margin_height,
+                video.dpi
             );
-            events.on_video_started(width, height, fps, max_unacked);
+            events.on_video_started(&video);
         }
         SessionEvent::KeyframeNeeded => {
             tracing::info!("video keyframe requested");

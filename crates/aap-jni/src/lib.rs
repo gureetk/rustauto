@@ -53,7 +53,7 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::vm::JavaVM;
 use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
 
-use crate::host::{HostConfig, HostEvents, IdentityStore, SessionHost};
+use crate::host::{HostConfig, HostEvents, IdentityStore, SessionHost, VideoStart};
 
 /// Return codes for `nativeSubmitVideo`.
 const SUBMIT_OK: jint = 0;
@@ -171,17 +171,30 @@ impl HostEvents for JniEvents {
         });
     }
 
-    fn on_video_started(&mut self, width: u32, height: u32, fps: u32, max_unacked: u32) {
+    fn on_video_started(&mut self, video: &VideoStart) {
         self.invoke("onVideoStarted", |env, cb| {
             env.call_method(
                 cb,
                 jni_str!("onVideoStarted"),
-                jni_sig!((width: jint, height: jint, fps: jint, max_unacked: jint) -> void),
+                jni_sig!(
+                    (
+                        width: jint,
+                        height: jint,
+                        fps: jint,
+                        max_unacked: jint,
+                        margin_width: jint,
+                        margin_height: jint,
+                        dpi: jint
+                    ) -> void
+                ),
                 &[
-                    JValue::Int(clamp_u32_to_jint(width)),
-                    JValue::Int(clamp_u32_to_jint(height)),
-                    JValue::Int(clamp_u32_to_jint(fps)),
-                    JValue::Int(clamp_u32_to_jint(max_unacked)),
+                    JValue::Int(clamp_u32_to_jint(video.width)),
+                    JValue::Int(clamp_u32_to_jint(video.height)),
+                    JValue::Int(clamp_u32_to_jint(video.fps)),
+                    JValue::Int(clamp_u32_to_jint(video.max_unacked)),
+                    JValue::Int(clamp_u32_to_jint(video.margin_width)),
+                    JValue::Int(clamp_u32_to_jint(video.margin_height)),
+                    JValue::Int(clamp_u32_to_jint(video.dpi)),
                 ],
             )?;
             Ok(())
