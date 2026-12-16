@@ -279,7 +279,7 @@ pub fn format_channel_type(kind: &ChannelType) -> String {
         ChannelType::MediaInfo => "MediaInfo".to_owned(),
         ChannelType::VendorExtension { name } => format!("VendorExtension({name:?})"),
         ChannelType::Wifi => "Wifi".to_owned(),
-        ChannelType::Unknown => "Unknown".to_owned(),
+        ChannelType::Unknown { detail } => format!("Unknown ({detail})"),
     }
 }
 
