@@ -43,6 +43,10 @@ final class HostBinders {
 
         void other(String call);
 
+        void navigationStarted();
+
+        void navigationEnded();
+
         void updateTrip(@Nullable Bundleable trip);
     }
 
@@ -126,11 +130,11 @@ final class HostBinders {
         }
 
         public void navigationStarted() {
-            events.other("navigationStarted");
+            events.navigationStarted();
         }
 
         public void navigationEnded() {
-            events.other("navigationEnded");
+            events.navigationEnded();
         }
 
         public void updateTrip(Bundleable trip) {

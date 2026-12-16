@@ -8,9 +8,9 @@ import android.view.Surface
  * Composes the layers in [layers] into the video encoder's input surface with
  * OpenGL ES.
  *
- * Milestone 2 uses it as a passthrough: the car app's map surface is drawn
- * into the visible area of each frame, with a status card on top while the
- * app starts. Milestone 3 adds the turn-card overlay as another layer.
+ * The car app's map surface is drawn into the visible area of each frame,
+ * with the turn cards above it and a status card on top while the app
+ * starts.
  *
  * Everything here runs on the encoder's draw thread, which owns the EGL
  * context: create, use and [release] the compositor on that one thread.

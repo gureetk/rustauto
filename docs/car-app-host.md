@@ -94,6 +94,39 @@ surface and showed its map on the DHU. Seen in that run:
 - It asks for the `navigation` host once navigation starts. Trip data
   (`updateTrip`) goes there; it isn't logged or used until Milestone 3.
 
-Milestone 3 adds the turn-card overlay as another layer (z slot
-`Z_OVERLAY`), fed by `INavigationHost.updateTrip`, and shrinks the visible
-and stable areas so the map centres beside it.
+## How Milestone 3 draws turn cards
+
+Android Auto draws a navigation app's turn card from its template, not from
+the trip data: `NavigationTemplate.navigationInfo` (a `RoutingInfo` with the
+current and next `Step`, or a `MessageInfo`) and
+`destinationTravelEstimate`. `updateTrip()` is meant for instrument
+clusters. rustauto does the same, and uses the trip only for what the
+template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
+
+- Each `IAppHost.invalidate()` makes the bridge fetch the template. A
+  `NavigationTemplate` becomes a `NavDisplay`: formatted distances, times
+  and arrival, the step's cue (or road name) with its shorter variants, and
+  the app's icons loaded from its package (`IconCompat.loadDrawable`, cached
+  by resource id). Distance and duration spans in the text are written out.
+  Any other template hides the cards.
+- `TurnCardPainter` draws into a transparent `CanvasLayer` at z slot
+  `Z_OVERLAY`, above the map and below the status card, only when the
+  content changes. `OverlayLayout` places the cards in dp scaled by the head
+  unit's dpi: a column on the left of a landscape screen (36% of the width,
+  220 to 360 dp), or top and bottom on a portrait one. Short screens drop the
+  lane image, then the "Then" strip, then the ETA card.
+- Maneuver icons use the app's tint. An untinted icon that is dark and grey
+  (a black arrow meant to be tinted) is drawn white so it shows on the dark
+  card. If an icon can't be loaded, a built-in arrow for the maneuver type is
+  drawn instead.
+- The part of the surface the cards leave clear is sent to the app as both
+  its visible and stable area (`onVisibleAreaChanged`,
+  `onStableAreaChanged`), after every surface handoff and whenever it
+  changes. On the DHU at 800x480 and 160 dpi that's `Rect(304, 0, 800, 480)`
+  while the cards show. With no cards it's the whole surface.
+- Logs (`rustauto-carhost`): `turn card: …` when the maneuver or text
+  changes, and `visible area …, stable area …` when the areas change.
+
+Not drawn yet: the app's action strip and map buttons (they need touch),
+junction images, and other templates such as route previews and lists.
+
