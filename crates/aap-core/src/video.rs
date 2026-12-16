@@ -381,6 +381,20 @@ impl VideoChannel {
             return VideoStep::empty();
         }
 
+        if ind.focus_mode == wifi::video_focus_mode::Enum::Focused as i32
+            && self.state == VideoState::Focused
+        {
+            // A head unit may grant focus unrequested and then again in reply to
+            // our VIDEO_FOCUS_REQUEST. Restarting would send a second
+            // START_INDICATION and reset the credit count while frames are
+            // still unacknowledged, so the window could be exceeded.
+            tracing::debug!(
+                channel = self.channel,
+                unrequested = ind.unrequested,
+                "ignoring repeated VIDEO_FOCUS_INDICATION(FOCUSED) while already focused"
+            );
+            return VideoStep::empty();
+        }
         if ind.focus_mode == wifi::video_focus_mode::Enum::Focused as i32 {
             let session_id = self.allocate_session_id();
             self.current_session_id = Some(session_id);
@@ -657,6 +671,29 @@ mod tests {
         ));
 
         (video, start.session)
+    }
+
+    #[test]
+    fn repeated_focus_grant_does_not_restart_or_reset_credits() {
+        let (mut video, session) = setup_and_focus(2);
+        video
+            .submit_frame(Bytes::from_static(b"frame"), 1, false)
+            .expect("first frame");
+        assert_eq!(video.in_flight(), 1);
+
+        let again = av::encode(&AvMessage::VideoFocusIndication(
+            wifi::VideoFocusIndication {
+                focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
+                unrequested: true,
+            },
+        ));
+        let step = video
+            .handle_message(&again, SessionState::Ready)
+            .expect("repeated focus");
+        assert!(step.outputs.is_empty(), "no new START or events expected");
+        assert_eq!(video.current_session_id(), Some(session));
+        assert_eq!(video.in_flight(), 1);
+        assert_eq!(video.available_credits(), 1);
     }
 
     #[test]
