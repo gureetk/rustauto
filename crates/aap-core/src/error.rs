@@ -15,6 +15,10 @@ pub enum Error {
     /// Framing, decoding, splitting, or reassembly error.
     #[error(transparent)]
     Framing(#[from] FramingError),
+
+    /// TLS configuration, identity import, handshake, or record crypto error.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
 }
 
 /// Specific fragment ordering violation observed during message reassembly.
@@ -118,4 +122,73 @@ pub enum FramingError {
         /// Upper bound (`MAX_FRAME_PAYLOAD`).
         max: usize,
     },
+}
+
+/// Errors produced by the TLS layer (certificate import, backend setup,
+/// handshake, encryption, and decryption).
+#[derive(Debug, Error)]
+pub enum TlsError {
+    /// No PEM certificate block was found in the provided certificate bytes.
+    #[error("no certificate found in PEM input")]
+    NoCertificate,
+
+    /// No PEM private key block was found in the provided key bytes.
+    #[error("no private key found in PEM input")]
+    NoPrivateKey,
+
+    /// Failed to parse the private key PEM input.
+    #[error("failed to parse private key PEM: {0}")]
+    PrivateKeyParse(String),
+
+    /// The loaded private key did not expose a public key for certificate matching.
+    #[error("private key did not expose a public key for certificate matching")]
+    PublicKeyUnavailable,
+
+    /// The imported private key does not match the leaf certificate's public key.
+    #[error("private key does not match leaf certificate public key")]
+    KeyMismatch,
+
+    /// Failed to parse the certificate PEM or X.509 DER structure.
+    #[error("failed to parse certificate: {0}")]
+    CertParse(String),
+
+    /// Attempted to construct a TLS backend with zero phone identities.
+    #[error("at least one phone identity is required")]
+    NoIdentities,
+
+    /// Requested an identity index outside the configured identities list.
+    #[error("invalid identity index {index} (configured identities: {count})")]
+    InvalidIdentityIndex {
+        /// Requested zero-based identity index.
+        index: usize,
+        /// Total number of configured identities.
+        count: usize,
+    },
+
+    /// Attempted to encrypt or decrypt application data before the handshake finished.
+    #[error("TLS handshake is not complete")]
+    HandshakeNotComplete,
+
+    /// Attempted to feed handshake bytes after the handshake already completed.
+    #[error("TLS handshake is already complete")]
+    HandshakeAlreadyComplete,
+
+    /// Received a fatal TLS alert from the peer.
+    #[error("received TLS alert from peer: {description}")]
+    Alert {
+        /// Alert description reported by the peer (e.g. `BadCertificate`).
+        description: String,
+    },
+
+    /// The peer closed the TLS session with a `close_notify` alert.
+    #[error("peer closed TLS session (close_notify)")]
+    CloseNotify,
+
+    /// Underlying `rustls` protocol or crypto error.
+    #[error("rustls error: {0}")]
+    Rustls(#[from] rustls::Error),
+
+    /// Unexpected in-memory buffer I/O error while driving the TLS state machine.
+    #[error("TLS buffer I/O error: {0}")]
+    Io(String),
 }
