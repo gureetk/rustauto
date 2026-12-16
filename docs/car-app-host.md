@@ -81,6 +81,19 @@ surface each frame.
 - At teardown the app gets `onSurfaceDestroyed` first; the surface is freed
   once it acknowledges, or after 500 ms.
 
+Confirmed on the DHU on 2026-12-16 (800x480, 160 dpi, no margins): Vela
+was bound about 0.6 s after video started, accepted the handshake, got its
+surface and showed its map on the DHU. Seen in that run:
+
+- Vela registers a new surface callback whenever it switches screens (for
+  example on `navigationStarted` and `navigationEnded`). The bridge sends the
+  surface to each new callback, as other hosts do; the old one gets nothing.
+- It moves between `NavigationTemplate` and `PlaceListNavigationTemplate`.
+  rustauto doesn't draw templates, so search lists and the routing card
+  aren't shown on the car screen yet.
+- It asks for the `navigation` host once navigation starts. `updateTrip`
+  calls arrive there but aren't used until Milestone 3.
+
 Milestone 3 adds the turn-card overlay as another layer (z slot
 `Z_OVERLAY`), fed by `INavigationHost.updateTrip`, and shrinks the visible
 and stable areas so the map centres beside it.

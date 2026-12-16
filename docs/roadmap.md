@@ -52,7 +52,8 @@ repeated disconnects; fuzzer runs clean.
 
 ## Milestone 2: Vela Maps on the car screen (MVP)
 
-Built; waiting on a DHU test. See [`car-app-host.md`](car-app-host.md).
+Works on the DHU (2026-12-16); in-car USB test pending. See
+[`car-app-host.md`](car-app-host.md).
 
 - [x] Phone UI to import cert/key files and pick the navigation app.
 - [x] Bind to the app's `CarAppService`, drive its lifecycle, pass the
@@ -62,7 +63,8 @@ Built; waiting on a DHU test. See [`car-app-host.md`](car-app-host.md).
       digest in their allow-list.
 - [x] Vela draws with `lockCanvas()`, so its surface goes through a GL
       passthrough into the encoder (layered compositor, first slice).
-- [ ] Confirmed on the DHU, then in the car over USB.
+- [x] Confirmed on the DHU: Vela's map on the head unit at 800x480, 160 dpi.
+- [ ] Confirmed in the car over USB.
 
 ## Milestone 3: turn-by-turn overlay
 
