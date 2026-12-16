@@ -18,3 +18,10 @@ path = "fuzz_targets/frame_decoder.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "control_decode"
+path = "fuzz_targets/control_decode.rs"
+test = false
+doc = false
+bench = false

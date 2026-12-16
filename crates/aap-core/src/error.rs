@@ -10,6 +10,7 @@ use std::io;
 
 use thiserror::Error;
 
+use crate::session::SessionState;
 use crate::writer::Priority;
 
 /// Top-level error type for `aap-core`.
@@ -26,6 +27,10 @@ pub enum Error {
     /// Transport, writer queue, or blocking I/O error.
     #[error(transparent)]
     Transport(#[from] TransportError),
+
+    /// Control message decoding or session state machine error.
+    #[error(transparent)]
+    Session(#[from] SessionError),
 }
 
 /// Specific fragment ordering violation observed during message reassembly.
@@ -240,4 +245,65 @@ pub enum TransportError {
         /// Name of the panicked worker thread (`"reader"` or `"writer"`).
         thread: &'static str,
     },
+}
+
+/// Errors produced by control message decoding and the session state machine.
+#[derive(Debug, Error)]
+pub enum SessionError {
+    /// Received a valid message that is not allowed in the current session state.
+    #[error("unexpected message 0x{id:04x} in state {state}")]
+    UnexpectedMessage {
+        /// Session state when the message arrived.
+        state: SessionState,
+        /// Big-endian 16-bit AAP message id.
+        id: u16,
+    },
+
+    /// Received a plaintext message after TLS encryption became mandatory.
+    #[error("unencrypted message 0x{id:04x} on channel {channel} in state {state}")]
+    UnencryptedMessage {
+        /// Session state when the message arrived.
+        state: SessionState,
+        /// Channel id the message arrived on.
+        channel: u8,
+        /// Big-endian 16-bit AAP message id.
+        id: u16,
+    },
+
+    /// Head unit requested an unsupported AAP protocol version.
+    #[error("unsupported AAP protocol version {major}.{minor}")]
+    VersionMismatch {
+        /// Major version requested by the head unit.
+        major: u16,
+        /// Minor version requested by the head unit.
+        minor: u16,
+    },
+
+    /// Failed to decode a control message id, raw integer fields, or protobuf payload.
+    #[error("control message decode error{}: {detail}", FormatOptMsgId(*.id))]
+    Decode {
+        /// 16-bit message id, if at least 2 bytes were present.
+        id: Option<u16>,
+        /// Human-readable decode failure reason.
+        detail: String,
+    },
+
+    /// Underlying TLS layer error.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
+
+    /// Underlying transport or writer queue error.
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+}
+
+struct FormatOptMsgId(Option<u16>);
+
+impl fmt::Display for FormatOptMsgId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(id) => write!(f, " (id 0x{id:04x})"),
+            None => Ok(()),
+        }
+    }
 }

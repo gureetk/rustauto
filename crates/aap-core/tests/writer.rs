@@ -713,3 +713,45 @@ fn encrypted_40kb_message_encrypts_per_fragment_and_keeps_plaintext_total_len() 
     assert!(msg.flags.encrypted);
     assert_eq!(msg.payload, plaintext);
 }
+
+#[test]
+fn writer_flush_waits_for_completion_and_times_out_when_stalled() {
+    // 1. Flush waits until queued messages have actually been written before close().
+    let queue = WriterQueue::new(QueueLimits::default());
+    let handle = queue.handle();
+    let recorder = RecordingWriter::new();
+    let tls = new_shared_tls();
+
+    let writer_mock = recorder.clone();
+    let thread = thread::spawn(move || queue.run(writer_mock, tls));
+
+    handle
+        .send(plain_msg(0, Priority::Control, b"final-reply".as_slice()))
+        .expect("enqueue");
+    assert!(
+        handle.flush(TEST_TIMEOUT),
+        "flush must succeed once writer finishes message"
+    );
+    handle.close();
+    thread
+        .join()
+        .expect("writer joined")
+        .expect("writer exited cleanly");
+
+    let writes = recorder.snapshot();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        decode_single_write_frame(writes.first().expect("write 0")).payload,
+        Bytes::from_static(b"final-reply")
+    );
+
+    // 2. Flush returns false on timeout when no consumer drains the queue.
+    let stalled_queue = WriterQueue::new(QueueLimits::default());
+    let stalled_handle = stalled_queue.handle();
+    stalled_handle
+        .send(plain_msg(0, Priority::Control, b"stuck".as_slice()))
+        .expect("enqueue");
+    assert!(!stalled_handle.flush(Duration::from_millis(20)));
+    stalled_handle.close();
+    assert!(stalled_handle.flush(Duration::from_millis(20)));
+}
