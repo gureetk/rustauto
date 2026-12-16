@@ -211,14 +211,15 @@ from the car screen. See [`media-host.md`](media-host.md).
 - [x] Search with rustauto's keyboard, and the play queue.
 - [x] Touch: tap to open folders and play, drag to scroll.
 - [x] The rail's music button opens the playing app (else the last one,
-      else the app switcher) and closes it again; tapping the music panel or
-      the mini player opens it too.
+      else the app switcher) and closes it again; tapping the music panel,
+      the portrait strip or the mini player opens it too. The split/full
+      toggle shows split screen while it's open and goes back to it.
 - [x] Apps that turn rustauto down: say so on the car screen, keep Now
       Playing and the controls through notification access, and offer to
       start the app with a Play media button.
 - [x] A check in the car screen settings that shows which installed media
       apps let rustauto browse them.
-- [ ] Confirmed on the DHU.
+- [x] Confirmed on the DHU (2026-12-16).
 - [ ] Confirmed in the car.
 
 Not in this milestone: voice search (no microphone channel yet), custom
