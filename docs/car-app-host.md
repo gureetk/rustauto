@@ -60,10 +60,16 @@ depends on `androidx.car.app:app` for the AIDL stubs and model classes.
 
 ## How Milestone 2 does it
 
-Vela draws its map with `Surface.lockCanvas()`, which is software rendering,
-and MediaCodec's input surface is meant for OpenGL. So the app's surface is a
-`SurfaceTexture`, and a GL compositor draws it into the encoder's input
-surface each frame.
+Vela draws its car map with OpenGL: a live MapLibre `MapView` in a
+`Presentation` on a `VirtualDisplay` that targets the host's surface (its
+`carLiveMap` setting, on by default). It falls back to software snapshots
+(`Surface.lockCanvas()`) for the rest of a session only if the live map
+fails: an exception, no frame within 6 s, a GL error, or the presentation
+dismissed four times. Either way the app's surface is a `SurfaceTexture`, and
+a GL compositor draws it into the encoder's input surface each frame, so
+rustauto doesn't care which one Vela uses. Under rustauto Vela uses the live
+GL map (confirmed on the DHU, 2026-12-16; `adb logcat -s VelaCar` shows
+`live car map on a 800x480 display …`).
 
 - When the head unit starts video, `CarAppScene` creates the app's layer at
   the size of the visible area (the stream minus the head unit's margins) and
@@ -216,10 +222,18 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     map action strip is a column of round 48 dp buttons in the bottom-right
     corner, above the mini player.
   - Map with a card (place lists, route previews, `MapWithContentTemplate`):
-    a card in the top-left corner, 42% of the map's width (280 to 400 dp),
-    down to the mini player if it's on that side, with the header, the rows
-    (scrollable) and bottom buttons such as Go. The strips sit to its right.
-    On the DHU at 800x480 in full screen the card is 304 px wide at (84, 8).
+    a card in the top-left corner, 42% of the map's width (250 to 400 dp),
+    only as tall as its header, rows and buttons, and at most down to the
+    mini player if it's on that side. The rows scroll when they don't fit.
+    The strips sit to its right. On a map smaller than 640x440 dp the card
+    and everything in it are drawn at 85% (the strips stay full size). On the
+    DHU at 800x480 in full screen the card is 304 px wide at (84, 8); in split
+    screen it's 213 px wide, under half the map.
+  - Route previews: each route is drawn as Google Maps draws one, a bar in
+    the route's map colour (blue when chosen), the time large, and the
+    distance and the row's other words (the road) under it. The time and
+    distance come from the row's `DurationSpan` and `DistanceSpan`. The chosen
+    route is outlined, and Go has a direction arrow.
     The card is left out of the visible and stable areas sent to the app, so
     the map centres beside it; the strips stay in, as in Android Auto.
   - Full screen (lists, search, messages, panes, grids): an opaque panel over

@@ -78,6 +78,8 @@ data class ScreenAction(
     /** `Action.FLAG_PRIMARY`: drawn in the accent colour. */
     val primary: Boolean = false,
     val enabled: Boolean = true,
+    /** A route preview's navigate action (Go): drawn with a direction arrow when it has no icon. */
+    val navigate: Boolean = false,
 ) {
     /** Something rustauto can show: a title or an icon, or a standard action with its own glyph. */
     val drawable: Boolean get() = kind != ActionKind.CUSTOM || !title.isNullOrEmpty() || icon != null
@@ -127,6 +129,8 @@ data class ScreenRow(
     val enabled: Boolean = true,
     /** A section title between rows, not a row. */
     val section: Boolean = false,
+    /** The trip figures in the row's spans, for a route choice; null when it has none. */
+    val route: RouteInfo? = null,
 ) {
     /** Whether a tap on the row does something. */
     fun tappable(list: ScreenList): Boolean =
@@ -134,6 +138,38 @@ data class ScreenRow(
 }
 
 data class ScreenToggle(val checked: Boolean, val handle: Int, val enabled: Boolean = true)
+
+/**
+ * A row's trip figures, from its duration and distance spans: what a route
+ * preview's rows are made of. Drawn as Android Auto and Google Maps draw a
+ * route choice, the time large and the distance and road under it.
+ */
+data class RouteInfo(
+    val duration: String?,
+    val distance: String?,
+    /** The row's other words: its title (usually the road it goes by) and text that isn't a figure. */
+    val notes: List<String> = emptyList(),
+) {
+    /** The big line: the time, or the distance when there's no time. */
+    val headline: String get() = duration ?: distance.orEmpty()
+
+    /** The line under it: the distance (when the time is the headline), then the notes, except [skip]. */
+    fun detail(skip: String? = null): String =
+        (listOfNotNull(distance.takeIf { duration != null }) + notes.filter { it != skip }).joinToString(" · ")
+
+    companion object {
+        private const val SEPARATORS = " \u00b7\u2022|,/-\u2013\u2014"
+
+        /**
+         * What's left of a text once its figures are taken out, or null if
+         * that's only separators ("  ·  " around two spans).
+         */
+        fun note(rest: String): String? {
+            val text = rest.replace(Regex("\\s+"), " ").trim { it in SEPARATORS }
+            return text.ifEmpty { null }
+        }
+    }
+}
 
 /** `Row.IMAGE_TYPE_*`: how big the row's image is drawn. */
 enum class RowImageSize { ICON, SMALL, LARGE }

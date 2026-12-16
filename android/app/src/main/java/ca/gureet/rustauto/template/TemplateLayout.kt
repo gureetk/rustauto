@@ -72,7 +72,10 @@ sealed interface TemplateTarget {
  *   rustauto's keyboard ([Keyboard]) at the bottom.
  *
  * Lists scroll by dragging. Sizes are in dp scaled by the head unit's dpi and
- * the dashboard's UI scale, like the rest of the dashboard.
+ * the dashboard's UI scale, like the rest of the dashboard. On a small map
+ * (split screen on an 800x480 head unit) the card and its contents shrink
+ * to [COMPACT_MIN] of that, and the card is only as tall as its contents,
+ * so the map keeps most of its room.
  *
  * Pure Kotlin, unit tested on the JVM.
  */
@@ -82,6 +85,11 @@ data class TemplateLayout(
     val density: Float,
     /** The dashboard's UI scale (1 on an 800x480 dp screen, more on big ones). */
     val scale: Float,
+    /**
+     * The scale of what's inside the card or panel (header, rows, buttons):
+     * [scale], or less on a small map so the card leaves room for it.
+     */
+    val contentScale: Float,
     val kind: ScreenKind,
     /** The opaque panel behind a full-screen template. */
     val panel: PixelRect?,
@@ -105,6 +113,9 @@ data class TemplateLayout(
 ) {
     /** [value] dp in pixels. */
     fun px(value: Float): Float = value * density * scale
+
+    /** The same layout with [scale] set to [contentScale], for painting the card's contents. */
+    fun forContent(): TemplateLayout = if (contentScale == scale) this else copy(scale = contentScale)
 
     /** The part of the map this screen covers with content, for the app's visible area. */
     val covered: PixelRect? get() = card
@@ -164,9 +175,24 @@ data class TemplateLayout(
         const val MAX_STRIP_ACTIONS = 4
 
         const val CARD_FRACTION = 0.42f
-        const val CARD_MIN_DP = 280f
+        const val CARD_MIN_DP = 250f
         const val CARD_MAX_DP = 400f
-        const val CARD_NARROWEST_DP = 200f
+        const val CARD_NARROWEST_DP = 180f
+
+        /** The least room the card's body takes while loading or showing a message. */
+        const val CARD_BODY_MIN_DP = 120f
+        const val CARD_MESSAGE_DP = 200f
+
+        /**
+         * A map narrower or shorter than this (in dp, before the UI scale)
+         * gets a smaller card: split screen on an 800x480 head unit is about
+         * 470 dp wide.
+         */
+        const val COMPACT_WIDTH_DP = 640f
+        const val COMPACT_HEIGHT_DP = 440f
+
+        /** The smallest the card's contents get, relative to the UI scale. */
+        const val COMPACT_MIN = 0.85f
 
         const val CARD_HEADER_DP = 56f
         const val FULL_HEADER_DP = 64f
@@ -206,8 +232,24 @@ data class TemplateLayout(
             RowImageSize.LARGE -> IMAGE_LARGE_DP
         }
 
+        /** A choice in a route preview's list: drawn with its time large ([RouteInfo]). */
+        fun isRouteRow(list: ScreenList?, row: ScreenRow): Boolean = list?.selectable == true && row.route != null
+
         /** Whether a row leaves room for an image at its start. */
         fun hasImage(row: ScreenRow): Boolean = row.image != null || row.marker != null
+
+        /**
+         * How much smaller than the UI scale a card's contents are drawn on a
+         * map [area] at [density] pixels per dp: 1 on a map of at least
+         * [COMPACT_WIDTH_DP] x [COMPACT_HEIGHT_DP], down to [COMPACT_MIN] on a
+         * smaller one. Plain dp, so a big screen's UI scale isn't undone.
+         */
+        fun compactFactor(area: PixelRect, density: Float): Float {
+            if (density <= 0f) return 1f
+            val wide = area.width / density / COMPACT_WIDTH_DP
+            val tall = area.height / density / COMPACT_HEIGHT_DP
+            return min(wide, tall).coerceIn(COMPACT_MIN, 1f)
+        }
 
         /**
          * Lays out [screen] in [area] at [density] pixels per dp and UI
@@ -227,7 +269,9 @@ data class TemplateLayout(
         ): TemplateLayout {
             val d = density.coerceAtLeast(0.1f)
             val s = scale.coerceAtLeast(0.1f)
-            val b = Builder(screen, area, d, s, obstacles, state, measure)
+            // Full screens have the whole map; only a card beside the map shrinks.
+            val content = if (screen.kind == ScreenKind.MAP_WITH_CARD) s * compactFactor(area, d) else s
+            val b = Builder(screen, area, d, s, content, obstacles, state, measure)
             when (screen.kind) {
                 ScreenKind.FULL -> b.full()
                 ScreenKind.MAP_WITH_CARD -> b.mapWithCard()
@@ -254,6 +298,7 @@ data class TemplateLayout(
         val area: PixelRect,
         val density: Float,
         val scale: Float,
+        val contentScale: Float,
         val obstacles: List<PixelRect>,
         val state: TemplateState,
         val measure: TextMeasure,
@@ -278,10 +323,14 @@ data class TemplateLayout(
 
         fun px(dp: Float): Int = (dp * density * scale).roundToInt()
 
+        /** [dp] in pixels at the card's (or panel's) [contentScale]. */
+        fun cpx(dp: Float): Int = (dp * density * contentScale).roundToInt()
+
         fun build(toast: String?): TemplateLayout = TemplateLayout(
             area = area,
             density = density,
             scale = scale,
+            contentScale = contentScale,
             kind = screen.kind,
             panel = panel,
             card = card,
@@ -329,32 +378,52 @@ data class TemplateLayout(
             rows(body)
         }
 
-        /** Place lists and route previews: a card on the map's left, strips on its right. */
+        /**
+         * Place lists and route previews: a card on the map's left, as tall
+         * as its contents, and the strips on its right.
+         */
         fun mapWithCard() {
-            val narrowest = min(px(CARD_NARROWEST_DP), area.width - 2 * margin)
+            val inset = cpx(MARGIN_DP)
+            val narrowest = min(cpx(CARD_NARROWEST_DP), area.width - 2 * margin)
             val width = (area.width * CARD_FRACTION).roundToInt()
-                .coerceIn(px(CARD_MIN_DP), px(CARD_MAX_DP))
+                .coerceIn(cpx(CARD_MIN_DP), cpx(CARD_MAX_DP))
                 .coerceAtMost(area.width - 2 * margin - (button + margin))
                 .coerceAtLeast(narrowest.coerceAtLeast(1))
             val left = area.left + margin
             val top = area.top + margin
             // Keep clear of a mini player below the card on the same side.
             val below = obstacles.filter { it.left < left + width && it.right > left && it.top > top + px(120f) }
-            val bottom = (below.minOfOrNull { it.top - margin } ?: (area.bottom - margin)).coerceAtLeast(top + 1)
-            val c = PixelRect(left, top, width, bottom - top)
+            val maxBottom = (below.minOfOrNull { it.top - margin } ?: (area.bottom - margin)).coerceAtLeast(top + 1)
+
+            val h = screen.header
+            val headerHeight = if (h == null) 0 else cpx(CARD_HEADER_DP).coerceAtMost((maxBottom - top) / 3).coerceAtLeast(1)
+            val buttonsHeight = if (screen.buttons.any { it.drawable }) cpx(BOTTOM_BUTTON_DP) + 2 * inset else 0
+            val wanted = headerHeight + bodyHeight() + buttonsHeight
+            val c = PixelRect(left, top, width, wanted.coerceIn(1, maxBottom - top))
             card = c
 
             var bodyTop = c.top
-            screen.header?.let { h ->
-                val headerRect = PixelRect(c.left, c.top, c.width, px(CARD_HEADER_DP).coerceAtMost(c.height / 3).coerceAtLeast(1))
+            if (h != null) {
+                val headerRect = PixelRect(c.left, c.top, c.width, headerHeight)
                 header = header(headerRect, h, h.end, search = false)
                 bodyTop = headerRect.bottom
             }
-            val bodyBottom = bottomButtons(c, c.bottom, inset = margin)
+            val bodyBottom = bottomButtons(c, c.bottom, inset = inset)
             val body = PixelRect(c.left, bodyTop, c.width, (bodyBottom - bodyTop).coerceAtLeast(0))
             content = body
             rows(body)
             strips(leftLimit = c.right + margin)
+        }
+
+        /** How tall the card's body wants to be: its rows, or room for a spinner or message. */
+        fun bodyHeight(): Int {
+            val list = screen.list
+            return when {
+                screen.loading -> cpx(CARD_BODY_MIN_DP)
+                list != null && list.rows.isNotEmpty() -> list.rows.sumOf { rowHeight(it) }
+                screen.message != null -> cpx(CARD_MESSAGE_DP)
+                else -> cpx(CARD_BODY_MIN_DP)
+            }
         }
 
         /** The navigation template: only strips over the map. */
@@ -371,8 +440,8 @@ data class TemplateLayout(
          * right to left.
          */
         fun header(rect: PixelRect, h: ScreenHeader?, endActions: List<ScreenAction>, search: Boolean): HeaderSlots {
-            val pad = px(HEADER_PADDING_DP)
-            val size = px(HEADER_BUTTON_DP).coerceAtMost(rect.height)
+            val pad = cpx(HEADER_PADDING_DP)
+            val size = cpx(HEADER_BUTTON_DP).coerceAtMost(rect.height)
             val cy = rect.top + (rect.height - size) / 2
             val start = h?.start?.takeIf { it.drawable }?.let {
                 ButtonSlot(it, PixelRect(rect.left + pad, cy, size, size), showTitle = false)
@@ -382,10 +451,10 @@ data class TemplateLayout(
             val startRight = start?.rect?.right ?: (rect.left + pad)
             for (action in endActions.filter { it.drawable && it.kind != ActionKind.PAN }.take(MAX_STRIP_ACTIONS)) {
                 val titled = !action.title.isNullOrEmpty()
-                val width = if (titled) pillWidth(action, withTitle = true) else size
-                if (right - width < startRight + px(96f)) break
+                val width = if (titled) pillWidth(action, withTitle = true, content = true) else size
+                if (right - width < startRight + cpx(96f)) break
                 end += ButtonSlot(action, PixelRect(right - width, cy, width, size), showTitle = titled)
-                right -= width + gap
+                right -= width + cpx(STRIP_GAP_DP)
             }
             val textLeft = startRight + pad
             val middle = PixelRect(textLeft, rect.top, (right - textLeft).coerceAtLeast(0), rect.height)
@@ -405,11 +474,12 @@ data class TemplateLayout(
         fun bottomButtons(frame: PixelRect, bottom: Int, inset: Int): Int {
             val actions = screen.buttons.filter { it.drawable }.take(MAX_STRIP_ACTIONS)
             if (actions.isEmpty()) return bottom
-            val height = px(BOTTOM_BUTTON_DP)
+            val height = cpx(BOTTOM_BUTTON_DP)
+            val gap = cpx(STRIP_GAP_DP)
             val top = bottom - inset - height
             val available = frame.width - 2 * inset
             val each = ((available - (actions.size - 1) * gap) / actions.size)
-                .coerceAtMost(px(BOTTOM_BUTTON_MAX_DP)).coerceAtLeast(1)
+                .coerceAtMost(cpx(BOTTOM_BUTTON_MAX_DP)).coerceAtLeast(1)
             val total = actions.size * each + (actions.size - 1) * gap
             var x = frame.left + (frame.width - total) / 2
             buttons = actions.map { action ->
@@ -437,11 +507,12 @@ data class TemplateLayout(
         }
 
         fun rowHeight(row: ScreenRow): Int {
-            if (row.section) return px(SECTION_DP)
-            val lines = min(row.texts.size, MAX_ROW_TEXTS)
-            val wanted = 2 * px(ROW_VERTICAL_PADDING_DP) + px(ROW_TITLE_LINE_DP) + lines * px(ROW_TEXT_LINE_DP)
+            if (row.section) return cpx(SECTION_DP)
+            // A route choice is its time and one line under it.
+            val lines = if (isRouteRow(screen.list, row)) 1 else min(row.texts.size, MAX_ROW_TEXTS)
+            val wanted = 2 * cpx(ROW_VERTICAL_PADDING_DP) + cpx(ROW_TITLE_LINE_DP) + lines * cpx(ROW_TEXT_LINE_DP)
             val min = if (row.image != null && row.imageSize == RowImageSize.LARGE) ROW_LARGE_MIN_DP else ROW_MIN_DP
-            return max(wanted, px(min))
+            return max(wanted, cpx(min))
         }
 
         /**
@@ -507,12 +578,15 @@ data class TemplateLayout(
             }
         }
 
-        fun pillWidth(action: ScreenAction, withTitle: Boolean): Int {
+        /** A pill's width; [content] for a pill in the card's header, at the card's scale. */
+        fun pillWidth(action: ScreenAction, withTitle: Boolean, content: Boolean = false): Int {
+            val size: (Float) -> Int = if (content) ::cpx else ::px
+            val round = size(MAP_BUTTON_DP)
             val title = action.title
-            if (!withTitle || title.isNullOrEmpty()) return button
-            val icon = if (action.icon != null) px(PILL_ICON_DP) + px(PILL_ICON_GAP_DP) else 0
-            val text = measure.width(title, px(PILL_TEXT_DP).toFloat()).roundToInt()
-            return (2 * px(PILL_PADDING_DP) + icon + text).coerceIn(button, px(PILL_MAX_DP))
+            if (!withTitle || title.isNullOrEmpty()) return round
+            val icon = if (action.icon != null) size(PILL_ICON_DP) + size(PILL_ICON_GAP_DP) else 0
+            val text = measure.width(title, size(PILL_TEXT_DP).toFloat()).roundToInt()
+            return (2 * size(PILL_PADDING_DP) + icon + text).coerceIn(round, size(PILL_MAX_DP))
         }
 
         fun toastRect(text: String): PixelRect {

@@ -99,17 +99,19 @@ class TemplatePainter : CanvasLayer.Painter {
         }
         l.card?.let { card -> drawCard(canvas, rectOf(card), l.px(CORNER_DP), l) }
 
-        l.header?.let { drawHeader(canvas, f, it) }
-        l.searchBox?.let { drawSearchBox(canvas, f, it) }
-        l.content?.let { drawContent(canvas, f, it) }
-        for (slot in l.buttons) drawBottomButton(canvas, l, slot, f.pressed)
+        // The card's contents are drawn at its own scale, smaller on a small map.
+        val inner = l.forContent().let { if (it === l) f else f.copy(layout = it) }
+        l.header?.let { drawHeader(canvas, inner, it) }
+        l.searchBox?.let { drawSearchBox(canvas, inner, it) }
+        l.content?.let { drawContent(canvas, inner, it) }
+        for (slot in l.buttons) drawBottomButton(canvas, inner.layout, slot, f.pressed)
         for (slot in l.strip) drawMapButton(canvas, l, slot, f.pressed)
         for (slot in l.mapStrip) drawMapButton(canvas, l, slot, f.pressed)
         l.keyboard?.let { drawKeyboard(canvas, f, it) }
         val toast = f.toast
         val toastRect = l.toast
         if (toast != null && toastRect != null) drawToast(canvas, l, toastRect, toast)
-        if (screen.loading && l.content == null) drawLoading(canvas, l, l.panel ?: l.card ?: return)
+        if (screen.loading && l.content == null) drawLoading(canvas, inner.layout, l.panel ?: l.card ?: return)
     }
 
     private fun drawCard(canvas: Canvas, area: RectF, corner: Float, l: TemplateLayout) {
@@ -210,7 +212,11 @@ class TemplatePainter : CanvasLayer.Painter {
         val last = l.rows.lastOrNull()
         for (slot in l.rows) {
             if (slot.rect.bottom <= area.top || slot.rect.top >= area.bottom) continue
-            drawRow(canvas, f, list, slot, divider = slot !== last && !slot.row.section)
+            if (TemplateLayout.isRouteRow(list, slot.row)) {
+                drawRouteRow(canvas, f, slot)
+            } else {
+                drawRow(canvas, f, list, slot, divider = slot !== last && !slot.row.section)
+            }
         }
         canvas.restore()
         if (l.maxScroll > 0) drawScrollbar(canvas, l, area)
@@ -308,6 +314,69 @@ class TemplatePainter : CanvasLayer.Painter {
             fill.color = DIVIDER
             canvas.drawRect(r.left + pad, r.bottom - l.px(1f), r.right - pad, r.bottom, fill)
         }
+    }
+
+    /**
+     * A route choice, as Google Maps draws one: a bar in the route's colour
+     * on the map (blue when chosen, grey otherwise), the time large, and the
+     * distance and road under it. The chosen route sits in an outlined
+     * highlight.
+     */
+    private fun drawRouteRow(canvas: Canvas, f: TemplateFrame, slot: RowSlot) {
+        val l = f.layout
+        val row = slot.row
+        val route = row.route ?: return
+        val r = rectOf(slot.rect)
+        val selected = l.selected == row.index
+        val inset = l.px(6f)
+        rect.set(r.left + inset, r.top + inset / 2f, r.right - inset, r.bottom - inset / 2f)
+        val corner = l.px(10f)
+        if (selected) {
+            fill.color = SELECTED
+            canvas.drawRoundRect(rect, corner, corner, fill)
+            stroke.color = ACCENT
+            stroke.strokeWidth = l.px(2f)
+            val half = stroke.strokeWidth / 2f
+            rect.inset(half, half)
+            canvas.drawRoundRect(rect, corner - half, corner - half, stroke)
+            rect.inset(-half, -half)
+        }
+        if (f.pressed == TemplateTarget.Row(row)) {
+            fill.color = PRESSED_LIGHT
+            canvas.drawRoundRect(rect, corner, corner, fill)
+        }
+        val alpha = if (row.enabled) 255 else DISABLED_ALPHA
+
+        // The route's colour on the map.
+        val barWidth = l.px(6f)
+        val barLeft = rect.left + l.px(12f)
+        val barHeight = rect.height() * 0.6f
+        fill.color = if (selected) ROUTE else ROUTE_OTHER
+        fill.alpha = alpha
+        val bar = RectF(barLeft, r.centerY() - barHeight / 2f, barLeft + barWidth, r.centerY() + barHeight / 2f)
+        canvas.drawRoundRect(bar, barWidth / 2f, barWidth / 2f, fill)
+        fill.alpha = 255
+
+        val left = bar.right + l.px(14f)
+        val right = rect.right - l.px(12f)
+        val titleLine = l.px(TemplateLayout.ROW_TITLE_LINE_DP)
+        val textLine = l.px(TemplateLayout.ROW_TEXT_LINE_DP)
+        val detail = route.detail(skip = f.screen.header?.title)
+        var y = r.top + (r.height() - titleLine - (if (detail.isEmpty()) 0f else textLine)) / 2f
+        text.typeface = Typeface.DEFAULT_BOLD
+        text.textSize = l.px(ROUTE_TIME_DP)
+        text.color = if (selected) ACCENT else Color.WHITE
+        text.alpha = alpha
+        drawLine(canvas, route.headline, left, right, y, titleLine, center = false)
+        y += titleLine
+        if (detail.isNotEmpty()) {
+            text.typeface = Typeface.DEFAULT
+            text.textSize = l.px(TemplateLayout.ROW_TEXT_DP)
+            text.color = SECONDARY
+            text.alpha = alpha
+            drawLine(canvas, detail, left, right, y, textLine, center = false)
+        }
+        text.alpha = 255
     }
 
     private fun drawToggle(canvas: Canvas, l: TemplateLayout, toggle: ScreenToggle, left: Float, cy: Float, alpha: Int) {
@@ -423,14 +492,18 @@ class TemplatePainter : CanvasLayer.Painter {
         text.textSize = l.px(TemplateLayout.PILL_TEXT_DP)
         text.color = onColor
         text.alpha = alpha
-        val hasIcon = action.icon != null
+        val arrow = action.navigate && action.icon == null
+        val hasIcon = action.icon != null || arrow
         val iconSpace = if (hasIcon) iconSize + l.px(TemplateLayout.PILL_ICON_GAP_DP) else 0f
         val pad = l.px(TemplateLayout.PILL_PADDING_DP)
         val available = r.width() - 2 * pad - iconSpace
         val shown = TextUtils.ellipsize(title, text, max(available, 0f), TextUtils.TruncateAt.END).toString()
         val contentWidth = iconSpace + text.measureText(shown)
         var x = r.centerX() - contentWidth / 2f
-        if (hasIcon) {
+        if (arrow) {
+            drawGlyph(canvas, Glyph.NAVIGATE, x + iconSize / 2f, r.centerY(), iconSize, onColor, alpha)
+            x += iconSpace
+        } else if (hasIcon) {
             drawActionIcon(canvas, action, x + iconSize / 2f, r.centerY(), iconSize, onColor, alpha)
             x += iconSpace
         }
@@ -645,6 +718,9 @@ class TemplatePainter : CanvasLayer.Painter {
                 "M10.41 17L14 13.41 17.59 17 19 15.59 15.41 12 19 8.41 17.59 7 14 10.59 10.41 7 9 8.41 12.59 12 9 15.59z",
         ),
         PAN("M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"),
+
+        /** Material's navigation arrow, for Go. */
+        NAVIGATE("M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"),
         ;
 
         val path: Path = PathParser.createPathFromPathData(data).apply { fillType = Path.FillType.EVEN_ODD }
@@ -655,6 +731,7 @@ class TemplatePainter : CanvasLayer.Painter {
         const val GLYPH_UNITS = 24f
         const val CORNER_DP = 12f
         const val TOGGLE_WIDTH_DP = 44f
+        const val ROUTE_TIME_DP = 22f
         const val DISABLED_ALPHA = 100
         const val MAX_ICONS = 48
         const val MAX_IMAGE_PX = 1024
@@ -669,6 +746,10 @@ class TemplatePainter : CanvasLayer.Painter {
         val KNOB = Color.rgb(218, 220, 224)
         val DIVIDER = Color.rgb(46, 48, 52)
         val SELECTED = Color.rgb(35, 50, 71)
+
+        /** Route lines as navigation apps draw them: the chosen one blue, the others grey. */
+        val ROUTE = Color.rgb(66, 133, 244)
+        val ROUTE_OTHER = Color.rgb(128, 134, 139)
         val ACCENT = Color.rgb(138, 180, 248)
         val ACCENT_DIM = Color.rgb(65, 90, 130)
         val SECONDARY = Color.rgb(189, 193, 198)

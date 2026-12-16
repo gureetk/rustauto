@@ -16,6 +16,7 @@ import androidx.core.graphics.drawable.IconCompat
 import ca.gureet.rustauto.overlay.AppImage
 import ca.gureet.rustauto.overlay.DistanceUnit
 import ca.gureet.rustauto.overlay.NavFormat
+import ca.gureet.rustauto.template.RouteInfo
 
 /**
  * Reads the pieces every template is made of (text with distance and
@@ -73,6 +74,47 @@ internal class AppContent(private val context: Context) {
         }
         out.append(value, index, value.length)
         return out.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
+    /**
+     * The first duration and distance spans in [texts], written out, and
+     * what each text says besides them; null when there are no such spans.
+     * A route preview's rows carry their time and distance this way.
+     */
+    fun route(texts: List<CarText?>): RouteInfo? {
+        var duration: String? = null
+        var length: String? = null
+        val notes = mutableListOf<String>()
+        for (text in texts) {
+            if (text == null || text.isEmpty()) continue
+            val value = text.toCharSequence()
+            val spans = if (value is Spanned) {
+                value.getSpans(0, value.length, Any::class.java)
+                    .filter { it is DistanceSpan || it is DurationSpan || it is CarIconSpan }
+                    .sortedBy { value.getSpanStart(it) }
+            } else {
+                emptyList()
+            }
+            val rest = StringBuilder()
+            var index = 0
+            for (span in spans) {
+                val spanned = value as Spanned
+                val start = spanned.getSpanStart(span)
+                val end = spanned.getSpanEnd(span)
+                if (start < index || end < start) continue
+                rest.append(value, index, start).append(' ')
+                when (span) {
+                    is DurationSpan -> if (duration == null) duration = NavFormat.duration(span.durationSeconds)
+                    is DistanceSpan -> if (length == null) length = distance(span.distance)
+                    else -> Unit
+                }
+                index = end
+            }
+            rest.append(value, index, value.length)
+            RouteInfo.note(rest.toString())?.let { notes += it }
+        }
+        if (duration == null && length == null) return null
+        return RouteInfo(duration, length, notes)
     }
 
     fun distance(distance: Distance): String? {

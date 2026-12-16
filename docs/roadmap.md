@@ -61,8 +61,10 @@ Works on the DHU (2026-12-16); in-car USB test pending. See
 - [x] `HostValidator` access: Vela allows all hosts, so nothing is needed for
       Vela. Other apps on the default validator need rustauto's signing
       digest in their allow-list.
-- [x] Vela draws with `lockCanvas()`, so its surface goes through a GL
-      passthrough into the encoder (layered compositor, first slice).
+- [x] Vela's surface goes through a GL passthrough into the encoder
+      (layered compositor, first slice). Vela draws its car map with OpenGL
+      (a live MapLibre map on a virtual display), with software snapshots as
+      its fallback; the live map runs under rustauto.
 - [x] Confirmed on the DHU: Vela's map on the head unit at 800x480, 160 dpi.
 - [ ] Confirmed in the car over USB.
 
@@ -126,7 +128,10 @@ can be used from the car screen without touching the phone. See
 - [x] Draw them as a layer between the map and the dashboard: buttons over
       the map, a list card beside the map for place lists and route previews,
       and full-screen lists, search and messages inside the map area. The map
-      keeps centring beside the list card.
+      keeps centring beside the list card. The card is only as tall as its
+      rows and shrinks on small maps (split screen).
+- [x] Route previews drawn like Google Maps: each route's time large, its
+      distance and road under it, the chosen one outlined, Go with an arrow.
 - [x] Send taps to the app through the template's own callbacks (`onClick`,
       checked change, selection, search text, visible rows) and the back
       button through `onBackPressed()`; show the app's toasts.
@@ -140,6 +145,10 @@ can be used from the car screen without touching the phone. See
 Not in this milestone: alerts (`showAlert`), pan mode's arrow buttons,
 voice search, and locking the keyboard and long lists while driving (rustauto
 has no driving signal from the car yet).
+
+Needs Vela: a voice button (On, Alerts only, Mute) outside navigation, a route
+options button on the route preview, and toll prices on route rows. Vela's
+car screens don't send these yet, so no host can show them.
 
 ## Milestone 6: messages on the car screen
 

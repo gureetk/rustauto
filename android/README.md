@@ -226,7 +226,11 @@ the app. Background in
    - Zoom in and out, and recentre: the map should change.
    - The list button: a card of nearby places opens on the left and the map
      moves to its right. Scroll it with a drag. Tap a category (gas, coffee),
-     then a place: a route preview with Go. The back arrow goes back.
+     then a place: a route preview with each route's time, distance and
+     road (up to three, as Vela sends them). Tap a route to pick it; Go
+     starts it. The back arrow goes back.
+   - Switch to split screen with a list open: the card stays under half the
+     map.
    - Search: a full-screen search opens. Tap the box for the keyboard, type
      a place and tap the search key, then tap a result.
    - Settings: the toggles switch, and the back arrow returns to the map.
