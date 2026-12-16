@@ -138,6 +138,7 @@ class CarAppScene(
     private var statusShowing = true
     private var ticks = 0
     private var stopped = false
+    private val portraitPlayer = HostSettings.portraitPlayerSize(context)
 
     private val bridgeListener = object : CarAppBridge.Listener {
         override fun onStatus(message: String, problem: Boolean) {
@@ -292,6 +293,7 @@ class CarAppScene(
             width = content.width,
             height = content.height,
             dpi = geom.dpi,
+            portraitPlayer = portraitPlayer,
             mode = mode,
             player = playerPosition,
             parts = navigation?.parts ?: OverlayParts(guidance = false),

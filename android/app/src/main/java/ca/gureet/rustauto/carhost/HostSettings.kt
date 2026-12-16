@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.PlayerPosition
+import ca.gureet.rustauto.dashboard.PortraitPlayerSize
 
 /** What the car screen shows during a session. */
 sealed interface VideoSourceChoice {
@@ -17,8 +18,8 @@ sealed interface VideoSourceChoice {
 
 /**
  * The car screen's settings, kept in shared preferences: the navigation app,
- * where the full-screen mini player goes, and whether the map was last full
- * screen.
+ * where the full-screen mini player goes, how big the music strip is on a
+ * portrait screen, and whether the map was last full screen.
  *
  * With no navigation app saved, the first installed one is used (Vela Maps if
  * it's there), and the test pattern if there are none.
@@ -28,6 +29,7 @@ object HostSettings {
     private const val KEY_SOURCE = "video_source"
     private const val KEY_PLAYER = "player_position"
     private const val KEY_MODE = "dashboard_mode"
+    private const val KEY_PORTRAIT_PLAYER = "portrait_player_size"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -56,6 +58,15 @@ object HostSettings {
 
     fun savePlayerPosition(context: Context, position: PlayerPosition) {
         prefs(context).edit().putString(KEY_PLAYER, position.name).apply()
+    }
+
+    /** How tall the split-screen music strip is on a portrait screen; standard unless the user picked otherwise. */
+    fun portraitPlayerSize(context: Context): PortraitPlayerSize =
+        enumOrNull<PortraitPlayerSize>(prefs(context).getString(KEY_PORTRAIT_PLAYER, null))
+            ?: PortraitPlayerSize.STANDARD
+
+    fun savePortraitPlayerSize(context: Context, size: PortraitPlayerSize) {
+        prefs(context).edit().putString(KEY_PORTRAIT_PLAYER, size.name).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */
