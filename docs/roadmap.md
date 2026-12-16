@@ -13,8 +13,8 @@ frame video window were dropped; see [`design-review.md`](design-review.md).
 - [ ] Have a phone certificate and key (PEM) to import.
 - [x] Check which `androidx.car.app` version Vela Maps uses and whether its
       `HostValidator` would accept rustauto: 1.8.0-rc01 with
-      `ALLOW_ALL_HOSTS_VALIDATOR`, so yes by source. Device check pending with
-      the debug Car app probe. See [`car-app-host.md`](car-app-host.md).
+      `ALLOW_ALL_HOSTS_VALIDATOR`. Confirmed on a phone with the debug Car app
+      probe (2026-12-16). See [`car-app-host.md`](car-app-host.md).
 - Deferred: in-car probe that logs each car's ClientHello, video configs,
   margins and `max_unacked`, and checks Bluetooth audio during projection.
 

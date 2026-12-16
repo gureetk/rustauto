@@ -33,6 +33,13 @@ Note: on a real car, Google's Android Auto refuses sideloaded navigation apps
 (it asks Play who installed the app; Vela's own source notes this). rustauto
 replaces Android Auto entirely, so that check does not exist on our path.
 
+Confirmed on a phone on 2026-12-16 with the debug Car app probe: Vela
+(library 1.8.0-rc01, API levels 1..8) accepted the handshake at level 8 from
+`dev.rustauto.app`, ran `onAppCreate`/`onAppStart`/`onAppResume`, registered a
+surface callback, drew its first frame about 120 ms after the surface was
+sent, and returned a `PlaceListNavigationTemplate`. The map showed in the
+probe's preview.
+
 ## Host protocol, in the order the spike drives it
 
 | Step | Call | Notes |
