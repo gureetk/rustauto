@@ -39,6 +39,7 @@ enum class Control {
 
     /** Rail: show the car's own screen. */
     EXIT,
+    PREVIOUS,
     PLAY_PAUSE,
     NEXT,
 }
@@ -60,6 +61,7 @@ data class PlayerSlots(
     val text: PixelRect,
     /** Progress bar and times; panel only. */
     val progress: PixelRect?,
+    val previous: PixelRect,
     val playPause: PixelRect,
     val next: PixelRect,
     /** How much bigger than its dp sizes the player is drawn ([DashboardLayout.uiScale]). */
@@ -117,7 +119,10 @@ data class DashboardLayout(
     fun hits(withPlayer: Boolean): List<Hit> {
         val slots = player
         if (!withPlayer || slots == null) return railButtons
-        return railButtons + Hit(Control.PLAY_PAUSE, slots.playPause) + Hit(Control.NEXT, slots.next)
+        return railButtons +
+            Hit(Control.PREVIOUS, slots.previous) +
+            Hit(Control.PLAY_PAUSE, slots.playPause) +
+            Hit(Control.NEXT, slots.next)
     }
 
     /**
@@ -149,13 +154,16 @@ data class DashboardLayout(
         const val ART_MAX_DP = 176f
         const val ART_MIN_DP = 64f
 
-        const val MINI_WIDTH_DP = 336f
+        const val MINI_WIDTH_DP = 400f
         const val MINI_HEIGHT_DP = 72f
 
         const val PLAY_DP = 76f
-        const val NEXT_DP = 64f
+        /** Previous and next. */
+        const val SKIP_DP = 56f
+        const val BUTTON_GAP_DP = 16f
         const val MINI_PLAY_DP = 56f
-        const val MINI_NEXT_DP = 48f
+        const val MINI_SKIP_DP = 48f
+        const val MINI_BUTTON_GAP_DP = 6f
 
         const val TOUCH_SLOP_DP = 8f
 
@@ -291,13 +299,16 @@ data class DashboardLayout(
             val left = panel.left + pad
             val source = PixelRect(left, panel.top + px(18f), inner, px(18f))
 
+            // Previous, play/pause and next, centred along the bottom.
             val play = px(PLAY_DP)
-            val next = px(NEXT_DP)
-            val gap = px(24f)
-            val buttonsLeft = panel.left + (panel.width - (play + gap + next)) / 2
+            val skip = px(SKIP_DP)
+            val gap = px(BUTTON_GAP_DP)
+            val buttonsLeft = panel.left + (panel.width - (skip + gap + play + gap + skip)) / 2
             val playTop = panel.bottom - px(20f) - play
-            val playPause = PixelRect(buttonsLeft, playTop, play, play)
-            val nextRect = PixelRect(playPause.right + gap, playTop + (play - next) / 2, next, next)
+            val skipTop = playTop + (play - skip) / 2
+            val previous = PixelRect(buttonsLeft, skipTop, skip, skip)
+            val playPause = PixelRect(previous.right + gap, playTop, play, play)
+            val nextRect = PixelRect(playPause.right + gap, skipTop, skip, skip)
 
             val progress = PixelRect(left, playTop - px(14f) - px(26f), inner, px(26f))
             val text = PixelRect(left, progress.top - px(14f) - px(46f), inner, px(46f))
@@ -310,7 +321,7 @@ data class DashboardLayout(
             } else {
                 null
             }
-            return PlayerSlots(panel, mini = false, source, art, text, progress, playPause, nextRect, scale)
+            return PlayerSlots(panel, mini = false, source, art, text, progress, previous, playPause, nextRect, scale)
         }
 
         /**
@@ -331,12 +342,15 @@ data class DashboardLayout(
 
             val pad = px(8f)
             val art = PixelRect(frame.left + pad, frame.top + (height - px(56f)) / 2, px(56f), px(56f))
-            val nextSize = px(MINI_NEXT_DP)
+            val skipSize = px(MINI_SKIP_DP)
             val playSize = px(MINI_PLAY_DP)
-            val next = PixelRect(frame.right - pad - nextSize, frame.top + (height - nextSize) / 2, nextSize, nextSize)
-            val playPause = PixelRect(next.left - px(10f) - playSize, frame.top + (height - playSize) / 2, playSize, playSize)
+            val gap = px(MINI_BUTTON_GAP_DP)
+            val skipTop = frame.top + (height - skipSize) / 2
+            val next = PixelRect(frame.right - pad - skipSize, skipTop, skipSize, skipSize)
+            val playPause = PixelRect(next.left - gap - playSize, frame.top + (height - playSize) / 2, playSize, playSize)
+            val previous = PixelRect(playPause.left - gap - skipSize, skipTop, skipSize, skipSize)
             val textLeft = art.right + px(10f)
-            val text = PixelRect(textLeft, frame.top, (playPause.left - px(10f) - textLeft).coerceAtLeast(1), height)
+            val text = PixelRect(textLeft, frame.top, (previous.left - px(10f) - textLeft).coerceAtLeast(1), height)
             return PlayerSlots(
                 frame,
                 mini = true,
@@ -344,6 +358,7 @@ data class DashboardLayout(
                 art = art,
                 text = text,
                 progress = null,
+                previous = previous,
                 playPause = playPause,
                 next = next,
                 scale = scale,

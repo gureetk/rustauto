@@ -46,9 +46,13 @@ class DashboardLayoutTest {
         assertFalse(player.mini)
         assertEquals(PixelRect(539, 8, 253, 464), player.frame)
         assertNotNull(player.art)
+        assertInside(player.frame, player.previous)
         assertInside(player.frame, player.playPause)
         assertInside(player.frame, player.next)
         assertInside(player.frame, player.art!!)
+        // Previous, play/pause and next in a row, with room between them.
+        assertTrue(player.previous.right < player.playPause.left)
+        assertTrue(player.playPause.right < player.next.left)
         // Compact nav card in the map's corner; clear map under it.
         assertEquals(PixelRect(84, 8, 231, 92), l.nav.turnCard)
         assertEquals(PixelRect(76, 176, 455, 304), l.clear)
@@ -88,9 +92,12 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(76, 0, 724, 480), l.map)
         val mini = l.player!!
         assertTrue(mini.mini)
-        assertEquals(PixelRect(456, 400, 336, 72), mini.frame)
+        assertEquals(PixelRect(392, 400, 400, 72), mini.frame)
+        assertInside(mini.frame, mini.previous)
         assertInside(mini.frame, mini.playPause)
         assertInside(mini.frame, mini.next)
+        assertTrue(mini.text.right < mini.previous.left)
+        assertTrue("title room ${mini.text.width}", mini.text.width >= 140)
         assertFalse(overlaps(l.clear, mini.frame))
         assertFalse(overlaps(l.clear, l.nav.bounds!!))
     }
@@ -143,9 +150,10 @@ class DashboardLayoutTest {
 
         val full = layout(width = 1920, height = 720, dpi = 240, mode = DashboardMode.FULL)
         val mini = full.player!!
-        assertEquals(638, mini.frame.width) // 336 dp, times 1.26
+        assertEquals(759, mini.frame.width) // 400 dp, times 1.26
         assertEquals(137, mini.frame.height)
         assertEquals(full.uiScale, mini.scale)
+        assertInside(mini.frame, mini.previous)
         assertInside(mini.frame, mini.playPause)
         assertInside(mini.frame, mini.next)
         assertFalse(overlaps(full.clear, mini.frame))
@@ -161,7 +169,7 @@ class DashboardLayoutTest {
         val mini = l.player!!
         assertTrue(mini.mini)
         // 768x740 dp is a bit bigger than the design screen: UI scale 1.22.
-        assertEquals(PixelRect(351, 572, 409, 88), mini.frame)
+        assertEquals(PixelRect(273, 572, 487, 88), mini.frame)
         // The map is wide enough for the full-size card.
         assertEquals(331, l.nav.turnCard!!.width)
         assertFalse(overlaps(l.clear, mini.frame))
@@ -210,6 +218,8 @@ class DashboardLayoutTest {
         val centre = play.left + play.width / 2 to play.top + play.height / 2
         assertEquals(Control.PLAY_PAUSE, l.hitTest(centre.first, centre.second, withPlayer = true))
         assertNull(l.hitTest(centre.first, centre.second, withPlayer = false))
+        val previous = l.player!!.previous
+        assertEquals(Control.PREVIOUS, l.hitTest(previous.left + 4, previous.top + 4, withPlayer = true))
         // The map itself isn't rustauto's to handle.
         assertNull(l.hitTest(300, 300, withPlayer = true))
     }

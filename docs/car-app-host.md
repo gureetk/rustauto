@@ -139,7 +139,7 @@ the navigation card in the map's corner, and a music player. Code:
   counts as portrait (a 2023 Volvo's Android Auto area is about 768x740).
   - Landscape: a 76 dp rail down the left. Split screen gives the player a
     panel on the right of 35% of the rest, 240 to 300 dp. Full screen shows
-    the map with a 336x72 dp floating mini player in a bottom corner.
+    the map with a 400x72 dp floating mini player in a bottom corner.
   - Portrait: a 72 dp rail along the bottom, the map above it, and in split
     mode the mini player in the map's bottom corner.
   - The navigation card is one stack in the map's top-left corner: turn
@@ -165,7 +165,7 @@ the navigation card in the map's corner, and a music player. Code:
 - Media: `MediaWatcher` follows the phone's active media session through
   `MediaSessionManager.getActiveSessions()`, which needs notification access
   for rustauto's (empty) `MediaListenerService`. It prefers a playing session
-  and sends Play/Pause and Next through its `TransportControls`. Art is
+  and sends Previous, Play/Pause and Next through its `TransportControls`. Art is
   scaled to at most 320 px once per track. Without access, the panel says
   where to allow it.
 - Touch: the head unit's input channel is opened with an empty key binding,
@@ -177,6 +177,12 @@ the navigation card in the map's corner, and a music player. Code:
 - Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
   `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
   the session stays connected.
+- Drawing cost: the dashboard is painted on the phone (the head unit only
+  decodes the video), with a software canvas on the compositor's thread, and
+  only when what it shows changes: once a second at most while music plays
+  (progress bar), once a minute for the clock, and on taps, track changes
+  and navigation updates. It logs `dashboard: first paint … ms` and then
+  `dashboard: 60 paints, average … ms, slowest … ms`.
 - Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
   800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 

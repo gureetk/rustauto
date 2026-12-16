@@ -94,7 +94,8 @@ Works on the DHU (2026-12-16); in-car test pending. See
       screens bigger than 800x480 dp); the rail stays the same size.
 - [x] Now Playing from the phone's active media session
       (`MediaSessionManager`, with notification access granted in the app's
-      settings): app, art, title, artist, progress, Play/Pause and Next.
+      settings): app, art, title, artist, progress, Previous, Play/Pause and
+      Next.
 - [x] Setting for the full-screen mini player: Right, Left or Hidden (for
       cars with their own media screen).
 - [x] Input channel: head unit touches reach the app; rustauto handles taps

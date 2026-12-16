@@ -198,8 +198,9 @@ screens. Background in
    DHU as above.
 3. Tap the rail and the player's buttons in the DHU window: the toggle
    switches split and full screen (and is remembered), the arrow button
-   goes full screen, the note goes back to split, Play/Pause and Next control
-   the music app, and the exit button shows the head unit's own screen.
+   goes full screen, the note goes back to split, Previous, Play/Pause and
+   Next control the music app, and the exit button shows the head unit's
+   own screen.
 4. Logs:
    ```sh
    adb logcat -s rustauto rustauto-carhost
