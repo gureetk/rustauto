@@ -21,6 +21,9 @@ aap-core = { path = "crates/aap-core" }
 
 bytes = "1"
 prost = "0.14"
+prost-build = "0.14"
+# Pure-Rust protobuf compiler, so builds (including cargo-ndk) need no protoc.
+protox = "0.10"
 # `ring` instead of the default aws-lc-rs: it cross-compiles for Android with
 # cargo-ndk without needing CMake. TLS 1.2 only; see AGENTS.md for why.
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std", "logging"] }
