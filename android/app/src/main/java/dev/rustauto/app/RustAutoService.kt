@@ -94,9 +94,11 @@ class RustAutoService : Service() {
             return
         }
 
-        val sessionId = nextSessionId.getAndIncrement()
-        lateinit var sessionHolder: ActiveSession
-        val callback = createCallback(sessionId) { sessionHolder }
+        // Build the session (handle, encoder, callback) BEFORE the native start
+        // call: Rust may deliver callbacks on its event thread before
+        // nativeStartTcp returns.
+        val session = newSession()
+        val callback = createCallback(session)
 
         val rawHandle = try {
             RustAuto.nativeStartTcp(port, callback)
@@ -107,21 +109,12 @@ class RustAutoService : Service() {
         if (rawHandle == 0L) {
             val msg = "Failed to bind desk TCP port $port (check certificate and port availability)"
             Log.e(TAG, msg)
-            SessionStatusStore.update {
-                it.copy(
-                    isRunning = false,
-                    sessionState = "Failed",
-                    lastError = msg,
-                )
-            }
-            stopServiceCleanly()
+            failStart(session, msg)
             return
         }
 
-        val handle = SessionHandle(rawHandle)
-        val encoder = createEncoder(sessionId, handle)
-        sessionHolder = ActiveSession(sessionId, handle, encoder)
-        activeSession = sessionHolder
+        session.handle.attach(rawHandle)
+        activeSession = session
 
         val stateText = "Listening on 127.0.0.1:$port"
         SessionStatusStore.update {
@@ -156,9 +149,8 @@ class RustAutoService : Service() {
             return
         }
 
-        val sessionId = nextSessionId.getAndIncrement()
-        lateinit var sessionHolder: ActiveSession
-        val callback = createCallback(sessionId) { sessionHolder }
+        val session = newSession()
+        val callback = createCallback(session)
 
         // Rust ALWAYS takes ownership of `fd` inside `nativeStartUsb` and closes
         // it once even if startup returns 0.
@@ -171,21 +163,12 @@ class RustAutoService : Service() {
         if (rawHandle == 0L) {
             val msg = "Failed to start USB session (check imported certificate)"
             Log.e(TAG, msg)
-            SessionStatusStore.update {
-                it.copy(
-                    isRunning = false,
-                    sessionState = "Failed",
-                    lastError = msg,
-                )
-            }
-            stopServiceCleanly()
+            failStart(session, msg)
             return
         }
 
-        val handle = SessionHandle(rawHandle)
-        val encoder = createEncoder(sessionId, handle)
-        sessionHolder = ActiveSession(sessionId, handle, encoder)
-        activeSession = sessionHolder
+        session.handle.attach(rawHandle)
+        activeSession = session
 
         val stateText = "USB attached (awaiting handshake)"
         SessionStatusStore.update {
@@ -199,6 +182,27 @@ class RustAutoService : Service() {
             )
         }
         updateNotification(stateText)
+    }
+
+    private fun newSession(): ActiveSession {
+        val sessionId = nextSessionId.getAndIncrement()
+        val handle = SessionHandle()
+        return ActiveSession(sessionId, handle, createEncoder(sessionId, handle))
+    }
+
+    /** Cleans up a session whose native start failed (no handle to release). */
+    private fun failStart(session: ActiveSession, msg: String) {
+        session.released.set(true)
+        session.encoder.onClosed()
+        Thread({ session.encoder.closeAndJoin(1_500L) }, "rustauto-teardown").start()
+        SessionStatusStore.update {
+            it.copy(
+                isRunning = false,
+                sessionState = "Failed",
+                lastError = msg,
+            )
+        }
+        stopServiceCleanly()
     }
 
     private fun createEncoder(sessionId: Long, handle: SessionHandle): TestPatternEncoder {
@@ -225,10 +229,9 @@ class RustAutoService : Service() {
         )
     }
 
-    private fun createCallback(
-        sessionId: Long,
-        sessionProvider: () -> ActiveSession,
-    ): RustAutoCallback = object : RustAutoCallback {
+    private fun createCallback(session: ActiveSession): RustAutoCallback = object : RustAutoCallback {
+        private val sessionId = session.id
+
         override fun onStateChanged(state: String) {
             // Fast handoff to main thread; never block the Rust event thread.
             mainHandler.post {
@@ -250,7 +253,7 @@ class RustAutoService : Service() {
         }
 
         override fun onVideoStarted(width: Int, height: Int, fps: Int, maxUnacked: Int) {
-            sessionProvider().encoder.onVideoStarted(width, height, fps, maxUnacked)
+            session.encoder.onVideoStarted(width, height, fps, maxUnacked)
             val info = "${width}x${height} @ ${fps} fps (window=$maxUnacked)"
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
@@ -261,11 +264,11 @@ class RustAutoService : Service() {
         }
 
         override fun onKeyframeNeeded() {
-            sessionProvider().encoder.onKeyframeNeeded()
+            session.encoder.onKeyframeNeeded()
         }
 
         override fun onVideoPaused() {
-            sessionProvider().encoder.onVideoPaused()
+            session.encoder.onVideoPaused()
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.update {
@@ -276,11 +279,11 @@ class RustAutoService : Service() {
         }
 
         override fun onVideoWindow(available: Int) {
-            sessionProvider().encoder.onVideoWindow(available)
+            session.encoder.onVideoWindow(available)
         }
 
         override fun onFrameRejected(reason: String) {
-            sessionProvider().encoder.onFrameRejected()
+            session.encoder.onFrameRejected()
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.setLastError("Frame rejected: $reason")
@@ -290,7 +293,7 @@ class RustAutoService : Service() {
 
         override fun onClosed(cause: String) {
             // Immediately tell encoder to stop drawing/draining on its own threads.
-            sessionProvider().encoder.onClosed()
+            session.encoder.onClosed()
             mainHandler.post {
                 val current = activeSession
                 if (current != null && current.id == sessionId) {
