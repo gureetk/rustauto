@@ -18,7 +18,7 @@ use std::fmt;
 use aap_proto::wifi;
 use bytes::Bytes;
 
-use crate::av::{self, AvMessage};
+use crate::av::{self, AvMessage, FocusKind};
 use crate::error::SessionError;
 use crate::framing::MessageFlags;
 use crate::session::{CloseCause, SessionEvent, SessionOutput, SessionState, VideoConfigInfo};
@@ -116,6 +116,9 @@ pub struct VideoChannel {
     current_session_id: Option<i32>,
     in_flight: u32,
     last_emitted_available: u32,
+    /// Latest focus the head unit announced before `SETUP_RESPONSE` arrived.
+    /// Applied once setup completes instead of being thrown away.
+    early_focus: Option<FocusKind>,
 }
 
 impl VideoChannel {
@@ -137,9 +140,12 @@ impl VideoChannel {
             current_session_id: None,
             in_flight: 0,
             last_emitted_available: 0,
+            early_focus: None,
         };
+        // Field 1 of SETUP_REQUEST is the media codec type, not the config
+        // index (see `av::media_codec`). The config index goes in START.
         let setup_req = video.control_msg(&AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
-            config_index,
+            config_index: av::media_codec::VIDEO_H264_BP,
         }));
         (video, vec![SessionOutput::Send(setup_req)])
     }
@@ -150,8 +156,7 @@ impl VideoChannel {
         self.channel
     }
 
-    /// Zero-based index of the negotiated video config sent in `SETUP_REQUEST`
-    /// and `START_INDICATION`.
+    /// Zero-based index of the chosen video config, sent in `START_INDICATION`.
     #[must_use]
     pub const fn config_index(&self) -> u32 {
         self.config_index
@@ -234,13 +239,14 @@ impl VideoChannel {
     ///
     /// - Returns [`SessionError::VideoNotReady`] before focus/start or while
     ///   unfocused/closed.
-    /// - Codec config (`codec_config == true`) goes out as
-    ///   `AV_MEDIA_INDICATION` (`0x0001`) and does **not** consume a credit.
-    /// - Frames (`codec_config == false`) return
+    /// - Both codec config and frames consume one credit, because head units
+    ///   ACK `AV_MEDIA_INDICATION` as well as timestamped media. Either returns
     ///   [`SessionError::VideoWindowFull`] if `in_flight >= max_unacked`,
-    ///   never dropping or silently queuing. Otherwise increments `in_flight`,
-    ///   sends `AV_MEDIA_WITH_TIMESTAMP_INDICATION` (`0x0000`), and emits
-    ///   [`SessionEvent::VideoWindow`].
+    ///   never dropping or silently queuing.
+    /// - Codec config (`codec_config == true`) goes out as
+    ///   `AV_MEDIA_INDICATION` (`0x0001`); frames go out as
+    ///   `AV_MEDIA_WITH_TIMESTAMP_INDICATION` (`0x0000`). Either emits
+    ///   [`SessionEvent::VideoWindow`] when the free credit count changes.
     pub fn submit_frame(
         &mut self,
         data: Bytes,
@@ -251,14 +257,6 @@ impl VideoChannel {
             return Err(SessionError::VideoNotReady);
         }
 
-        if codec_config {
-            // TODO: verify against DHU: sending SPS/PPS codec config as
-            // AV_MEDIA_INDICATION (0x0001) rather than inline in the first
-            // AV_MEDIA_WITH_TIMESTAMP_INDICATION (0x0000).
-            let msg = self.media_msg(&AvMessage::MediaIndication { data });
-            return Ok(vec![SessionOutput::Send(msg)]);
-        }
-
         if self.in_flight >= self.max_unacked {
             return Err(SessionError::VideoWindowFull {
                 in_flight: self.in_flight,
@@ -267,7 +265,11 @@ impl VideoChannel {
         }
 
         self.in_flight = self.in_flight.saturating_add(1);
-        let msg = self.media_msg(&AvMessage::MediaWithTimestamp { timestamp_us, data });
+        let msg = if codec_config {
+            self.media_msg(&AvMessage::MediaIndication { data })
+        } else {
+            self.media_msg(&AvMessage::MediaWithTimestamp { timestamp_us, data })
+        };
         let mut outputs = vec![SessionOutput::Send(msg)];
         self.emit_window_if_changed(&mut outputs);
         Ok(outputs)
@@ -353,6 +355,41 @@ impl VideoChannel {
         self.max_unacked = max_unacked;
         self.state = VideoState::AwaitingFocus;
 
+        if !resp.configs.is_empty() && !resp.configs.contains(&self.config_index) {
+            tracing::warn!(
+                channel = self.channel,
+                chosen = self.config_index,
+                accepted = ?resp.configs,
+                "head unit's SETUP_RESPONSE does not list our chosen video config"
+            );
+        }
+
+        match self.early_focus.take() {
+            Some(FocusKind::Projected) => {
+                // The head unit already put projection on screen: start now
+                // rather than asking for focus it has already given.
+                tracing::info!(
+                    channel = self.channel,
+                    "applying video focus (projected) received before SETUP_RESPONSE"
+                );
+                return Ok(VideoStep {
+                    outputs: self.start_session(true),
+                    close: None,
+                });
+            }
+            Some(FocusKind::Native) => {
+                // The head unit is showing its own UI. Respect that and wait
+                // for it to hand projection to us.
+                tracing::info!(
+                    channel = self.channel,
+                    "head unit reported native focus before SETUP_RESPONSE; waiting for focus"
+                );
+                self.state = VideoState::Unfocused;
+                return Ok(VideoStep::empty());
+            }
+            Some(FocusKind::Unknown) | None => {}
+        }
+
         // TODO: verify against DHU: whether VIDEO_FOCUS_REQUEST accepts
         // focus_reason = NONE (0) and disp_index = None (or requires disp_index = Some(0)).
         let focus_req = self.control_msg(&AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
@@ -371,108 +408,117 @@ impl VideoChannel {
         if self.state == VideoState::Closed {
             return VideoStep::empty();
         }
-        if self.state == VideoState::AwaitingSetupResponse {
+        let kind = FocusKind::from_mode(ind.focus_mode);
+        if kind == FocusKind::Unknown {
             tracing::warn!(
                 channel = self.channel,
                 focus_mode = ind.focus_mode,
                 unrequested = ind.unrequested,
-                "ignoring VIDEO_FOCUS_INDICATION received before SETUP_RESPONSE"
+                "ignoring VIDEO_FOCUS_INDICATION with unrecognized focus_mode"
             );
             return VideoStep::empty();
         }
-
-        if ind.focus_mode == wifi::video_focus_mode::Enum::Focused as i32
-            && self.state == VideoState::Focused
-        {
-            // A head unit may grant focus unrequested and then again in reply to
-            // our VIDEO_FOCUS_REQUEST. Restarting would send a second
-            // START_INDICATION and reset the credit count while frames are
-            // still unacknowledged, so the window could be exceeded.
-            tracing::debug!(
+        if self.state == VideoState::AwaitingSetupResponse {
+            tracing::info!(
                 channel = self.channel,
+                focus_mode = ind.focus_mode,
                 unrequested = ind.unrequested,
-                "ignoring repeated VIDEO_FOCUS_INDICATION(FOCUSED) while already focused"
+                "VIDEO_FOCUS_INDICATION before SETUP_RESPONSE; will apply after setup"
             );
+            self.early_focus = Some(kind);
             return VideoStep::empty();
         }
-        if ind.focus_mode == wifi::video_focus_mode::Enum::Focused as i32 {
-            let session_id = self.allocate_session_id();
-            self.current_session_id = Some(session_id);
-            self.in_flight = 0;
-            self.state = VideoState::Focused;
 
-            tracing::info!(
-                channel = self.channel,
-                session = session_id,
-                config = self.config_index,
-                max_unacked = self.max_unacked,
-                unrequested = ind.unrequested,
-                "video focus granted (FOCUSED); starting video session {session_id}"
-            );
-
-            let start_msg = self.control_msg(&AvMessage::StartIndication(
-                wifi::AvChannelStartIndication {
-                    session: session_id,
-                    config: self.config_index,
-                },
-            ));
-
-            let mut outputs = vec![
-                SessionOutput::Send(start_msg),
-                SessionOutput::Event(SessionEvent::VideoStarted {
-                    config: self.config.clone(),
-                    max_unacked: self.max_unacked,
-                }),
-                SessionOutput::Event(SessionEvent::KeyframeNeeded),
-            ];
-            self.emit_window_if_changed(&mut outputs);
-
-            return VideoStep {
-                outputs,
-                close: None,
-            };
-        }
-
-        if ind.focus_mode == wifi::video_focus_mode::Enum::Unfocused as i32 {
-            let was_focused = self.state == VideoState::Focused;
-            let was_awaiting_focus = self.state == VideoState::AwaitingFocus;
-            self.state = VideoState::Unfocused;
-            self.current_session_id = None;
-            self.in_flight = 0;
-
-            tracing::info!(
-                channel = self.channel,
-                unrequested = ind.unrequested,
-                was_focused,
-                "video focus lost (UNFOCUSED)"
-            );
-
-            let mut outputs = Vec::new();
-            if was_focused {
-                // TODO: verify against DHU: whether STOP_INDICATION should be
-                // sent when losing focus on VIDEO_FOCUS_INDICATION(UNFOCUSED).
-                outputs.push(SessionOutput::Send(self.control_msg(
-                    &AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
-                )));
+        match kind {
+            FocusKind::Projected if self.state == VideoState::Focused => {
+                // A head unit may grant focus unrequested and then again in
+                // reply to our VIDEO_FOCUS_REQUEST, or switch between
+                // projected (1) and projected-without-input (4). Restarting
+                // would send a second START_INDICATION and reset the credit
+                // count while frames are still unacknowledged, so the window
+                // could be exceeded.
+                tracing::debug!(
+                    channel = self.channel,
+                    focus_mode = ind.focus_mode,
+                    unrequested = ind.unrequested,
+                    "ignoring repeated projected VIDEO_FOCUS_INDICATION while already focused"
+                );
+                VideoStep::empty()
             }
-            if was_focused || was_awaiting_focus {
-                outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
-            }
-            self.emit_window_if_changed(&mut outputs);
-
-            return VideoStep {
-                outputs,
+            FocusKind::Projected => VideoStep {
+                outputs: self.start_session(ind.unrequested),
                 close: None,
-            };
+            },
+            FocusKind::Native => VideoStep {
+                outputs: self.pause(ind.focus_mode, ind.unrequested),
+                close: None,
+            },
+            FocusKind::Unknown => VideoStep::empty(),
         }
+    }
 
-        tracing::warn!(
+    fn start_session(&mut self, unrequested: bool) -> Vec<SessionOutput> {
+        let session_id = self.allocate_session_id();
+        self.current_session_id = Some(session_id);
+        self.in_flight = 0;
+        self.state = VideoState::Focused;
+
+        tracing::info!(
             channel = self.channel,
-            focus_mode = ind.focus_mode,
-            unrequested = ind.unrequested,
-            "ignoring VIDEO_FOCUS_INDICATION with unrecognized focus_mode"
+            session = session_id,
+            config = self.config_index,
+            max_unacked = self.max_unacked,
+            unrequested,
+            "video focus granted; starting video session {session_id}"
         );
-        VideoStep::empty()
+
+        let start_msg = self.control_msg(&AvMessage::StartIndication(
+            wifi::AvChannelStartIndication {
+                session: session_id,
+                config: self.config_index,
+            },
+        ));
+
+        let mut outputs = vec![
+            SessionOutput::Send(start_msg),
+            SessionOutput::Event(SessionEvent::VideoStarted {
+                config: self.config.clone(),
+                max_unacked: self.max_unacked,
+            }),
+            SessionOutput::Event(SessionEvent::KeyframeNeeded),
+        ];
+        self.emit_window_if_changed(&mut outputs);
+        outputs
+    }
+
+    fn pause(&mut self, focus_mode: i32, unrequested: bool) -> Vec<SessionOutput> {
+        let was_focused = self.state == VideoState::Focused;
+        let was_awaiting_focus = self.state == VideoState::AwaitingFocus;
+        self.state = VideoState::Unfocused;
+        self.current_session_id = None;
+        self.in_flight = 0;
+
+        tracing::info!(
+            channel = self.channel,
+            focus_mode,
+            unrequested,
+            was_focused,
+            "video focus lost (head unit showing native UI)"
+        );
+
+        let mut outputs = Vec::new();
+        if was_focused {
+            // TODO: verify against DHU: whether STOP_INDICATION should be
+            // sent when losing focus on a native VIDEO_FOCUS_INDICATION.
+            outputs.push(SessionOutput::Send(self.control_msg(
+                &AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
+            )));
+        }
+        if was_focused || was_awaiting_focus {
+            outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
+        }
+        self.emit_window_if_changed(&mut outputs);
+        outputs
     }
 
     fn on_media_ack(&mut self, ack: wifi::AvMediaAckIndication) -> VideoStep {
@@ -604,7 +650,9 @@ mod tests {
         assert_eq!(setup_msg.priority, Priority::Control);
         assert_eq!(
             av::decode(&setup_msg.payload).expect("decode"),
-            AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 0 })
+            AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
+                config_index: av::media_codec::VIDEO_H264_BP,
+            })
         );
 
         let setup_resp = av::encode(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
@@ -673,6 +721,191 @@ mod tests {
         (video, start.session)
     }
 
+    fn focus_ind(mode: i32, unrequested: bool) -> Vec<u8> {
+        av::encode(&AvMessage::VideoFocusIndication(
+            wifi::VideoFocusIndication {
+                focus_mode: mode,
+                unrequested,
+            },
+        ))
+        .to_vec()
+    }
+
+    fn ok_setup_resp(max_unacked: u32) -> Vec<u8> {
+        av::encode(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+            max_unacked,
+            configs: vec![0, 1],
+        }))
+        .to_vec()
+    }
+
+    fn decoded_sends(outputs: &[SessionOutput]) -> Vec<AvMessage> {
+        sends(outputs)
+            .iter()
+            .map(|m| av::decode(&m.payload).expect("decode"))
+            .collect()
+    }
+
+    #[test]
+    fn setup_request_sends_h264_codec_type_and_start_sends_config_index() {
+        // DHU 2.0 rejects SETUP field 1 = 0 ("gal.Setup ... missing required
+        // fields"); field 1 is the codec type, and the config index belongs
+        // in START.
+        let (mut video, open_out) = VideoChannel::open(2, 1, sample_config());
+        assert_eq!(
+            decoded_sends(&open_out),
+            vec![AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
+                config_index: av::media_codec::VIDEO_H264_BP,
+            })]
+        );
+        video
+            .handle_message(&ok_setup_resp(4), SessionState::Ready)
+            .expect("setup");
+        let step = video
+            .handle_message(&focus_ind(1, false), SessionState::Ready)
+            .expect("focus");
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(wifi::AvChannelStartIndication {
+                config: 1,
+                ..
+            })]
+        ));
+    }
+
+    #[test]
+    fn focus_mode_classification() {
+        assert_eq!(FocusKind::from_mode(1), FocusKind::Projected);
+        assert_eq!(FocusKind::from_mode(4), FocusKind::Projected);
+        assert_eq!(FocusKind::from_mode(2), FocusKind::Native);
+        assert_eq!(FocusKind::from_mode(3), FocusKind::Native);
+        assert_eq!(FocusKind::from_mode(0), FocusKind::Unknown);
+        assert_eq!(FocusKind::from_mode(9), FocusKind::Unknown);
+    }
+
+    #[test]
+    fn projected_focus_before_setup_response_starts_once_setup_completes() {
+        // Seen on DHU 2.0: unrequested focus 4 then 1 while setup is pending.
+        let (mut video, _) = VideoChannel::open(2, 0, sample_config());
+        for mode in [4, 1, 4] {
+            let step = video
+                .handle_message(&focus_ind(mode, true), SessionState::Ready)
+                .expect("early focus");
+            assert!(step.outputs.is_empty());
+            assert_eq!(video.state(), VideoState::AwaitingSetupResponse);
+        }
+
+        let step = video
+            .handle_message(&ok_setup_resp(4), SessionState::Ready)
+            .expect("setup");
+        assert!(step.close.is_none());
+        assert_eq!(video.state(), VideoState::Focused);
+        // START straight away, with no VIDEO_FOCUS_REQUEST.
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [
+                SessionEvent::VideoStarted { max_unacked: 4, .. },
+                SessionEvent::KeyframeNeeded,
+                SessionEvent::VideoWindow { available: 4 },
+            ]
+        ));
+        let session = video.current_session_id();
+
+        // The head unit's later FOCUSED reply must not restart the session.
+        let again = video
+            .handle_message(&focus_ind(1, false), SessionState::Ready)
+            .expect("focus again");
+        assert!(again.outputs.is_empty());
+        assert_eq!(video.current_session_id(), session);
+    }
+
+    #[test]
+    fn native_focus_before_setup_response_waits_without_requesting_focus() {
+        let (mut video, _) = VideoChannel::open(2, 0, sample_config());
+        video
+            .handle_message(&focus_ind(1, true), SessionState::Ready)
+            .expect("early projected");
+        video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("early native");
+
+        let step = video
+            .handle_message(&ok_setup_resp(4), SessionState::Ready)
+            .expect("setup");
+        assert!(step.outputs.is_empty());
+        assert_eq!(video.state(), VideoState::Unfocused);
+
+        let step = video
+            .handle_message(&focus_ind(1, true), SessionState::Ready)
+            .expect("projected");
+        assert_eq!(video.state(), VideoState::Focused);
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+    }
+
+    #[test]
+    fn unknown_focus_before_setup_is_ignored_and_focus_is_requested() {
+        let (mut video, _) = VideoChannel::open(2, 0, sample_config());
+        video
+            .handle_message(&focus_ind(9, true), SessionState::Ready)
+            .expect("unknown");
+        let step = video
+            .handle_message(&ok_setup_resp(4), SessionState::Ready)
+            .expect("setup");
+        assert_eq!(video.state(), VideoState::AwaitingFocus);
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::VideoFocusRequest(_)]
+        ));
+    }
+
+    #[test]
+    fn projected_without_input_keeps_streaming_and_native_transient_pauses() {
+        let (mut video, session) = setup_and_focus(3);
+        video
+            .submit_frame(Bytes::from_static(b"frame"), 1, false)
+            .expect("frame");
+
+        let step = video
+            .handle_message(&focus_ind(4, true), SessionState::Ready)
+            .expect("mode 4");
+        assert!(step.outputs.is_empty());
+        assert_eq!(video.state(), VideoState::Focused);
+        assert_eq!(video.current_session_id(), Some(session));
+        assert_eq!(video.in_flight(), 1);
+
+        let step = video
+            .handle_message(&focus_ind(3, true), SessionState::Ready)
+            .expect("mode 3");
+        assert_eq!(video.state(), VideoState::Unfocused);
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StopIndication(_)]
+        ));
+        assert!(
+            events(&step.outputs)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::VideoPaused))
+        );
+
+        let step = video
+            .handle_message(&focus_ind(4, true), SessionState::Ready)
+            .expect("mode 4 again");
+        assert_eq!(video.state(), VideoState::Focused);
+        assert_ne!(video.current_session_id(), Some(session));
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+    }
+
     #[test]
     fn repeated_focus_grant_does_not_restart_or_reset_credits() {
         let (mut video, session) = setup_and_focus(2);
@@ -698,17 +931,21 @@ mod tests {
 
     #[test]
     fn happy_path_setup_focus_codec_config_frames_and_acks() {
-        let (mut video, session_id) = setup_and_focus(2);
-        assert_eq!(video.max_unacked(), Some(2));
-        assert_eq!(video.available_credits(), 2);
+        let (mut video, session_id) = setup_and_focus(3);
+        assert_eq!(video.max_unacked(), Some(3));
+        assert_eq!(video.available_credits(), 3);
 
-        // Codec config goes out as AV_MEDIA_INDICATION with Priority::Video and consumes 0 credits.
+        // Codec config goes out as AV_MEDIA_INDICATION with Priority::Video
+        // and consumes one credit (head units ACK it like a frame).
         let sps_pps = Bytes::from_static(&[0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xce]);
         let cc_out = video
             .submit_frame(sps_pps.clone(), 0, true)
             .expect("codec config accepted");
-        assert_eq!(events(&cc_out).len(), 0);
-        assert_eq!(video.in_flight(), 0);
+        assert!(matches!(
+            events(&cc_out).as_slice(),
+            [SessionEvent::VideoWindow { available: 2 }]
+        ));
+        assert_eq!(video.in_flight(), 1);
         assert_eq!(video.available_credits(), 2);
         let cc_msg = sends(&cc_out).first().copied().expect("cc msg");
         assert_eq!(cc_msg.channel, 2);
@@ -725,7 +962,7 @@ mod tests {
         let out1 = video
             .submit_frame(f1.clone(), 1_000, false)
             .expect("frame 1 accepted");
-        assert_eq!(video.in_flight(), 1);
+        assert_eq!(video.in_flight(), 2);
         assert_eq!(video.available_credits(), 1);
         let m1 = sends(&out1).first().copied().expect("frame 1 msg");
         assert_eq!(m1.priority, Priority::Video);
@@ -746,7 +983,7 @@ mod tests {
         let out2 = video
             .submit_frame(f2, 34_333, false)
             .expect("frame 2 accepted");
-        assert_eq!(video.in_flight(), 2);
+        assert_eq!(video.in_flight(), 3);
         assert_eq!(video.available_credits(), 0);
         assert!(matches!(
             events(&out2).as_slice(),
@@ -761,7 +998,7 @@ mod tests {
         let ack_step = video
             .handle_message(&ack1, SessionState::Ready)
             .expect("ack 1");
-        assert_eq!(video.in_flight(), 1);
+        assert_eq!(video.in_flight(), 2);
         assert_eq!(video.available_credits(), 1);
         assert!(matches!(
             events(&ack_step.outputs).as_slice(),
@@ -911,10 +1148,14 @@ mod tests {
                 max_unacked: 1,
             })
         ));
-        // Codec config does not consume a credit.
-        video
-            .submit_frame(Bytes::from_static(&[0, 0, 1, 0x67, 0x42]), 0, true)
-            .expect("codec config allowed even when window full");
+        // Codec config also needs a credit.
+        assert!(matches!(
+            video.submit_frame(Bytes::from_static(&[0, 0, 1, 0x67, 0x42]), 0, true),
+            Err(SessionError::VideoWindowFull {
+                in_flight: 1,
+                max_unacked: 1,
+            })
+        ));
 
         // Lose focus -> VideoNotReady.
         let focus_off = av::encode(&AvMessage::VideoFocusIndication(

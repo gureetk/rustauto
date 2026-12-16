@@ -108,7 +108,9 @@ fn desk_session_reaches_ready_and_summary_contains_head_unit_and_channels() {
     let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
     assert!(matches!(
         setup_req,
-        AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 0 })
+        AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
+            config_index: aap_core::av::media_codec::VIDEO_H264_BP,
+        })
     ));
 
     // Exchange bidirectional pings so both HU ping timestamps and our RTT are recorded.
@@ -570,9 +572,8 @@ fn desk_streams_bundled_video_respects_max_unacked_and_reports_summary() {
         );
     }
 
-    let max_unacked = 2u32;
-    let chosen_cfg = hu.perform_video_setup(CH_VIDEO, max_unacked);
-    assert_eq!(chosen_cfg, 0);
+    let max_unacked = 3u32;
+    hu.perform_video_setup(CH_VIDEO, max_unacked);
 
     // Start with ACKs withheld to verify the desk video producer respects max_unacked.
     hu.withhold_video_acks = true;
@@ -588,9 +589,10 @@ fn desk_streams_bundled_video_respects_max_unacked_and_reports_summary() {
     assert_eq!(cc_nals.first().and_then(|n| n.nal_type()), Some(NAL_SPS));
     assert_eq!(cc_nals.get(1).and_then(|n| n.nal_type()), Some(NAL_PPS));
 
-    // Receive exactly max_unacked frames (AU 0 and AU 1) with monotonic timestamps.
+    // Codec config used one credit, so exactly max_unacked - 1 frames (AU 0
+    // and AU 1) fit in the window, with monotonic timestamps.
     let mut prev_ts = 0u64;
-    for expected_idx in 0usize..usize::try_from(max_unacked).expect("usize") {
+    for expected_idx in 0usize..usize::try_from(max_unacked - 1).expect("usize") {
         let (msg, _) = hu.recv_video_media(CH_VIDEO, session1);
         let AvMessage::MediaWithTimestamp { timestamp_us, data } = msg else {
             panic!("expected MediaWithTimestamp for AU {expected_idx}, got {msg:?}");
@@ -610,7 +612,7 @@ fn desk_streams_bundled_video_respects_max_unacked_and_reports_summary() {
         "desk producer exceeded max_unacked while ACKs withheld: {stalled:?}"
     );
 
-    // Now ACK both frames and enable auto-ACK: AU 2 (NOT skipped!) and AU 3 must arrive.
+    // Now ACK the codec config and both frames and enable auto-ACK: AU 2 (NOT skipped!) and AU 3 must arrive.
     hu.withhold_video_acks = false;
     hu.send_video_ack(CH_VIDEO, session1, max_unacked);
     for expected_idx in 2usize..5 {
@@ -682,6 +684,7 @@ fn desk_streams_bundled_video_respects_max_unacked_and_reports_summary() {
     assert_eq!(summary.video.max_unacked, Some(max_unacked));
     assert_eq!(summary.video.chosen_config_index, Some(0));
     assert!(summary.video.frames_sent >= 6);
+    assert_eq!(summary.video.codec_configs_sent, 2);
     assert!(summary.video.acks_received >= 5);
     assert!(summary.video.in_flight_max <= max_unacked);
     assert!(summary.video.start_to_first_ack.is_some());
@@ -693,7 +696,8 @@ fn desk_streams_bundled_video_respects_max_unacked_and_reports_summary() {
         rendered.contains("setup status:       OK (status 2)"),
         "{rendered}"
     );
-    assert!(rendered.contains("max_unacked:        2"), "{rendered}");
+    assert!(rendered.contains("max_unacked:        3"), "{rendered}");
+    assert!(rendered.contains("codec configs sent: 2"), "{rendered}");
     assert!(rendered.contains("START -> first ACK:"), "{rendered}");
     assert!(rendered.contains("FOCUSED"), "{rendered}");
     assert!(rendered.contains("UNFOCUSED"), "{rendered}");
@@ -759,8 +763,8 @@ fn desk_video_loops_short_clip_continuously() {
         );
     }
 
-    let chosen = hu.perform_video_setup(CH_VIDEO, 2);
-    let session = hu.grant_video_focus_and_expect_start(CH_VIDEO, chosen, false);
+    hu.perform_video_setup(CH_VIDEO, 2);
+    let session = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
 
     let (cc, _) = hu.recv_video_media(CH_VIDEO, session);
     assert!(matches!(cc, AvMessage::MediaIndication { .. }));
