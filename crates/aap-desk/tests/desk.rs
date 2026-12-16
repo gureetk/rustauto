@@ -11,10 +11,14 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::session::CloseCause;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
-use aap_desk::{DeskConfig, log_loaded_identity, run_desk_listener};
+use aap_desk::annexb::{NAL_PPS, NAL_SPS, split_nal_units};
+use aap_desk::{
+    DeskConfig, DeskVideoConfig, load_bundled_video, log_loaded_identity, run_desk_listener,
+};
 use aap_proto::wifi;
 use bytes::Bytes;
 use rustls::CertificateError;
@@ -30,6 +34,8 @@ fn base_desk_config() -> DeskConfig {
     DeskConfig {
         device_name: "rustauto-desk-test".to_owned(),
         device_brand: "rustauto".to_owned(),
+        video_config_index: 0,
+        video: None,
         verbose: true,
         once: false,
         max_sessions: None,
@@ -98,6 +104,12 @@ fn desk_session_reaches_ready_and_summary_contains_head_unit_and_channels() {
             }),
         );
     }
+
+    let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(
+        setup_req,
+        AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 0 })
+    ));
 
     // Exchange bidirectional pings so both HU ping timestamps and our RTT are recorded.
     hu.send_control(
@@ -273,6 +285,8 @@ fn desk_rotates_to_identity_1_after_tls_alert_on_first_connection() {
                 }),
             );
         }
+        let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+        assert!(matches!(setup_req, AvMessage::SetupRequest(_)));
 
         hu.send_control(
             CONTROL_CHANNEL_ID,
@@ -382,6 +396,9 @@ fn desk_auth_complete_minus_three_prints_cert_rejected_and_rotates_identity() {
                 }),
             );
         }
+        let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+        assert!(matches!(setup_req, AvMessage::SetupRequest(_)));
+
         hu.send_control(
             CONTROL_CHANNEL_ID,
             false,
@@ -461,6 +478,8 @@ fn desk_stop_flag_triggers_local_shutdown_within_3s_when_peer_stays_open() {
             }),
         );
     }
+    let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(setup_req, AvMessage::SetupRequest(_)));
 
     // Confirm the session has reached Ready via one ping round-trip.
     hu.send_control(
@@ -497,6 +516,289 @@ fn desk_stop_flag_triggers_local_shutdown_within_3s_when_peer_stays_open() {
 
     // Only drop peer after desk server has already exited.
     drop(hu);
+}
+
+#[test]
+fn desk_streams_bundled_video_respects_max_unacked_and_reports_summary() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost port 0");
+    let addr = listener.local_addr().expect("listener addr");
+
+    let rsa = PhoneIdentity::from_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned())
+        .expect("import RSA fixture");
+    let backend = Arc::new(RustlsBackend::new(vec![rsa]).expect("backend"));
+
+    let bundled = Arc::new(load_bundled_video().expect("load bundled clip"));
+    let mut cfg = base_desk_config();
+    cfg.once = true;
+    cfg.verbose = false;
+    cfg.video = Some(DeskVideoConfig {
+        stream: Arc::clone(&bundled),
+        fps_override: Some(120),
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_server = Arc::clone(&stop);
+    let (done_tx, done_rx) = mpsc::channel();
+
+    let server_cfg = cfg.clone();
+    let server_thread = thread::spawn(move || {
+        let res = run_desk_listener(listener, backend, server_cfg, &stop_for_server);
+        let _ = done_tx.send(res);
+    });
+
+    let stream = TcpStream::connect(addr).expect("connect to desk listener");
+    let client = make_tls12_client(
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "dhu-video.local.test",
+    );
+    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+
+    hu.perform_version_and_tls(1, 7);
+    let opened = hu.perform_auth_and_discovery(
+        &cfg.device_name,
+        &cfg.device_brand,
+        realistic_service_discovery_response(),
+    );
+    for ch in opened {
+        hu.send_control(
+            ch,
+            true,
+            true,
+            &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                status: wifi::status::Enum::Ok as i32,
+            }),
+        );
+    }
+
+    let max_unacked = 2u32;
+    let chosen_cfg = hu.perform_video_setup(CH_VIDEO, max_unacked);
+    assert_eq!(chosen_cfg, 0);
+
+    // Start with ACKs withheld to verify the desk video producer respects max_unacked.
+    hu.withhold_video_acks = true;
+    let session1 = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
+
+    // First media message is codec config (SPS+PPS) via AV_MEDIA_INDICATION.
+    let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, session1);
+    let AvMessage::MediaIndication { data: cc_data } = cc_msg else {
+        panic!("expected AV_MEDIA_INDICATION codec config first, got {cc_msg:?}");
+    };
+    let cc_nals = split_nal_units(&cc_data);
+    assert_eq!(cc_nals.len(), 2);
+    assert_eq!(cc_nals.first().and_then(|n| n.nal_type()), Some(NAL_SPS));
+    assert_eq!(cc_nals.get(1).and_then(|n| n.nal_type()), Some(NAL_PPS));
+
+    // Receive exactly max_unacked frames (AU 0 and AU 1) with monotonic timestamps.
+    let mut prev_ts = 0u64;
+    for expected_idx in 0usize..usize::try_from(max_unacked).expect("usize") {
+        let (msg, _) = hu.recv_video_media(CH_VIDEO, session1);
+        let AvMessage::MediaWithTimestamp { timestamp_us, data } = msg else {
+            panic!("expected MediaWithTimestamp for AU {expected_idx}, got {msg:?}");
+        };
+        assert!(timestamp_us >= prev_ts);
+        prev_ts = timestamp_us;
+        assert_eq!(
+            data,
+            bundled.access_units.get(expected_idx).expect("au").data
+        );
+    }
+
+    // With ACKs withheld, no 3rd frame may arrive while the window is 0.
+    let stalled = hu.try_recv_message(Duration::from_millis(120));
+    assert!(
+        stalled.is_none(),
+        "desk producer exceeded max_unacked while ACKs withheld: {stalled:?}"
+    );
+
+    // Now ACK both frames and enable auto-ACK: AU 2 (NOT skipped!) and AU 3 must arrive.
+    hu.withhold_video_acks = false;
+    hu.send_video_ack(CH_VIDEO, session1, max_unacked);
+    for expected_idx in 2usize..5 {
+        let (msg, _) = hu.recv_video_media(CH_VIDEO, session1);
+        let AvMessage::MediaWithTimestamp { timestamp_us, data } = msg else {
+            panic!("expected MediaWithTimestamp for AU {expected_idx}, got {msg:?}");
+        };
+        assert!(timestamp_us >= prev_ts);
+        prev_ts = timestamp_us;
+        assert_eq!(
+            data,
+            bundled.access_units.get(expected_idx).expect("au").data
+        );
+    }
+
+    // Lose focus -> STOP_INDICATION; regain focus -> new START, codec config, and next IDR (AU 30)!
+    hu.send_video_focus(CH_VIDEO, false, true);
+    loop {
+        let (_, av_msg, _) = hu.recv_av(CH_VIDEO);
+        match av_msg {
+            AvMessage::StopIndication(_) => break,
+            AvMessage::MediaWithTimestamp { .. } => {}
+            other => panic!("unexpected AV message while pausing: {other:?}"),
+        }
+    }
+
+    let session2 = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, true);
+    assert_ne!(session2, session1);
+
+    // Expect codec config then the next IDR access unit (index 30 in the bundled clip).
+    let (cc2, _) = hu.recv_video_media(CH_VIDEO, session2);
+    assert!(matches!(cc2, AvMessage::MediaIndication { .. }));
+    let (idr_msg, _) = hu.recv_video_media(CH_VIDEO, session2);
+    let AvMessage::MediaWithTimestamp { data: idr_data, .. } = idr_msg else {
+        panic!("expected IDR MediaWithTimestamp after focus regain, got {idr_msg:?}");
+    };
+    assert_eq!(idr_data, bundled.access_units.get(30).expect("au 30").data);
+
+    // Clean HU-initiated shutdown.
+    hu.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        true,
+        &ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+            reason: wifi::shutdown_reason::Enum::Quit as i32,
+        }),
+    );
+    loop {
+        let msg = hu.recv_message();
+        if msg.channel == CONTROL_CHANNEL_ID {
+            if let Ok(ControlMessage::ShutdownResponse(_)) = aap_core::control::decode(&msg.payload)
+            {
+                break;
+            }
+        }
+    }
+    drop(hu);
+
+    let summaries = done_rx
+        .recv_timeout(TEST_TIMEOUT)
+        .expect("desk server timed out")
+        .expect("desk server returned error");
+    server_thread.join().expect("server thread joined");
+
+    assert_eq!(summaries.len(), 1);
+    let summary = summaries.first().expect("summary");
+    assert_eq!(summary.video.channel, Some(CH_VIDEO));
+    assert_eq!(summary.video.setup_status, Some(2));
+    assert_eq!(summary.video.max_unacked, Some(max_unacked));
+    assert_eq!(summary.video.chosen_config_index, Some(0));
+    assert!(summary.video.frames_sent >= 6);
+    assert!(summary.video.acks_received >= 5);
+    assert!(summary.video.in_flight_max <= max_unacked);
+    assert!(summary.video.start_to_first_ack.is_some());
+    assert_eq!(summary.video.focus_changes.len(), 3);
+
+    let rendered = summary.render();
+    assert!(rendered.contains("Video:"), "{rendered}");
+    assert!(
+        rendered.contains("setup status:       OK (status 2)"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("max_unacked:        2"), "{rendered}");
+    assert!(rendered.contains("START -> first ACK:"), "{rendered}");
+    assert!(rendered.contains("FOCUSED"), "{rendered}");
+    assert!(rendered.contains("UNFOCUSED"), "{rendered}");
+}
+
+#[test]
+fn desk_video_loops_short_clip_continuously() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost port 0");
+    let addr = listener.local_addr().expect("listener addr");
+
+    let rsa = PhoneIdentity::from_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned())
+        .expect("import RSA fixture");
+    let backend = Arc::new(RustlsBackend::new(vec![rsa]).expect("backend"));
+
+    // Synthetic 2-frame Annex B clip: SPS + PPS + IDR (AU 0), then P-slice (AU 1).
+    let raw_clip: &[u8] = &[
+        0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, // SPS
+        0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80, // PPS
+        0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, // IDR (first_mb_in_slice = 0)
+        0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x38, // P-slice (first_mb_in_slice = 0)
+    ];
+    let parsed = Arc::new(aap_desk::annexb::parse_stream(raw_clip));
+    assert_eq!(parsed.access_units.len(), 2);
+
+    let mut cfg = base_desk_config();
+    cfg.once = true;
+    cfg.verbose = false;
+    cfg.video = Some(DeskVideoConfig {
+        stream: Arc::clone(&parsed),
+        fps_override: Some(200),
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_server = Arc::clone(&stop);
+    let (done_tx, done_rx) = mpsc::channel();
+    let server_cfg = cfg.clone();
+    let server_thread = thread::spawn(move || {
+        let res = run_desk_listener(listener, backend, server_cfg, &stop_for_server);
+        let _ = done_tx.send(res);
+    });
+
+    let stream = TcpStream::connect(addr).expect("connect to desk listener");
+    let client = make_tls12_client(
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "dhu-loop.local.test",
+    );
+    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+
+    hu.perform_version_and_tls(1, 7);
+    let opened = hu.perform_auth_and_discovery(
+        &cfg.device_name,
+        &cfg.device_brand,
+        realistic_service_discovery_response(),
+    );
+    for ch in opened {
+        hu.send_control(
+            ch,
+            true,
+            true,
+            &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                status: wifi::status::Enum::Ok as i32,
+            }),
+        );
+    }
+
+    let chosen = hu.perform_video_setup(CH_VIDEO, 2);
+    let session = hu.grant_video_focus_and_expect_start(CH_VIDEO, chosen, false);
+
+    let (cc, _) = hu.recv_video_media(CH_VIDEO, session);
+    assert!(matches!(cc, AvMessage::MediaIndication { .. }));
+
+    // 5 frames from a 2-AU clip verifies looping: 0, 1, 0, 1, 0.
+    for i in 0usize..5 {
+        let (msg, _) = hu.recv_video_media(CH_VIDEO, session);
+        let AvMessage::MediaWithTimestamp { data, .. } = msg else {
+            panic!("expected MediaWithTimestamp for frame {i}, got {msg:?}");
+        };
+        assert_eq!(data, parsed.access_units.get(i % 2).expect("au").data);
+    }
+
+    hu.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        true,
+        &ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+            reason: wifi::shutdown_reason::Enum::Quit as i32,
+        }),
+    );
+    loop {
+        let msg = hu.recv_message();
+        if msg.channel == CONTROL_CHANNEL_ID {
+            if let Ok(ControlMessage::ShutdownResponse(_)) = aap_core::control::decode(&msg.payload)
+            {
+                break;
+            }
+        }
+    }
+    drop(hu);
+
+    let summaries = done_rx
+        .recv_timeout(TEST_TIMEOUT)
+        .expect("desk server timed out")
+        .expect("desk server error");
+    server_thread.join().expect("server thread joined");
+    assert_eq!(summaries.len(), 1);
 }
 
 #[test]

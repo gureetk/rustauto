@@ -13,13 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 aap-core.workspace = true
+aap-proto.workspace = true
+bytes.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-aap-proto.workspace = true
-bytes.workspace = true
 rustls.workspace = true
 
 [lints]

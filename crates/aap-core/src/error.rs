@@ -279,13 +279,26 @@ pub enum SessionError {
         minor: u16,
     },
 
-    /// Failed to decode a control message id, raw integer fields, or protobuf payload.
-    #[error("control message decode error{}: {detail}", FormatOptMsgId(*.id))]
+    /// Failed to decode a message id, raw integer fields, or protobuf payload.
+    #[error("message decode error{}: {detail}", FormatOptMsgId(*.id))]
     Decode {
         /// 16-bit message id, if at least 2 bytes were present.
         id: Option<u16>,
         /// Human-readable decode failure reason.
         detail: String,
+    },
+
+    /// Attempted to submit a video frame before the video channel started or while unfocused.
+    #[error("video channel is not ready to accept frames")]
+    VideoNotReady,
+
+    /// Attempted to submit a video frame when all `max_unacked` credits are already in flight.
+    #[error("video credit window is full ({in_flight}/{max_unacked} frames in flight)")]
+    VideoWindowFull {
+        /// Frames currently awaiting acknowledgement.
+        in_flight: u32,
+        /// Maximum unacknowledged frames allowed by the head unit.
+        max_unacked: u32,
     },
 
     /// Underlying TLS layer error.

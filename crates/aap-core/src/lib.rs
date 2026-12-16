@@ -5,11 +5,14 @@
 //! - [`framing`]: AAP frame encode/decode and message reassembly. Pure, no I/O.
 //! - [`tls`]: TLS 1.2 server behind a backend trait (rustls now, OpenSSL later).
 //! - [`control`]: control channel messages (version, TLS handshake, discovery, ping, bye).
+//! - [`av`]: AV channel messages (setup, focus, start/stop, media, ACKs).
+//! - [`video`]: sans-I/O video channel state machine and credit window.
 //! - [`session`]: the session state machine. Pure, no I/O.
 //! - [`runner`]: blocking loop wiring a [`transport::Transport`] to a [`session::Session`].
 //! - [`writer`]: single writer with per-priority plaintext queues; encrypts at write time.
 //! - [`transport`]: sole owner of the USB accessory fd; blocking reader and writer threads.
 
+pub mod av;
 pub mod control;
 pub mod error;
 pub mod framing;
@@ -17,4 +20,5 @@ pub mod runner;
 pub mod session;
 pub mod tls;
 pub mod transport;
+pub mod video;
 pub mod writer;
