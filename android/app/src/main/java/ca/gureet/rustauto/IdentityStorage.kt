@@ -7,6 +7,7 @@ import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.time.Instant
 
 /**
  * Stores the user-imported certificate and private key PEM files in app-private
@@ -24,12 +25,14 @@ object IdentityStorage {
     private const val MAX_PEM_BYTES = 1024 * 1024 // 1 MiB safety cap
 
     sealed class ImportResult {
-        data class Success(val displayName: String) : ImportResult()
+        /** [notAfter] is when the certificate expires, or null if it couldn't be read. */
+        data class Success(val displayName: String, val notAfter: Instant?) : ImportResult()
         data class Failure(val message: String) : ImportResult()
     }
 
     sealed class LoadResult {
-        data class Loaded(val displayName: String) : LoadResult()
+        /** [notAfter] is when the certificate expires, or null if it couldn't be read. */
+        data class Loaded(val displayName: String, val notAfter: Instant?) : LoadResult()
         data object Missing : LoadResult()
         data class Failure(val message: String) : LoadResult()
     }
@@ -106,8 +109,9 @@ object IdentityStorage {
             writePrivateAtomically(dir, CERT_FILE, certBytes)
             writePrivateAtomically(dir, KEY_FILE, keyBytes)
             writePrivateAtomically(dir, LABEL_FILE, displayName.toByteArray(Charsets.UTF_8))
-            Log.i(TAG, "Imported and saved identity '$displayName'")
-            ImportResult.Success(displayName)
+            val notAfter = expiryOf(certBytes)
+            Log.i(TAG, "Imported and saved identity '$displayName', expires ${notAfter ?: "(unknown)"}")
+            ImportResult.Success(displayName, notAfter)
         } catch (err: IOException) {
             Log.e(TAG, "Failed to persist imported certificate files", err)
             ImportResult.Failure("Failed to save certificate files: ${err.message}")
@@ -153,8 +157,13 @@ object IdentityStorage {
             Log.w(TAG, "Saved identity failed validation: $error")
             return LoadResult.Failure(error)
         }
-        return LoadResult.Loaded(displayName)
+        return LoadResult.Loaded(displayName, expiryOf(certBytes))
     }
+
+    private fun expiryOf(certBytes: ByteArray): Instant? =
+        CertificateExpiry.notAfter(certBytes).also {
+            if (it == null) Log.w(TAG, "Couldn't read the certificate's expiry date")
+        }
 
     private fun writePrivateAtomically(dir: File, filename: String, bytes: ByteArray) {
         val tmp = File(dir, "$filename.tmp")
