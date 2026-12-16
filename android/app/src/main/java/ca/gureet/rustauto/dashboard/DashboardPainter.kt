@@ -171,7 +171,8 @@ class DashboardPainter : CanvasLayer.Painter {
             val icon = when (hit.control) {
                 Control.MAPS -> Icon.MAPS
                 Control.MUSIC -> Icon.MUSIC
-                Control.TOGGLE -> if (layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                // The music screen is full screen too, so the toggle leads back to split screen.
+                Control.TOGGLE -> if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                 Control.EXIT -> Icon.EXIT
                 Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER -> continue
             }

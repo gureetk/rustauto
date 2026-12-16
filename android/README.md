@@ -281,9 +281,10 @@ in [`docs/media-host.md`](../docs/media-host.md).
      Play/Pause, Next, the app's own buttons, and a tap on the progress bar
      seeks; the list button goes back to browsing and the queue button shows
      what's next;
-   - the note again, the navigation button or the split/full toggle goes back
-     to the map. Tapping the music panel or the mini player (not its
-     buttons) opens the music app too.
+   - the note again or the navigation button goes back to the map, and the
+     toggle (it shows the split-screen icon while the music app is open) goes
+     back to split screen. Tapping the music panel, the strip or the mini
+     player (not its buttons) opens the music app too.
 4. Logs:
    ```sh
    adb logcat -s rustauto

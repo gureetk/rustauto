@@ -400,8 +400,11 @@ class CarAppScene(
             }
             Control.MUSIC -> if (mediaScreen.isOpen) closeMediaScreen() else openMediaScreen()
             Control.OPEN_PLAYER -> openMediaScreen()
-            Control.TOGGLE -> {
+            Control.TOGGLE -> if (mediaScreen.isOpen) {
+                // Its icon is split screen while the music screen fills the car screen.
                 closeMediaScreen()
+                setMode(DashboardMode.SPLIT)
+            } else {
                 setMode(if (mode == DashboardMode.FULL) DashboardMode.SPLIT else DashboardMode.FULL)
             }
             Control.PREVIOUS -> media?.previous()

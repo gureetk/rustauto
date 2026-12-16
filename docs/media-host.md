@@ -109,9 +109,10 @@ to logcat as `media app check: …`.
 - The rail's music button opens the media screen: the app that's playing if
   it's a media app, else the one shown last, else the only one, else the
   app switcher. It stays connected while closed and reopens where the driver
-  left it. The music button again, the navigation button or the split/full
-  toggle closes it. Tapping the split-screen music panel or the mini player
-  (not its buttons) opens it too.
+  left it. The music button again or the navigation button closes it. The
+  screen counts as full screen, so the split/full toggle shows the split-screen
+  icon and goes back to split screen. Tapping the split-screen music panel,
+  the portrait strip or the mini player (not its buttons) opens it too.
 - Header: the app's icon and name (a tap opens the app switcher when there
   are several), or back and the folder's title; search and Now Playing in
   the browse view, browse and the queue in Now Playing.
