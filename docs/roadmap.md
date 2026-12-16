@@ -88,8 +88,8 @@ Works on the DHU (2026-12-16); in-car test pending. See
       exit to the car's screen): down the left of a landscape screen, along
       the bottom of a portrait or near-square one.
 - [x] Split screen: map about 65%, Now Playing panel about 35% on the right.
-      Full screen: the map with a floating mini player. Portrait: the map with
-      the mini player.
+      Full screen: the map with a floating mini player. Portrait split: the
+      map over a music strip (Large, Standard or Compact).
 - [x] The player and navigation card grow with the screen (up to 1.4x on
       screens bigger than 800x480 dp); the rail stays the same size.
 - [x] Now Playing from the phone's active media session
