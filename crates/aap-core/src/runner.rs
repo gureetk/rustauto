@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use crate::error::TransportError;
 use crate::framing;
 use crate::session::{
     CloseCause, Session, SessionConfig, SessionEvent, SessionInput, SessionOutput,
@@ -262,6 +263,15 @@ fn drive_session<O: SessionObserver>(
     }
 
     if let Some(err) = writer_err {
+        if matches!(err, TransportError::Closed) {
+            // The queue is closed because the transport is already stopping
+            // (e.g. the peer hung up right after this message). The transport
+            // always emits exactly one `Closed` event with the real reason,
+            // so keep looping and report that instead of a misleading
+            // "writer queue is closed".
+            tracing::debug!("writer queue already closed; waiting for transport close reason");
+            return StepOutcome::Continue;
+        }
         let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
         let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
         return StepOutcome::Stop(cause, false);

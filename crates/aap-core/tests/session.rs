@@ -2014,3 +2014,45 @@ fn integration_tcp_protocol_error_does_not_hang_when_peer_keeps_socket_open() {
     runner.join().expect("runner thread joined cleanly");
     drop(hu);
 }
+
+/// A head unit that hangs up right after its version request must be reported
+/// as the peer closing (EOF), not as "writer queue is closed": the reader
+/// closes the writer queue before the runner tries to send the response.
+#[cfg(unix)]
+#[test]
+fn integration_peer_hangup_after_version_reports_eof_not_writer_closed() {
+    use std::io::Write as _;
+
+    for _ in 0..20 {
+        let (transport_stream, mut peer_stream) = UnixStream::pair().expect("UnixStream::pair");
+        let transport_reader = transport_stream
+            .try_clone()
+            .expect("clone transport stream");
+        let tls = new_shared_tls();
+        let (handle, transport_rx) = Transport::spawn(
+            transport_reader,
+            transport_stream,
+            Arc::clone(&tls),
+            TransportConfig::default(),
+        )
+        .expect("spawn transport");
+        let session = Session::new(test_config(), test_backend(), tls);
+        let (app_tx, _app_rx) = mpsc::channel();
+        let runner = thread::spawn(move || run_session(handle, transport_rx, session, app_tx));
+
+        // Single plaintext frame on channel 0: VERSION_REQUEST 1.7, then hang up.
+        peer_stream
+            .write_all(&[0x00, 0x03, 0x00, 0x06, 0x00, 0x01, 0x00, 0x01, 0x00, 0x07])
+            .expect("write version request");
+        drop(peer_stream);
+
+        let cause = runner.join().expect("runner thread panicked");
+        assert!(
+            matches!(
+                cause,
+                CloseCause::Transport(aap_core::transport::CloseReason::Eof)
+            ),
+            "expected Transport(Eof), got {cause:?}"
+        );
+    }
+}
