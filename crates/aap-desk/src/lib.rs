@@ -694,6 +694,18 @@ fn collect_session_events(
                         }
                         tracing::warn!(reason = %reason, "video frame rejected: {reason}");
                     }
+                    SessionEvent::Touch(touch) => {
+                        if let Some(p) = touch.pointers.first() {
+                            tracing::info!(
+                                action = ?touch.action,
+                                pointers = touch.pointers.len(),
+                                "touch {:?} at ({}, {})",
+                                touch.action,
+                                p.x,
+                                p.y
+                            );
+                        }
+                    }
                     SessionEvent::Closed(cause) => {
                         if let Some(ctrl) = video_control {
                             ctrl.on_closed();

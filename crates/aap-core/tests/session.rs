@@ -2078,3 +2078,158 @@ fn integration_peer_hangup_after_version_reports_eof_not_writer_closed() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Input channel (touch) and exit to the car's screen
+// ---------------------------------------------------------------------------
+
+fn input_msg(channel: u8, id: u16, body: &[u8]) -> Message {
+    let mut payload = id.to_be_bytes().to_vec();
+    payload.extend_from_slice(body);
+    Message {
+        channel,
+        flags: MessageFlags::new(false, true),
+        payload: Bytes::from(payload),
+    }
+}
+
+fn touch_body(action: i32, x: u32, y: u32) -> Vec<u8> {
+    use prost::Message as _;
+    wifi::InputEventIndication {
+        timestamp: 7,
+        disp_channel: None,
+        touch_event: Some(wifi::TouchEvent {
+            touch_location: vec![wifi::TouchLocation {
+                x,
+                y,
+                pointer_id: 0,
+            }],
+            action_index: None,
+            touch_action: action,
+        }),
+        button_event: None,
+        absolute_input_event: None,
+        relative_input_event: None,
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, now);
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+                    status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+                }),
+            )),
+            now,
+        )
+        .expect("auth complete");
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::ServiceDiscoveryResponse(Box::new(
+                    realistic_service_discovery_response(),
+                )),
+            )),
+            now,
+        )
+        .expect("service discovery response");
+    let touch = session.head_unit().and_then(HeadUnitInfo::touch_screen);
+    assert_eq!(
+        touch.map(|t| (t.width, t.height)),
+        Some((1280, 720)),
+        "touch screen size from the input channel descriptor"
+    );
+
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_INPUT,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            now,
+        )
+        .expect("input channel open");
+    let sent = sent_messages(&out);
+    assert_eq!(sent.len(), 1, "one BINDING_REQUEST: {sent:?}");
+    let binding = sent.first().expect("binding request");
+    assert_eq!(binding.channel, CH_INPUT);
+    assert_eq!(binding.priority, Priority::Input);
+    assert!(binding.flags.encrypted && !binding.flags.control);
+    assert_eq!(
+        binding.payload.as_ref(),
+        aap_core::input::binding_request().as_ref()
+    );
+}
+
+#[test]
+fn unit_touches_become_events_and_bad_input_never_closes_the_session() {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, now);
+
+    let out = session
+        .handle(
+            SessionInput::Message(input_msg(CH_INPUT, 0x8001, &touch_body(0, 100, 200))),
+            now,
+        )
+        .expect("touch");
+    let events = events_only(&out);
+    let [SessionEvent::Touch(touch)] = events.as_slice() else {
+        panic!("expected one touch event, got {events:?}");
+    };
+    assert_eq!(touch.action, aap_core::input::TouchAction::Press);
+    assert_eq!(touch.pointers.len(), 1);
+    assert_eq!(touch.pointers.first().map(|p| (p.x, p.y)), Some((100, 200)));
+
+    // Binding answers, unknown ids and garbage are logged and dropped.
+    for (id, body) in [
+        (0x8003u16, vec![0x08, 0x00]),
+        (0x8003, vec![0x08, 0x01]),
+        (0x8009, vec![0x01]),
+        (0x8001, vec![0xff, 0xff, 0xff]),
+        (0x8001, Vec::new()),
+    ] {
+        let out = session
+            .handle(SessionInput::Message(input_msg(CH_INPUT, id, &body)), now)
+            .expect("input never errors");
+        assert!(out.is_empty(), "0x{id:04x} should be dropped: {out:?}");
+    }
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+#[test]
+fn unit_exit_to_native_needs_focused_video() {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    // Before Ready: ignored.
+    let out = session
+        .handle(SessionInput::ExitToNative, now)
+        .expect("exit before ready");
+    assert!(out.is_empty());
+
+    drive_unit_to_ready(&mut session, now);
+    // Ready but video not focused yet: ignored.
+    let out = session
+        .handle(SessionInput::ExitToNative, now)
+        .expect("exit before focus");
+    assert!(
+        out.is_empty(),
+        "no focus request before video focus: {out:?}"
+    );
+}

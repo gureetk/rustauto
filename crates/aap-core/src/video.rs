@@ -211,6 +211,26 @@ impl VideoChannel {
         }
     }
 
+    /// The `VIDEO_FOCUS_REQUEST` that asks the head unit to show its own
+    /// screen (native focus), or `None` unless this channel is focused.
+    ///
+    /// `focus_mode` 2 is `UNFOCUSED` in the vendored proto (`NATIVE` in newer
+    /// protocol notes); `focus_reason` 2 is `UNK_2` (`LAUNCH_NATIVE`). The head
+    /// unit answers with a `VIDEO_FOCUS_INDICATION` that pauses the stream.
+    #[must_use]
+    pub fn native_focus_request(&self) -> Option<OutgoingMessage> {
+        if self.state != VideoState::Focused {
+            return None;
+        }
+        Some(
+            self.control_msg(&AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+                disp_index: None,
+                focus_mode: wifi::video_focus_mode::Enum::Unfocused as i32,
+                focus_reason: wifi::video_focus_reason::Enum::Unk2 as i32,
+            })),
+        )
+    }
+
     /// Feeds one incoming decrypted channel-specific (`control = false`) video
     /// message payload into the state machine.
     pub fn handle_message(

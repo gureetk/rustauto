@@ -21,6 +21,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 aap-proto.workspace = true
+prost.workspace = true
 rustls.workspace = true
 
 [lints]

@@ -15,10 +15,13 @@ use std::time::{Duration, Instant};
 
 use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
+use aap_core::framing::MessageFlags;
 use aap_proto::wifi;
 use bytes::Bytes;
+use prost::Message as _;
 use rustauto::host::{
-    HostConfig, HostError, HostEvents, SessionHost, VideoStart, import_identity_pem,
+    HostConfig, HostError, HostEvents, SessionHost, TouchAction, TouchInput, TouchPointer,
+    VideoStart, import_identity_pem,
 };
 
 use common::{
@@ -30,7 +33,12 @@ use common::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RecordedEvent {
     StateChanged(String),
-    HeadUnitInfo { name: String, model: String },
+    HeadUnitInfo {
+        name: String,
+        model: String,
+        touch: (u32, u32),
+    },
+    Touch(TouchInput),
     VideoStarted(VideoStart),
     KeyframeNeeded,
     VideoPaused,
@@ -48,11 +56,16 @@ impl HostEvents for ChannelEvents {
         let _ = self.tx.send(RecordedEvent::StateChanged(state.to_owned()));
     }
 
-    fn on_head_unit_info(&mut self, name: &str, model: &str) {
+    fn on_head_unit_info(&mut self, name: &str, model: &str, touch_width: u32, touch_height: u32) {
         let _ = self.tx.send(RecordedEvent::HeadUnitInfo {
             name: name.to_owned(),
             model: model.to_owned(),
+            touch: (touch_width, touch_height),
         });
+    }
+
+    fn on_touch(&mut self, touch: &TouchInput) {
+        let _ = self.tx.send(RecordedEvent::Touch(touch.clone()));
     }
 
     fn on_video_started(&mut self, video: &VideoStart) {
@@ -173,6 +186,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         seen.contains(&RecordedEvent::HeadUnitInfo {
             name: "Desk Head Unit".to_owned(),
             model: "DHU-2".to_owned(),
+            touch: (1280, 720),
         }),
         "expected HeadUnitInfo callback; seen={seen:?}"
     );
@@ -202,6 +216,56 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     assert!(
         seen.contains(&RecordedEvent::KeyframeNeeded),
         "expected KeyframeNeeded; seen={seen:?}"
+    );
+
+    // A tap on the head unit's screen reaches on_touch with its pointers.
+    let mut touch_payload = vec![0x80, 0x01];
+    wifi::InputEventIndication {
+        timestamp: 42,
+        disp_channel: None,
+        touch_event: Some(wifi::TouchEvent {
+            touch_location: vec![wifi::TouchLocation {
+                x: 640,
+                y: 360,
+                pointer_id: 0,
+            }],
+            action_index: Some(0),
+            touch_action: 0,
+        }),
+        button_event: None,
+        absolute_input_event: None,
+        relative_input_event: None,
+    }
+    .encode(&mut touch_payload)
+    .expect("encode touch");
+    hu.send_raw(
+        CH_INPUT,
+        MessageFlags::new(false, true),
+        Bytes::from(touch_payload),
+    );
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        *ev == RecordedEvent::Touch(TouchInput {
+            timestamp: 42,
+            action: TouchAction::Press,
+            action_index: 0,
+            pointers: vec![TouchPointer {
+                id: 0,
+                x: 640,
+                y: 360,
+            }],
+        })
+    });
+
+    // The rail's exit button asks the head unit for native focus.
+    host.exit_to_native().expect("exit to car");
+    let (_, exit_msg, _) = hu.recv_av(CH_VIDEO);
+    assert_eq!(
+        exit_msg,
+        AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+            disp_index: None,
+            focus_mode: wifi::video_focus_mode::Enum::Unfocused as i32,
+            focus_reason: wifi::video_focus_reason::Enum::Unk2 as i32,
+        })
     );
 
     // Submit codec config (SPS+PPS) first; FakeHeadUnit ACKs codec config as well as frames.
