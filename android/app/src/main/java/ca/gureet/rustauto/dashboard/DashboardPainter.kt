@@ -180,7 +180,11 @@ class DashboardPainter : CanvasLayer.Painter {
         }
     }
 
-    /** The split-screen panel: app name, art, title and artist, progress, previous, play/pause, next. */
+    /**
+     * The split-screen player, as a panel beside the map (text centred) or a
+     * strip under it (text beside the art): app name, art, title and artist,
+     * progress, previous, play/pause, next.
+     */
     private fun drawPanel(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots) {
         val layout = f.layout
         val media = f.media
@@ -217,14 +221,15 @@ class DashboardPainter : CanvasLayer.Painter {
             subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow media access in rustauto's car screen settings"
         }
         val textArea = slots.text
-        val titleLine = sp(26f)
+        val centred = slots.style == PlayerStyle.PANEL
+        val titleLine = sp(slots.titleDp + 6f)
         text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = sp(20f)
+        text.textSize = sp(slots.titleDp)
         text.color = Color.WHITE
-        drawLine(canvas, title, textArea.left.toFloat(), textArea.right.toFloat(), textArea.top.toFloat(), titleLine, center = true)
+        drawLine(canvas, title, textArea.left.toFloat(), textArea.right.toFloat(), textArea.top.toFloat(), titleLine, centred)
         if (subtitle.isNotEmpty()) {
             text.typeface = Typeface.DEFAULT
-            text.textSize = sp(16f)
+            text.textSize = sp(slots.artistDp)
             text.color = SECONDARY
             drawLine(
                 canvas,
@@ -232,12 +237,14 @@ class DashboardPainter : CanvasLayer.Painter {
                 textArea.left.toFloat(),
                 textArea.right.toFloat(),
                 textArea.top + titleLine,
-                sp(20f),
-                center = true,
+                sp(slots.artistDp + 4f),
+                centred,
             )
         }
 
-        slots.progress?.let { progress -> drawProgress(canvas, ::sp, media, f.positionMs, progress) }
+        slots.progress?.let { progress ->
+            drawProgress(canvas, ::sp, media, f.positionMs, progress, slots.progressTimes)
+        }
 
         val enabled = media != null
         drawRoundButton(
@@ -245,7 +252,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.previous,
             background = BUTTON,
             icon = Icon.PREVIOUS,
-            iconSize = sp(28f),
+            iconSize = sp(slots.skipIconDp),
             iconColor = Color.WHITE,
             enabled = enabled,
             pressed = f.pressed == Control.PREVIOUS,
@@ -255,7 +262,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.playPause,
             background = Color.WHITE,
             icon = if (media?.playing == true) Icon.PAUSE else Icon.PLAY,
-            iconSize = sp(34f),
+            iconSize = sp(slots.playIconDp),
             iconColor = DARK_ICON,
             enabled = enabled,
             pressed = f.pressed == Control.PLAY_PAUSE,
@@ -265,7 +272,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.next,
             background = BUTTON,
             icon = Icon.NEXT,
-            iconSize = sp(28f),
+            iconSize = sp(slots.skipIconDp),
             iconColor = Color.WHITE,
             enabled = enabled,
             pressed = f.pressed == Control.NEXT,
@@ -336,8 +343,15 @@ class DashboardPainter : CanvasLayer.Painter {
         )
     }
 
-    /** A thin bar with the elapsed time under its left end and the length under its right. */
-    private fun drawProgress(canvas: Canvas, sp: (Float) -> Float, media: NowPlaying?, positionMs: Long, area: PixelRect) {
+    /** A thin bar, with the elapsed time under its left end and the length under its right if [times]. */
+    private fun drawProgress(
+        canvas: Canvas,
+        sp: (Float) -> Float,
+        media: NowPlaying?,
+        positionMs: Long,
+        area: PixelRect,
+        times: Boolean,
+    ) {
         val barHeight = sp(4f)
         val radius = barHeight / 2f
         rect.set(area.left.toFloat(), area.top.toFloat(), area.right.toFloat(), area.top + barHeight)
@@ -352,6 +366,7 @@ class DashboardPainter : CanvasLayer.Painter {
             fill.color = Color.WHITE
             canvas.drawRoundRect(rect, radius, radius, fill)
         }
+        if (!times) return
 
         text.typeface = Typeface.DEFAULT
         text.textSize = sp(13f)
