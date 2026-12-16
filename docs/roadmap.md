@@ -68,9 +68,15 @@ Works on the DHU (2026-12-16); in-car USB test pending. See
 
 ## Milestone 3: turn-by-turn overlay
 
-- Turn cards and ETA from the trip data the app sends through
-  `NavigationManager.updateTrip()`, drawn by the compositor.
-- Report stable and visible areas so the map centres correctly.
+Built; DHU and in-car tests pending. See [`car-app-host.md`](car-app-host.md).
+
+- [x] Turn cards and ETA from the app's `NavigationTemplate` (`RoutingInfo`,
+      `Step`, `Maneuver`, `TravelEstimate`, `MessageInfo`), with its
+      `updateTrip()` data filling gaps, drawn by the compositor as an overlay
+      layer sized in dp for the head unit's dpi.
+- [x] Report stable and visible areas so the map centres beside the cards.
+- [ ] Confirmed on the DHU with Vela navigating.
+- [ ] Confirmed in the car.
 
 ## Later
 

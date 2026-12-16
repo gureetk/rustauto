@@ -7,8 +7,12 @@ import ca.gureet.rustauto.carhost.CarAppBridge
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
+import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.SurfaceLayer
 import ca.gureet.rustauto.compositor.VideoGeometry
+import ca.gureet.rustauto.overlay.NavDisplay
+import ca.gureet.rustauto.overlay.OverlayLayout
+import ca.gureet.rustauto.overlay.TurnCardPainter
 
 /**
  * What one session shows on the car screen: which layers go into the
@@ -73,8 +77,12 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
 }
 
 /**
- * A car app's surface (Vela Maps' map) filling the visible area, with a status
- * card on top until the app draws its first frame, and again if it stops.
+ * A car app's surface (Vela Maps' map) filling the visible area, the turn
+ * cards from its navigation template above it, and a status card on top until
+ * the app draws its first frame, and again if it stops.
+ *
+ * While turn cards show, the app is told which part of its surface they leave
+ * clear (its visible and stable areas), so it keeps the vehicle in view.
  */
 class CarAppScene(
     private val context: Context,
@@ -84,8 +92,11 @@ class CarAppScene(
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     private val statusPainter = StatusCardPainter()
+    private val turnCardPainter = TurnCardPainter()
     private var appLayer: SurfaceLayer? = null
+    private var overlayLayer: CanvasLayer? = null
     private var statusLayer: CanvasLayer? = null
+    private var navigation: NavDisplay? = null
     private var bridge: CarAppBridge? = null
     private var geometry: VideoGeometry? = null
     private var stopped = false
@@ -110,30 +121,58 @@ class CarAppScene(
                 }
             }
         }
+
+        override fun onNavigation(display: NavDisplay?) {
+            if (stopped || display == navigation) return
+            navigation = display
+            updateOverlay()
+        }
     }
 
     override fun onVideoStarted(geometry: VideoGeometry, fps: Int) {
         if (stopped) return
         val content = geometry.content
+        val previous = this.geometry
+        this.geometry = geometry
         val surfaceLayer = appLayer
         if (surfaceLayer == null) {
             val created = SurfaceLayer(content.width, content.height, content)
             appLayer = created
             layers.add(created, LayerStack.Z_BASE)
+            val overlay = CanvasLayer(content.width, content.height, content, turnCardPainter)
+            overlayLayer = overlay
+            layers.add(overlay, LayerStack.Z_OVERLAY)
             val status = CanvasLayer(content.width, content.height, content, statusPainter)
             statusLayer = status
             layers.add(status, LayerStack.Z_STATUS)
             val newBridge = CarAppBridge(context, app.component, bridgeListener)
             bridge = newBridge
+            updateOverlay()
             // The app needs the screen size in onAppCreate, so set the surface first.
             newBridge.setSurface(created.surface, geometry)
             newBridge.start()
-        } else if (geometry != this.geometry) {
+        } else if (geometry != previous) {
             surfaceLayer.resize(content.width, content.height, content)
+            overlayLayer?.resize(content.width, content.height, content)
             statusLayer?.resize(content.width, content.height, content)
+            updateOverlay()
             bridge?.setSurface(surfaceLayer.surface, geometry)
         }
-        this.geometry = geometry
+    }
+
+    /**
+     * Lays out the turn cards for the current screen, hands them to the
+     * painter, and tells the app which part of its map they leave clear.
+     */
+    private fun updateOverlay() {
+        val geom = geometry ?: return
+        val content = geom.content
+        val display = navigation
+        val layout = display?.let { OverlayLayout.compute(content.width, content.height, geom.dpi, it.parts) }
+        turnCardPainter.show(display, layout)
+        val clear = layout?.unobstructed ?: PixelRect(0, 0, content.width, content.height)
+        // The cards stay put while navigating, so the stable area is the visible one.
+        bridge?.setAreas(visible = clear, stable = clear)
     }
 
     override fun stop(onStopped: () -> Unit) {
@@ -145,6 +184,7 @@ class CarAppScene(
         }
         current.stop {
             appLayer?.let { layers.remove(it) }
+            overlayLayer?.let { layers.remove(it) }
             statusLayer?.let { layers.remove(it) }
             onStopped()
         }
@@ -152,6 +192,7 @@ class CarAppScene(
 
     override fun release() {
         appLayer?.release()
+        overlayLayer?.release()
         statusLayer?.release()
     }
 }

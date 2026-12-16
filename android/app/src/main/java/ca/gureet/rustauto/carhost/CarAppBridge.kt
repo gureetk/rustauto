@@ -22,10 +22,15 @@ import androidx.car.app.ICarApp
 import androidx.car.app.IOnDoneCallback
 import androidx.car.app.ISurfaceCallback
 import androidx.car.app.SurfaceContainer
+import androidx.car.app.model.Template
 import androidx.car.app.model.TemplateWrapper
+import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.car.app.navigation.model.Trip
 import androidx.car.app.serialization.Bundleable
 import androidx.car.app.versioning.CarAppApiLevels
+import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
+import ca.gureet.rustauto.overlay.NavDisplay
 import kotlin.math.min
 
 /**
@@ -39,13 +44,17 @@ import kotlin.math.min
  * here) → onAppCreate → onAppStart → onAppResume → getManager("app") →
  * getTemplate. When the app registers a surface callback and [setSurface]
  * has been called, the app gets the surface plus its visible and stable
- * areas (the whole surface for now).
+ * areas ([setAreas]: the part of the map the turn cards leave clear).
+ *
+ * Each time the app invalidates, the bridge fetches its template. A
+ * `NavigationTemplate` (plus the app's `updateTrip` data) becomes a
+ * [NavDisplay] for the turn-card overlay ([Listener.onNavigation]).
  *
  * If the app's process dies, Android restarts it (the binding uses
  * `BIND_AUTO_CREATE`) and the bridge runs the handshake again.
  *
- * Not here yet: rendering the app's templates (Milestone 3 draws turn cards
- * from its trip data), touch input, and more than one app at a time.
+ * Not here yet: drawing other templates (lists, route previews, buttons),
+ * touch input, and more than one app at a time.
  *
  * Main thread only. Binder callbacks are posted to the main thread.
  */
@@ -60,6 +69,13 @@ class CarAppBridge(
 
         /** The app was just given the surface and should draw into it. Main thread. */
         fun onSurfaceSent()
+
+        /**
+         * What the turn-card overlay should show, or null to hide it. Called
+         * whenever the app updates its template or trip, often with the same
+         * content. Main thread.
+         */
+        fun onNavigation(display: NavDisplay?)
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -74,13 +90,25 @@ class CarAppBridge(
     private var surface: Surface? = null
     private var geometry: VideoGeometry? = null
 
+    // Surface coordinates; null means the whole surface.
+    private var visibleArea: PixelRect? = null
+    private var stableArea: PixelRect? = null
+
+    private val reader = NavigationReader(context)
+    private var lastNavigationLog: String? = null
+
     /** One binding's worth of state. A new one replaces it on reconnect. */
     private inner class Connection(val app: ICarApp) {
         var appManager: IAppManager? = null
         var surfaceCallback: ISurfaceCallback? = null
         var created = false
         var sentGeometry: VideoGeometry? = null
+        var sentVisible: Rect? = null
+        var sentStable: Rect? = null
         var lastTemplate: String? = null
+        var template: Template? = null
+        var navigating = false
+        var trip: Trip? = null
         val alive get() = connection === this && !stopped
     }
 
@@ -111,9 +139,24 @@ class CarAppBridge(
 
         override fun other(call: String) = post { log("app called $call") }
 
-        override fun updateTrip(trip: Bundleable?) {
-            // Turn-by-turn data for the Milestone 3 overlay; not used yet.
+        override fun navigationStarted() = post {
+            log("app called navigationStarted")
+            connection?.let { conn ->
+                conn.navigating = true
+                publishNavigation(conn)
+            }
         }
+
+        override fun navigationEnded() = post {
+            log("app called navigationEnded")
+            connection?.let { conn ->
+                conn.navigating = false
+                conn.trip = null
+                publishNavigation(conn)
+            }
+        }
+
+        override fun updateTrip(trip: Bundleable?) = post { onTrip(trip) }
     }
 
     private val carHost = HostBinders.CarHost(events)
@@ -133,6 +176,7 @@ class CarAppBridge(
             if (stopped) return
             log("app process went away; Android will restart it")
             connection = null
+            listener.onNavigation(null)
             listener.onStatus("${label()} stopped, restarting it…", true)
         }
 
@@ -140,6 +184,7 @@ class CarAppBridge(
             if (stopped) return
             log("binding died")
             connection = null
+            listener.onNavigation(null)
             unbind()
             if (rebinds < MAX_REBINDS) {
                 rebinds++
@@ -178,6 +223,20 @@ class CarAppBridge(
             }
         }
         sendSurfaceIfReady(conn)
+    }
+
+    /**
+     * Sets the part of the surface the app's map can use: [visible] is what
+     * isn't covered right now, [stable] what stays uncovered as host cards
+     * come and go. Rects are in surface pixels. The app keeps its vehicle
+     * marker and route inside them.
+     */
+    fun setAreas(visible: PixelRect, stable: PixelRect) {
+        if (stopped) return
+        if (visible == visibleArea && stable == stableArea) return
+        visibleArea = visible
+        stableArea = stable
+        connection?.let { sendAreas(it) }
     }
 
     /**
@@ -325,22 +384,58 @@ class CarAppBridge(
     }
 
     /**
-     * Asks for the app's current template. rustauto doesn't draw templates
-     * yet, but fetching it is what a host does after `invalidate()`, and it
-     * shows in the log what screen the app is on.
+     * Asks for the app's current template, as a host does after
+     * `invalidate()`. A `NavigationTemplate` feeds the turn cards; the
+     * template's name goes in the log when the app changes screen.
      */
     private fun fetchTemplate(conn: Connection) {
         val manager = conn.appManager ?: return
         manager.getTemplate(
             done(conn, "getTemplate") { result ->
-                val name = (result as? TemplateWrapper)?.template?.javaClass?.simpleName
-                    ?: result?.javaClass?.simpleName
+                val template = (result as? TemplateWrapper)?.template
+                val name = template?.javaClass?.simpleName ?: result?.javaClass?.simpleName
                 if (name != conn.lastTemplate) {
                     conn.lastTemplate = name
                     log("app template: $name")
                 }
+                conn.template = template
+                publishNavigation(conn)
             },
         )
+    }
+
+    private fun onTrip(bundle: Bundleable?) {
+        val conn = connection ?: return
+        val trip = try {
+            bundle?.get() as? Trip
+        } catch (e: Exception) {
+            log("updateTrip data could not be read: $e")
+            null
+        }
+        conn.trip = trip
+        publishNavigation(conn)
+    }
+
+    /** Reads the turn cards from the current template and trip, and hands them to the listener. */
+    private fun publishNavigation(conn: Connection) {
+        if (!conn.alive) return
+        val template = conn.template as? NavigationTemplate
+        val display = if (template == null) {
+            null
+        } else {
+            try {
+                reader.read(template, conn.trip.takeIf { conn.navigating })
+            } catch (e: Exception) {
+                log("couldn't read the navigation template: $e")
+                null
+            }
+        }
+        val line = display?.summary() ?: "hidden"
+        if (line != lastNavigationLog) {
+            lastNavigationLog = line
+            log("turn card: ${display?.describe() ?: "hidden"}")
+        }
+        listener.onNavigation(display)
     }
 
     private fun onSurfaceCallback(callback: ISurfaceCallback?) {
@@ -371,15 +466,40 @@ class CarAppBridge(
             }
             val content = geom.content
             log("sending a ${content.width}x${content.height} surface at ${geom.dpi} dpi")
-            val area = Rect(0, 0, content.width, content.height)
             listener.onSurfaceSent()
             callback.onSurfaceAvailable(
                 Bundleable.create(SurfaceContainer(surface, content.width, content.height, geom.dpi)),
                 done(conn, "onSurfaceAvailable"),
             )
-            callback.onVisibleAreaChanged(area, done(conn, "onVisibleAreaChanged"))
-            callback.onStableAreaChanged(area, done(conn, "onStableAreaChanged"))
+            conn.sentVisible = null
+            conn.sentStable = null
+            sendAreas(conn)
         }
+    }
+
+    /** Sends the visible and stable areas if the app has its surface and they changed. */
+    private fun sendAreas(conn: Connection) {
+        val callback = conn.surfaceCallback ?: return
+        val geom = conn.sentGeometry ?: return
+        val visible = areaWithin(visibleArea, geom)
+        val stable = areaWithin(stableArea, geom)
+        if (visible == conn.sentVisible && stable == conn.sentStable) return
+        conn.sentVisible = visible
+        conn.sentStable = stable
+        log("visible area ${visible.toShortString()}, stable area ${stable.toShortString()}")
+        guarded("area update") {
+            callback.onVisibleAreaChanged(Rect(visible), done(conn, "onVisibleAreaChanged"))
+            callback.onStableAreaChanged(Rect(stable), done(conn, "onStableAreaChanged"))
+        }
+    }
+
+    /** [area] clipped to the surface for [geometry]; the whole surface if it's unset or empty. */
+    private fun areaWithin(area: PixelRect?, geometry: VideoGeometry): Rect {
+        val content = geometry.content
+        val whole = Rect(0, 0, content.width, content.height)
+        if (area == null) return whole
+        val rect = Rect(area.left, area.top, area.right, area.bottom)
+        return if (rect.intersect(whole) && !rect.isEmpty) rect else whole
     }
 
     private fun carConfiguration(geometry: VideoGeometry): Configuration =

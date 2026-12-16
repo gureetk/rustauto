@@ -5,9 +5,8 @@ package ca.gureet.rustauto.compositor
  * z order in a [LayerStack]; the compositor attaches, draws and detaches them
  * on its GL thread.
  *
- * Milestone 2 has a car app's map (or the test pattern) at the bottom and a
- * status card above it. Milestone 3 adds the turn-card overlay as one more
- * layer.
+ * A car app's map (or the test pattern) is at the bottom, the turn cards
+ * above it, and a status card on top.
  */
 interface Layer {
     /** GL thread: create GL objects. A context is current. */

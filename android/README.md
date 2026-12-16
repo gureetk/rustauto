@@ -153,6 +153,29 @@ streams the map it draws to the head unit. Background in
    `rustauto-carhost` covers the handshake with the app and its surface;
    `rustauto` covers the session, compositor and encoder.
 
+## Turn cards (Milestone 3)
+
+While the app navigates, rustauto draws its turn card (maneuver arrow,
+distance, street), the next step, lane guidance and an ETA card (time left,
+distance, arrival) over the map, and tells the app which part of the map the
+cards leave clear. Background in
+[`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-3-draws-turn-cards).
+
+1. Set up as in Milestone 2 above, with Vela Maps chosen, and start desk mode
+   and the DHU.
+2. On the phone, start navigating in Vela to somewhere a few streets away.
+   Touch on the car screen isn't passed through yet, so the phone is where
+   you pick the destination and start.
+3. The DHU should show the cards in a column on the left, with Vela's map and
+   vehicle marker in the clear area on the right. Turn cards hide again when
+   navigation ends.
+4. Logs:
+   ```sh
+   adb logcat -s rustauto rustauto-carhost
+   ```
+   Look for `app called navigationStarted`, `turn card: maneuver …` and
+   `visible area …, stable area …`.
+
 ## Architecture notes
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`
@@ -172,8 +195,14 @@ streams the map it draws to the head unit. Background in
   before the GL thread attaches it and stays valid until the app lets go.
   Z slots: base (the map), overlay (Milestone 3 turn cards), status.
 - `projection/`: one `Scene` per session decides the layers. `CarAppScene`
-  hosts the chosen app with a status card until its first frame;
-  `TestPatternScene` draws the Milestone 1 pattern as a layer.
+  hosts the chosen app with the turn-card overlay above it and a status card
+  until its first frame; `TestPatternScene` draws the Milestone 1 pattern as
+  a layer.
+- `overlay/`: the turn cards. `OverlayLayout` places them in dp for the head
+  unit's dpi and works out the clear area; `TurnCardPainter` draws them;
+  `NavFormat` formats distances and times.
 - `carhost/CarAppBridge`: host side of the Car App Library protocol for one
   app (bind, handshake, lifecycle, surface handoff sized to the head unit's
-  visible area and dpi, reconnect if the app's process dies).
+  visible area and dpi, visible and stable areas, reconnect if the app's
+  process dies). `carhost/NavigationReader` turns its navigation template and
+  trip into the turn cards.
