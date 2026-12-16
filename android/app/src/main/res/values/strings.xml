@@ -5,6 +5,7 @@
     <string name="btn_import_cert">Import certificate</string>
     <string name="btn_start_desk">Start desk mode</string>
     <string name="btn_stop">Stop</string>
+    <string name="btn_car_app_probe">Car app probe (debug)</string>
     <string name="label_certificate">Certificate</string>
     <string name="label_session_state">Session state</string>
     <string name="label_head_unit">Head unit</string>

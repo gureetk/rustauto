@@ -112,6 +112,28 @@ details. To test the Android app against the DHU on your PC:
    adb forward --remove tcp:5277
    ```
 
+## Car app probe (debug builds)
+
+A feasibility spike for Milestone 2: rustauto binds to a car app's
+`CarAppService` as its host, the way Android Auto would, and shows what the
+app draws. No head unit or certificate is needed. Background in
+[`docs/car-app-host.md`](../docs/car-app-host.md).
+
+1. Install Vela Maps (`app.vela`) and open it once on the phone so it has its
+   permissions and map data.
+2. Install a debug build of rustauto, open it, and tap **Car app probe
+   (debug)**. The button only appears in debuggable builds.
+3. Pick the app (Vela Maps is listed first) and tap **Start probe**.
+4. Read the log. `PASS: handshake accepted` means the app's `HostValidator`
+   allows rustauto; `PASS: first frame drawn` and `Frames: N (has content)`
+   mean the app is drawing into our surface. `FAIL:` lines show where and why
+   it stopped.
+5. To keep the log and a frame:
+   ```sh
+   adb logcat -d -s rustauto-carhost > carhost.log
+   adb exec-out run-as dev.rustauto.app cat files/carhost/first.png > first.png
+   ```
+
 ## Architecture notes
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`
