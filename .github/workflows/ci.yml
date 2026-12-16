@@ -13,7 +13,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -25,7 +25,7 @@ jobs:
   android:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -34,16 +34,17 @@ jobs:
         with:
           tool: cargo-ndk
       - name: Build librustauto.so for arm64-v8a
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        # The runner image sets ANDROID_NDK_ROOT; cargo-ndk picks it up.
         run: cargo ndk -t arm64-v8a build --release -p aap-jni
 
   fuzz-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@nightly
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - run: cargo fuzz build
+      # rust-toolchain.toml pins stable, so ask for nightly explicitly. The
+      # prebuilt cargo-fuzz is a musl binary and would default to a musl target.
+      - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
