@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.RustAuto" parent="Theme.AppCompat.DayNight.DarkActionBar" />
+    <!--
+        No action bar: with targetSdk 35+ the app is drawn edge to edge, and the
+        AppCompat action bar covered the top of the content. The title is part
+        of the layout instead, and MainActivity pads the root by the system bar
+        insets.
+    -->
+    <style name="Theme.RustAuto" parent="Theme.AppCompat.DayNight.NoActionBar" />
 </resources>
