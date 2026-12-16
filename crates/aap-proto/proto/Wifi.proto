@@ -370,6 +370,8 @@ message AudioConfig
     required uint32 channel_count = 3;
 }
 
+// Values as in Android Auto's VideoCodecResolutionType (VIDEO_800x480 = 1
+// ... VIDEO_2160x3840 = 9). 6 to 9 are portrait.
 message VideoResolution
 {
     enum Enum
@@ -377,11 +379,13 @@ message VideoResolution
         NONE = 0;
         _480p = 1;
         _720p = 2;
-       _1080p = 3;
-       _1440p = 4;
-       _720p_p = 5;
-       _1080pp = 6;
-       _108s0p_p = 7;
+        _1080p = 3;
+        _1440p = 4;
+        _2160p = 5;
+        _720p_portrait = 6;
+        _1080p_portrait = 7;
+        _1440p_portrait = 8;
+        _2160p_portrait = 9;
     }
 }
 

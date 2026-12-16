@@ -479,16 +479,7 @@ pub fn format_audio_stream_type(stream_type: AudioStreamType) -> String {
 /// Returns the raw protobuf `VideoResolution.Enum` wire integer for a [`VideoResolution`].
 #[must_use]
 pub const fn video_resolution_raw(res: VideoResolution) -> i32 {
-    match res {
-        VideoResolution::R480p => 1,
-        VideoResolution::R720p => 2,
-        VideoResolution::R1080p => 3,
-        VideoResolution::R1440p => 4,
-        VideoResolution::R720pPortrait => 5,
-        VideoResolution::R1080pPortrait => 6,
-        VideoResolution::R1080pPortraitAlt => 7,
-        VideoResolution::Unknown(raw) => raw,
-    }
+    res.to_wire()
 }
 
 /// Returns the raw protobuf `VideoFPS.Enum` wire integer for a [`VideoFps`].
