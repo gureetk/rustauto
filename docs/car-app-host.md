@@ -138,16 +138,20 @@ the navigation card in the map's corner, and a music player. Code:
   in pixels of the visible area. A screen narrower than 1.2 times its height
   counts as portrait (a 2023 Volvo's Android Auto area is about 768x740).
   - Landscape: a 76 dp rail down the left. Split screen gives the player a
-    panel of 35% of the rest, 240 to 300 dp, so a wide screen's extra width
-    goes to the map. Full screen shows the map with a 336x72 dp floating mini
-    player in the bottom corner on the player's side.
-  - Portrait: a 72 dp rail along the bottom, the map above it, and the mini
-    player in the map's bottom corner.
+    panel on the right of 35% of the rest, 240 to 300 dp. Full screen shows
+    the map with a 336x72 dp floating mini player in a bottom corner.
+  - Portrait: a 72 dp rail along the bottom, the map above it, and in split
+    mode the mini player in the map's bottom corner.
   - The navigation card is one stack in the map's top-left corner: turn
     card, "Then" strip, lanes and an ETA strip. It shrinks to 85% when the
     map is narrower than 560 dp (split screen on an 800x480 head unit).
-  - The player setting (Right, Left, Hidden) moves the panel and mini
-    player; Hidden means full screen only, with no music buttons.
+  - The player and the navigation card grow with the screen: the UI scale is
+    the square root of the screen's area in dp over 800x480 dp, between 1 and
+    1.4. A 1920x720 screen at 240 dpi (1280x480 dp) gets 1.26. The rail and
+    margins stay in plain dp.
+  - The mini player setting (Right, Left, Hidden) picks its corner. Hidden
+    removes it from full screen, for cars with their own media screen; split
+    screen still has the panel.
 - The car app's surface always covers the whole visible area. The dashboard
   is one transparent `CanvasLayer` at `Z_DASHBOARD`, above the map and the
   status card, so the rail stays usable while the app starts or if it fails.
@@ -173,6 +177,6 @@ the navigation card in the map's corner, and a music player. Code:
 - Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
   `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
   the session stays connected.
-- Logs (`rustauto`): `dashboard: split, player right`, `touch: head unit
+- Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
   800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 

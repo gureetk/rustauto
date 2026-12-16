@@ -18,7 +18,6 @@ import ca.gureet.rustauto.dashboard.DashboardFrame
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.DashboardPainter
-import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaWatcher
@@ -179,11 +178,7 @@ class CarAppScene(
             if (stopped) return
             ticks++
             // Notification access may be granted while connected; pick it up within a few seconds.
-            if (!mediaAccess && playerPosition != PlayerPosition.HIDDEN && ticks % ACCESS_CHECK_TICKS == 0 &&
-                MediaAccess.granted(context)
-            ) {
-                startMedia()
-            }
+            if (!mediaAccess && ticks % ACCESS_CHECK_TICKS == 0 && MediaAccess.granted(context)) startMedia()
             render()
             val now = System.currentTimeMillis()
             main.postDelayed(this, (TICK_MS - now % TICK_MS).coerceAtLeast(MIN_TICK_MS))
@@ -208,10 +203,14 @@ class CarAppScene(
             layers.add(dashboard, LayerStack.Z_DASHBOARD)
             val newBridge = CarAppBridge(context, app.component, bridgeListener)
             bridge = newBridge
-            Log.i(TAG, "dashboard: ${mode.name.lowercase()}, player ${playerPosition.name.lowercase()}")
-            logTouchMapping(geometry)
             startMedia()
             relayout()
+            Log.i(
+                TAG,
+                "dashboard: ${mode.name.lowercase()}, mini player ${playerPosition.name.lowercase()}, " +
+                    "ui scale ${"%.2f".format(layout?.uiScale ?: 1f)}",
+            )
+            logTouchMapping(geometry)
             main.post(ticker)
             // The app needs the screen size in onAppCreate, so set the surface first.
             newBridge.setSurface(created.surface, geometry)
@@ -263,15 +262,13 @@ class CarAppScene(
     }
 
     private fun setMode(next: DashboardMode) {
-        if (playerPosition == PlayerPosition.HIDDEN || next == mode) return
+        if (next == mode) return
         mode = next
         HostSettings.saveDashboardMode(context, next)
         relayout()
     }
 
     private fun startMedia() {
-        // No player, no need to follow the phone's media.
-        if (playerPosition == PlayerPosition.HIDDEN) return
         val watcher = media ?: MediaWatcher(context) { playing -> onNowPlaying(playing) }.also { media = it }
         mediaAccess = watcher.start()
     }

@@ -182,12 +182,14 @@ The car screen shows a rail on the driver's side (clock, navigation app,
 music, split/full toggle, exit to the car's screen), the map with the turn
 card in its corner, and a music player: a panel beside the map in split
 screen, or a floating mini player over the map in full screen and on
-portrait screens. Background in
+portrait screens. The player and turn card grow a little on wide or large
+screens. Background in
 [`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-4-lays-out-the-car-screen).
 
 1. In rustauto, tap **Car screen settings**:
-   - **Music player**: Right (default), Left or Hidden. Hidden suits a car
-     with its own media screen; the map takes the space.
+   - **Mini player in full screen**: Right (default), Left or Hidden. Hidden
+     suits a car with its own media screen. Split screen always has the
+     music panel on the right.
    - **Media access**: tap **Allow media access** and turn rustauto on. On
      Android 13 and later a sideloaded app may show "Restricted setting":
      open App info for rustauto, tap ⋮, choose **Allow restricted settings**,

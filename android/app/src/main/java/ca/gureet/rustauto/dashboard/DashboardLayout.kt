@@ -4,13 +4,22 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.overlay.OverlayLayout
 import ca.gureet.rustauto.overlay.OverlayParts
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-/** Where the music player goes on the car screen (a setting on the phone). */
+/**
+ * Where the floating mini player goes (a setting on the phone): in full
+ * screen on a landscape screen, and on a portrait screen. The split-screen
+ * panel is always on the right.
+ */
 enum class PlayerPosition {
     RIGHT,
     LEFT,
 
-    /** No player, for cars with their own media screen. The map takes the space. */
+    /**
+     * No mini player in full screen, for cars with their own media screen.
+     * Split screen still shows the panel; on a portrait screen the mini player
+     * goes on the right.
+     */
     HIDDEN,
 }
 
@@ -53,6 +62,8 @@ data class PlayerSlots(
     val progress: PixelRect?,
     val playPause: PixelRect,
     val next: PixelRect,
+    /** How much bigger than its dp sizes the player is drawn ([DashboardLayout.uiScale]). */
+    val scale: Float = 1f,
 )
 
 /**
@@ -70,7 +81,9 @@ data class PlayerSlots(
  *
  * [clear] is the biggest rectangle of map that nothing covers. It goes to the
  * car app as its visible and stable area, so the vehicle and route stay in
- * view. Sizes are in dp scaled by the head unit's dpi.
+ * view. Sizes are in dp scaled by the head unit's dpi. The player and the
+ * navigation card also grow by [uiScale] on screens bigger than 800x480 dp,
+ * so they keep in proportion on wide and large screens; the rail doesn't.
  *
  * Pure Kotlin, unit tested on the JVM.
  */
@@ -81,8 +94,9 @@ data class DashboardLayout(
     val density: Float,
     /** Rail along the bottom instead of down the left. */
     val portrait: Boolean,
-    /** The mode actually shown: always [DashboardMode.FULL] when the player is hidden. */
     val mode: DashboardMode,
+    /** How much the player and navigation card grow on this screen: 1 to [MAX_UI_SCALE]. */
+    val uiScale: Float,
     val rail: PixelRect,
     /** Where the clock goes, inside [rail]. */
     val clock: PixelRect,
@@ -148,11 +162,27 @@ data class DashboardLayout(
         /** Screens narrower than this times their height get the portrait layout. */
         const val PORTRAIT_BELOW_ASPECT = 1.2f
 
+        /** The screen size, in dp, that the player and navigation card are designed for (the DHU's). */
+        const val REFERENCE_WIDTH_DP = 800f
+        const val REFERENCE_HEIGHT_DP = 480f
+        const val MAX_UI_SCALE = 1.4f
+
+        /**
+         * How much to grow the player and navigation card on a [widthDp] x
+         * [heightDp] screen: the square root of its area over the reference
+         * screen's, so both a wider and a taller screen count, kept between 1
+         * and [MAX_UI_SCALE]. 1920x720 at 240 dpi (1280x480 dp) gives 1.26.
+         */
+        fun uiScale(widthDp: Float, heightDp: Float): Float {
+            val ratio = (widthDp * heightDp) / (REFERENCE_WIDTH_DP * REFERENCE_HEIGHT_DP)
+            return sqrt(ratio.coerceAtLeast(0f)).coerceIn(1f, MAX_UI_SCALE)
+        }
+
         /**
          * Lays out a [width] x [height] pixel visible area at [dpi].
-         * [hasMedia] is whether anything is playing (or paused); with nothing,
-         * the floating mini player isn't shown, but the split-screen panel is
-         * (it says nothing is playing).
+         * [player] places the mini player. [hasMedia] is whether anything is
+         * playing (or paused); with nothing, the mini player isn't shown, but
+         * the split-screen panel is (it says nothing is playing).
          */
         fun compute(
             width: Int,
@@ -169,7 +199,8 @@ data class DashboardLayout(
             fun px(dp: Float): Int = (dp * density).roundToInt()
             val margin = px(MARGIN_DP)
             val portrait = w < h * PORTRAIT_BELOW_ASPECT
-            val effectiveMode = if (player == PlayerPosition.HIDDEN) DashboardMode.FULL else mode
+            val scale = uiScale(w / density, h / density)
+            fun spx(dp: Float): Int = (dp * density * scale).roundToInt()
 
             val rail: PixelRect
             var map: PixelRect
@@ -180,43 +211,36 @@ data class DashboardLayout(
                 val railWidth = px(RAIL_DP).coerceAtMost(w / 4)
                 rail = PixelRect(0, 0, railWidth, h)
                 map = PixelRect(railWidth, 0, w - railWidth, h)
-                if (effectiveMode == DashboardMode.SPLIT) {
+                if (mode == DashboardMode.SPLIT) {
+                    // The panel is always on the right, away from the driver's rail.
                     val available = w - railWidth
                     val panelWidth = (available * PANEL_FRACTION).roundToInt()
-                        .coerceIn(px(PANEL_MIN_DP), px(PANEL_MAX_DP))
+                        .coerceIn(spx(PANEL_MIN_DP), spx(PANEL_MAX_DP))
                         .coerceAtMost((available * PANEL_MAX_FRACTION).roundToInt())
                     val columnWidth = (panelWidth + 2 * margin).coerceAtMost(available - 1).coerceAtLeast(1)
-                    val column = if (player == PlayerPosition.LEFT) {
-                        PixelRect(railWidth, 0, columnWidth, h)
-                    } else {
-                        PixelRect(w - columnWidth, 0, columnWidth, h)
-                    }
+                    val column = PixelRect(w - columnWidth, 0, columnWidth, h)
                     playerColumn = column
-                    map = if (player == PlayerPosition.LEFT) {
-                        PixelRect(column.right, 0, (w - column.right).coerceAtLeast(1), h)
-                    } else {
-                        PixelRect(railWidth, 0, (column.left - railWidth).coerceAtLeast(1), h)
-                    }
+                    map = PixelRect(railWidth, 0, (column.left - railWidth).coerceAtLeast(1), h)
                     val panel = PixelRect(
                         column.left + margin,
                         margin,
                         (columnWidth - 2 * margin).coerceAtLeast(1),
                         (h - 2 * margin).coerceAtLeast(1),
                     )
-                    slots = panelSlots(panel, ::px)
+                    slots = panelSlots(panel, scale, ::spx)
                 } else if (player != PlayerPosition.HIDDEN && hasMedia) {
-                    slots = miniSlots(map, player, margin, ::px)
+                    slots = miniSlots(map, player, margin, scale, ::spx)
                 }
             } else {
                 val railHeight = px(RAIL_PORTRAIT_DP).coerceAtMost(h / 4)
                 rail = PixelRect(0, h - railHeight, w, railHeight)
                 map = PixelRect(0, 0, w, h - railHeight)
-                if (effectiveMode == DashboardMode.SPLIT && hasMedia) {
-                    slots = miniSlots(map, player, margin, ::px)
+                if (mode == DashboardMode.SPLIT && hasMedia) {
+                    slots = miniSlots(map, player, margin, scale, ::spx)
                 }
             }
 
-            val (clock, buttons) = railButtons(rail, portrait, player, effectiveMode, ::px)
+            val (clock, buttons) = railButtons(rail, portrait, ::px)
 
             val mini = slots?.takeIf { it.mini }?.frame
             // The card mustn't run into a mini player below it on the same side.
@@ -225,7 +249,8 @@ data class DashboardLayout(
             } else {
                 map.bottom - margin
             }
-            val compact = map.width < px(OverlayLayout.COMPACT_BELOW_DP)
+            // A narrow map (split screen on a small screen) gets the compact card.
+            val compact = map.width < spx(OverlayLayout.COMPACT_BELOW_DP)
             val nav = OverlayLayout.stack(
                 left = map.left + margin,
                 top = map.top + margin,
@@ -233,7 +258,7 @@ data class DashboardLayout(
                 maxBottom = navBottom,
                 density = density,
                 parts = parts,
-                compact = compact,
+                scale = scale * (if (compact) OverlayLayout.COMPACT_SCALE else 1f),
             )
             val obstacles = listOfNotNull(nav.bounds, mini)
             val clear = ClearArea.largest(map, obstacles, margin)
@@ -243,7 +268,8 @@ data class DashboardLayout(
                 height = h,
                 density = density,
                 portrait = portrait,
-                mode = effectiveMode,
+                mode = mode,
+                uiScale = scale,
                 rail = rail,
                 clock = clock,
                 railButtons = buttons,
@@ -255,8 +281,11 @@ data class DashboardLayout(
             )
         }
 
-        /** The split-screen panel: app name, art, title, progress, then the buttons at the bottom. */
-        private fun panelSlots(panel: PixelRect, px: (Float) -> Int): PlayerSlots {
+        /**
+         * The split-screen panel: app name, art, title, progress, then the
+         * buttons at the bottom. [px] converts dp to pixels at [scale].
+         */
+        private fun panelSlots(panel: PixelRect, scale: Float, px: (Float) -> Int): PlayerSlots {
             val pad = px(16f)
             val inner = (panel.width - 2 * pad).coerceAtLeast(1)
             val left = panel.left + pad
@@ -281,11 +310,20 @@ data class DashboardLayout(
             } else {
                 null
             }
-            return PlayerSlots(panel, mini = false, source, art, text, progress, playPause, nextRect)
+            return PlayerSlots(panel, mini = false, source, art, text, progress, playPause, nextRect, scale)
         }
 
-        /** The floating mini player in the map's bottom corner on the player's side. */
-        private fun miniSlots(map: PixelRect, player: PlayerPosition, margin: Int, px: (Float) -> Int): PlayerSlots {
+        /**
+         * The floating mini player in the map's bottom corner on the player's
+         * side. [px] converts dp to pixels at [scale].
+         */
+        private fun miniSlots(
+            map: PixelRect,
+            player: PlayerPosition,
+            margin: Int,
+            scale: Float,
+            px: (Float) -> Int,
+        ): PlayerSlots {
             val width = px(MINI_WIDTH_DP).coerceAtMost(map.width - 2 * margin).coerceAtLeast(1)
             val height = px(MINI_HEIGHT_DP)
             val left = if (player == PlayerPosition.LEFT) map.left + margin else map.right - margin - width
@@ -299,29 +337,34 @@ data class DashboardLayout(
             val playPause = PixelRect(next.left - px(10f) - playSize, frame.top + (height - playSize) / 2, playSize, playSize)
             val textLeft = art.right + px(10f)
             val text = PixelRect(textLeft, frame.top, (playPause.left - px(10f) - textLeft).coerceAtLeast(1), height)
-            return PlayerSlots(frame, mini = true, source = null, art = art, text = text, progress = null, playPause, next)
+            return PlayerSlots(
+                frame,
+                mini = true,
+                source = null,
+                art = art,
+                text = text,
+                progress = null,
+                playPause = playPause,
+                next = next,
+                scale = scale,
+            )
         }
 
         /**
          * The clock and buttons: the navigation app and music at the start,
-         * the split/full toggle and exit at the end. Music and the toggle only
-         * show when there's a player. On a rail too short for everything, the
-         * start buttons go first.
+         * the split/full toggle and exit at the end. On a rail too short for
+         * everything, the start buttons go first.
          */
         private fun railButtons(
             rail: PixelRect,
             portrait: Boolean,
-            player: PlayerPosition,
-            mode: DashboardMode,
             px: (Float) -> Int,
         ): Pair<PixelRect, List<Hit>> {
-            val withPlayer = player != PlayerPosition.HIDDEN
             val size = px(RAIL_BUTTON_DP)
             val gap = px(RAIL_GAP_DP)
             val pad = px(RAIL_PADDING_DP)
-            val start = mutableListOf(Control.MAPS)
-            if (withPlayer) start += Control.MUSIC
-            val end = if (withPlayer) listOf(Control.TOGGLE, Control.EXIT) else listOf(Control.EXIT)
+            val start = mutableListOf(Control.MAPS, Control.MUSIC)
+            val end = listOf(Control.TOGGLE, Control.EXIT)
 
             val length = if (portrait) rail.width else rail.height
             val clockLength = if (portrait) px(CLOCK_WIDTH_PORTRAIT_DP) else px(CLOCK_DP)

@@ -56,22 +56,27 @@ class DashboardLayoutTest {
     }
 
     @Test
-    fun playerOnTheLeftPutsTheMapOnTheRight() {
-        val l = layout(player = PlayerPosition.LEFT)
-        assertEquals(PixelRect(76, 0, 269, 480), l.playerColumn)
-        assertEquals(PixelRect(345, 0, 455, 480), l.map)
-        assertEquals(353, l.nav.turnCard!!.left)
-        assertInside(l.map, l.clear)
+    fun splitScreenPanelStaysOnTheRightWhateverTheSetting() {
+        val right = layout()
+        for (player in listOf(PlayerPosition.LEFT, PlayerPosition.HIDDEN)) {
+            val l = layout(player = player)
+            assertEquals(DashboardMode.SPLIT, l.mode)
+            assertEquals(right.playerColumn, l.playerColumn)
+            assertEquals(right.player, l.player)
+            assertEquals(right.map, l.map)
+            assertEquals(right.clear, l.clear)
+        }
     }
 
     @Test
-    fun hiddenPlayerGivesTheMapEverythingAndDropsMusicButtons() {
-        val l = layout(player = PlayerPosition.HIDDEN)
+    fun hiddenMiniPlayerGivesTheFullScreenMapEverything() {
+        val l = layout(mode = DashboardMode.FULL, player = PlayerPosition.HIDDEN)
         assertEquals(DashboardMode.FULL, l.mode)
         assertNull(l.player)
         assertNull(l.playerColumn)
         assertEquals(PixelRect(76, 0, 724, 480), l.map)
-        assertEquals(listOf(Control.MAPS, Control.EXIT), controls(l))
+        // The rail keeps every button, so split screen is one tap away.
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.TOGGLE, Control.EXIT), controls(l))
         // A wide map gets the full-size card, and the clear area beside it.
         assertEquals(272, l.nav.turnCard!!.width)
         assertEquals(PixelRect(364, 0, 436, 480), l.clear)
@@ -113,17 +118,37 @@ class DashboardLayoutTest {
     }
 
     @Test
-    fun wideScreensGrowTheMapNotThePlayer() {
-        // 1920x720 at 240 dpi is 1280x480 dp.
+    fun uiScaleGrowsWithTheScreenWithinLimits() {
+        assertEquals(1f, DashboardLayout.uiScale(800f, 480f), 0.001f)
+        // A wide 1920x720 screen at 240 dpi.
+        assertEquals(1.265f, DashboardLayout.uiScale(1280f, 480f), 0.001f)
+        // A big 1280x720 screen at 160 dpi hits the cap.
+        assertEquals(DashboardLayout.MAX_UI_SCALE, DashboardLayout.uiScale(1280f, 720f), 0.001f)
+        // Smaller screens don't shrink below the design size.
+        assertEquals(1f, DashboardLayout.uiScale(533f, 320f), 0.001f)
+    }
+
+    @Test
+    fun wideScreensGrowThePlayerAndCardInProportion() {
+        // 1920x720 at 240 dpi is 1280x480 dp: UI scale 1.26.
         val l = layout(width = 1920, height = 720, dpi = 240)
         assertFalse(l.portrait)
-        assertEquals(114, l.rail.width)
-        assertEquals(450, l.player!!.frame.width) // the 300 dp cap
-        assertEquals(1332, l.map.width)
-        assertEquals(408, l.nav.turnCard!!.width) // full-size card
+        assertEquals(114, l.rail.width) // the rail doesn't grow
+        assertEquals(569, l.player!!.frame.width) // the 300 dp cap, times 1.26
+        assertEquals(1213, l.map.width)
+        assertEquals(516, l.nav.turnCard!!.width) // 272 dp, times 1.26
         // The clear area is beside the card on a map this wide.
         assertEquals(l.nav.bounds!!.right + 12, l.clear.left)
         assertEquals(720, l.clear.height)
+
+        val full = layout(width = 1920, height = 720, dpi = 240, mode = DashboardMode.FULL)
+        val mini = full.player!!
+        assertEquals(638, mini.frame.width) // 336 dp, times 1.26
+        assertEquals(137, mini.frame.height)
+        assertEquals(full.uiScale, mini.scale)
+        assertInside(mini.frame, mini.playPause)
+        assertInside(mini.frame, mini.next)
+        assertFalse(overlaps(full.clear, mini.frame))
     }
 
     @Test
@@ -135,9 +160,10 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(0, 0, 768, 668), l.map)
         val mini = l.player!!
         assertTrue(mini.mini)
-        assertEquals(PixelRect(424, 588, 336, 72), mini.frame)
+        // 768x740 dp is a bit bigger than the design screen: UI scale 1.22.
+        assertEquals(PixelRect(351, 572, 409, 88), mini.frame)
         // The map is wide enough for the full-size card.
-        assertEquals(272, l.nav.turnCard!!.width)
+        assertEquals(331, l.nav.turnCard!!.width)
         assertFalse(overlaps(l.clear, mini.frame))
         assertFalse(overlaps(l.clear, l.nav.bounds!!))
         assertInside(l.map, l.clear)
@@ -149,6 +175,15 @@ class DashboardLayoutTest {
     fun portraitFullScreenHidesTheMiniPlayer() {
         val l = layout(width = 768, height = 740, mode = DashboardMode.FULL)
         assertNull(l.player)
+    }
+
+    @Test
+    fun portraitMiniPlayerFollowsTheSetting() {
+        val left = layout(width = 768, height = 740, player = PlayerPosition.LEFT).player!!.frame
+        assertEquals(8, left.left)
+        // Hidden only applies to full screen; split on portrait shows it on the right.
+        val hidden = layout(width = 768, height = 740, player = PlayerPosition.HIDDEN).player!!.frame
+        assertEquals(760, hidden.right)
     }
 
     @Test

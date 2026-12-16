@@ -23,10 +23,10 @@ data class OverlayParts(
  * at its top left): the turn card, then the "Then" strip, the lane image and
  * the ETA strip, stacked as one card in the map's top corner.
  *
- * Sizes are in dp scaled by the head unit's dpi, so the card is the same
- * physical size on every screen; [scale] shrinks it a little when the map is
- * narrow (split screen on an 800x480 head unit). Heights are fixed, so the
- * card (and the map area reported to the app) doesn't jump as text changes.
+ * Sizes are in dp scaled by the head unit's dpi. [scale] grows the card on
+ * wide or large screens and shrinks it a little when the map is narrow
+ * (split screen on an 800x480 head unit). Heights are fixed, so the card
+ * (and the map area reported to the app) doesn't jump as text changes.
  *
  * Pure Kotlin, unit tested on the JVM.
  */
@@ -37,7 +37,7 @@ data class OverlayLayout(
     val nextStrip: PixelRect?,
     val lanes: PixelRect?,
     val eta: PixelRect?,
-    /** Multiplies every size: 1 normally, [COMPACT_SCALE] for the compact card. */
+    /** Multiplies every size: the screen's UI scale, times [COMPACT_SCALE] for the compact card. */
     val scale: Float = 1f,
 ) {
     /** [value] dp in pixels at this card's [scale]. */
@@ -76,7 +76,7 @@ data class OverlayLayout(
         const val ETA_TIME_TEXT_DP = 20f
         const val ETA_DETAIL_TEXT_DP = 16f
 
-        /** Card width; the compact card is this times [COMPACT_SCALE]. */
+        /** Card width at scale 1; the compact card is this times [COMPACT_SCALE]. */
         const val CARD_WIDTH_DP = 272f
 
         /** Size of the compact card, used when the map is narrower than [COMPACT_BELOW_DP]. */
@@ -92,9 +92,10 @@ data class OverlayLayout(
 
         /**
          * Stacks [parts] into one card whose top left is ([left], [top]),
-         * at most [maxWidth] wide and ending above [maxBottom]. When there
-         * isn't room for everything, the lanes go first, then the "Then"
-         * strip, then the ETA. The turn card always stays.
+         * at most [maxWidth] wide and ending above [maxBottom], with every
+         * size multiplied by [scale]. When there isn't room for everything,
+         * the lanes go first, then the "Then" strip, then the ETA. The turn
+         * card always stays.
          */
         fun stack(
             left: Int,
@@ -103,9 +104,8 @@ data class OverlayLayout(
             maxBottom: Int,
             density: Float,
             parts: OverlayParts,
-            compact: Boolean,
+            scale: Float = 1f,
         ): OverlayLayout {
-            val scale = if (compact) COMPACT_SCALE else 1f
             if (!parts.any) return OverlayLayout(density, null, null, null, null, scale)
             fun px(dp: Float): Int = (dp * density * scale).roundToInt()
             val width = px(CARD_WIDTH_DP).coerceAtMost(maxWidth).coerceAtLeast(1)

@@ -11,7 +11,7 @@ class OverlayLayoutTest {
 
     @Test
     fun nothingToShowHasNoCard() {
-        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, OverlayParts(guidance = false), compact = false)
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, OverlayParts(guidance = false), scale = 1f)
         assertNull(layout.turnCard)
         assertNull(layout.eta)
         assertNull(layout.bounds)
@@ -19,7 +19,7 @@ class OverlayLayoutTest {
 
     @Test
     fun stacksTurnThenLanesAndEtaAsOneCard() {
-        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, everything, compact = false)
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, everything, scale = 1f)
         assertEquals(PixelRect(8, 8, 272, 108), layout.turnCard)
         assertEquals(PixelRect(8, 116, 272, 40), layout.nextStrip)
         assertEquals(PixelRect(8, 156, 272, 40), layout.lanes)
@@ -29,7 +29,7 @@ class OverlayLayoutTest {
 
     @Test
     fun compactCardIsSmallerEverywhere() {
-        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, everything, compact = true)
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, everything, scale = OverlayLayout.COMPACT_SCALE)
         assertEquals(PixelRect(8, 8, 231, 92), layout.turnCard)
         assertEquals(PixelRect(8, 100, 231, 34), layout.nextStrip)
         assertEquals(PixelRect(8, 168, 231, 34), layout.eta)
@@ -38,36 +38,36 @@ class OverlayLayoutTest {
 
     @Test
     fun cardsKeepTheirPhysicalSizeOnDenseScreens() {
-        val layout = OverlayLayout.stack(12, 12, 1000, 700, 1.5f, everything, compact = false)
+        val layout = OverlayLayout.stack(12, 12, 1000, 700, 1.5f, everything, scale = 1f)
         assertEquals(PixelRect(12, 12, 408, 162), layout.turnCard)
     }
 
     @Test
     fun narrowMapsLimitTheWidth() {
-        val layout = OverlayLayout.stack(8, 8, 200, 472, 1f, everything, compact = true)
+        val layout = OverlayLayout.stack(8, 8, 200, 472, 1f, everything, scale = OverlayLayout.COMPACT_SCALE)
         assertEquals(200, layout.turnCard!!.width)
     }
 
     @Test
     fun shortMapsDropLanesThenNextStepBeforeTheEta() {
-        val noLanes = OverlayLayout.stack(8, 8, 400, 200, 1f, everything, compact = false)
+        val noLanes = OverlayLayout.stack(8, 8, 400, 200, 1f, everything, scale = 1f)
         assertNull(noLanes.lanes)
         assertNotNull(noLanes.nextStrip)
         assertNotNull(noLanes.eta)
 
-        val noNext = OverlayLayout.stack(8, 8, 400, 160, 1f, everything, compact = false)
+        val noNext = OverlayLayout.stack(8, 8, 400, 160, 1f, everything, scale = 1f)
         assertNull(noNext.lanes)
         assertNull(noNext.nextStrip)
         assertEquals(PixelRect(8, 116, 272, 40), noNext.eta)
 
-        val turnOnly = OverlayLayout.stack(8, 8, 400, 120, 1f, everything, compact = false)
+        val turnOnly = OverlayLayout.stack(8, 8, 400, 120, 1f, everything, scale = 1f)
         assertNotNull(turnOnly.turnCard)
         assertNull(turnOnly.eta)
     }
 
     @Test
     fun etaAloneIsAStripOfItsOwn() {
-        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, OverlayParts(guidance = false, eta = true), compact = false)
+        val layout = OverlayLayout.stack(8, 8, 400, 472, 1f, OverlayParts(guidance = false, eta = true), scale = 1f)
         assertNull(layout.turnCard)
         assertEquals(PixelRect(8, 8, 272, 40), layout.eta)
     }

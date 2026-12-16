@@ -17,7 +17,8 @@ sealed interface VideoSourceChoice {
 
 /**
  * The car screen's settings, kept in shared preferences: the navigation app,
- * where the music player goes, and whether the map was last full screen.
+ * where the full-screen mini player goes, and whether the map was last full
+ * screen.
  *
  * With no navigation app saved, the first installed one is used (Vela Maps if
  * it's there), and the test pattern if there are none.
@@ -49,7 +50,7 @@ object HostSettings {
         prefs(context).edit().putString(KEY_SOURCE, value).apply()
     }
 
-    /** Where the music player goes; on the right unless the user picked otherwise. */
+    /** Where the full-screen mini player goes; on the right unless the user picked otherwise. */
     fun playerPosition(context: Context): PlayerPosition =
         enumOrNull<PlayerPosition>(prefs(context).getString(KEY_PLAYER, null)) ?: PlayerPosition.RIGHT
 

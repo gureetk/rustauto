@@ -141,23 +141,24 @@ class DashboardPainter : CanvasLayer.Painter {
     private fun drawPanel(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots) {
         val layout = f.layout
         val media = f.media
-        val corner = layout.px(12f)
+        fun sp(dp: Float): Float = layout.px(dp) * slots.scale
+        val corner = sp(12f)
         fill.clearShadowLayer()
         fill.color = PANEL
         canvas.drawRoundRect(rectOf(slots.frame), corner, corner, fill)
 
         slots.source?.let { source ->
-            val iconSize = layout.px(16f)
+            val iconSize = sp(16f)
             drawIcon(canvas, Icon.MUSIC, source.left + iconSize / 2f, source.top + source.height / 2f, iconSize, SECONDARY)
             text.typeface = Typeface.DEFAULT
-            text.textSize = layout.px(14f)
+            text.textSize = sp(14f)
             text.color = SECONDARY
             val label = media?.appLabel ?: "Music"
-            val left = source.left + iconSize + layout.px(8f)
+            val left = source.left + iconSize + sp(8f)
             drawLine(canvas, label, left, source.right.toFloat(), source.top.toFloat(), source.height.toFloat(), center = false)
         }
 
-        slots.art?.let { drawArt(canvas, media?.art, it, layout.px(10f)) }
+        slots.art?.let { drawArt(canvas, media?.art, it, sp(10f)) }
 
         val title: String
         val subtitle: String
@@ -169,14 +170,14 @@ class DashboardPainter : CanvasLayer.Painter {
             subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow media access in rustauto's car screen settings"
         }
         val textArea = slots.text
-        val titleLine = layout.px(26f)
+        val titleLine = sp(26f)
         text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = layout.px(20f)
+        text.textSize = sp(20f)
         text.color = Color.WHITE
         drawLine(canvas, title, textArea.left.toFloat(), textArea.right.toFloat(), textArea.top.toFloat(), titleLine, center = true)
         if (subtitle.isNotEmpty()) {
             text.typeface = Typeface.DEFAULT
-            text.textSize = layout.px(16f)
+            text.textSize = sp(16f)
             text.color = SECONDARY
             drawLine(
                 canvas,
@@ -184,12 +185,12 @@ class DashboardPainter : CanvasLayer.Painter {
                 textArea.left.toFloat(),
                 textArea.right.toFloat(),
                 textArea.top + titleLine,
-                layout.px(20f),
+                sp(20f),
                 center = true,
             )
         }
 
-        slots.progress?.let { progress -> drawProgress(canvas, layout, media, f.positionMs, progress) }
+        slots.progress?.let { progress -> drawProgress(canvas, ::sp, media, f.positionMs, progress) }
 
         val enabled = media != null
         drawRoundButton(
@@ -197,7 +198,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.playPause,
             background = Color.WHITE,
             icon = if (media?.playing == true) Icon.PAUSE else Icon.PLAY,
-            iconSize = layout.px(34f),
+            iconSize = sp(34f),
             iconColor = DARK_ICON,
             enabled = enabled,
             pressed = f.pressed == Control.PLAY_PAUSE,
@@ -207,7 +208,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.next,
             background = BUTTON,
             icon = Icon.NEXT,
-            iconSize = layout.px(30f),
+            iconSize = sp(30f),
             iconColor = Color.WHITE,
             enabled = enabled,
             pressed = f.pressed == Control.NEXT,
@@ -217,26 +218,27 @@ class DashboardPainter : CanvasLayer.Painter {
     /** The floating mini player: art, title and artist, play/pause and next. */
     private fun drawMini(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots, media: NowPlaying) {
         val layout = f.layout
-        val corner = layout.px(16f)
+        fun sp(dp: Float): Float = layout.px(dp) * slots.scale
+        val corner = sp(16f)
         val frameRect = rectOf(slots.frame)
         fill.color = CARD
-        fill.setShadowLayer(layout.px(4f), 0f, layout.px(1f), SHADOW)
+        fill.setShadowLayer(sp(4f), 0f, sp(1f), SHADOW)
         canvas.drawRoundRect(frameRect, corner, corner, fill)
         fill.clearShadowLayer()
 
-        slots.art?.let { drawArt(canvas, media.art, it, layout.px(8f)) }
+        slots.art?.let { drawArt(canvas, media.art, it, sp(8f)) }
 
         val area = slots.text
-        val titleLine = layout.px(20f)
-        val artistLine = if (media.artist.isNotEmpty()) layout.px(18f) else 0f
+        val titleLine = sp(20f)
+        val artistLine = if (media.artist.isNotEmpty()) sp(18f) else 0f
         val top = area.top + (area.height - titleLine - artistLine) / 2f
         text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = layout.px(16f)
+        text.textSize = sp(16f)
         text.color = Color.WHITE
         drawLine(canvas, media.title.ifEmpty { media.appLabel }, area.left.toFloat(), area.right.toFloat(), top, titleLine, center = false)
         if (artistLine > 0f) {
             text.typeface = Typeface.DEFAULT
-            text.textSize = layout.px(14f)
+            text.textSize = sp(14f)
             text.color = SECONDARY
             drawLine(canvas, media.artist, area.left.toFloat(), area.right.toFloat(), top + titleLine, artistLine, center = false)
         }
@@ -246,7 +248,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.playPause,
             background = Color.WHITE,
             icon = if (media.playing) Icon.PAUSE else Icon.PLAY,
-            iconSize = layout.px(26f),
+            iconSize = sp(26f),
             iconColor = DARK_ICON,
             enabled = true,
             pressed = f.pressed == Control.PLAY_PAUSE,
@@ -256,7 +258,7 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.next,
             background = BUTTON,
             icon = Icon.NEXT,
-            iconSize = layout.px(24f),
+            iconSize = sp(24f),
             iconColor = Color.WHITE,
             enabled = true,
             pressed = f.pressed == Control.NEXT,
@@ -264,8 +266,8 @@ class DashboardPainter : CanvasLayer.Painter {
     }
 
     /** A thin bar with the elapsed time under its left end and the length under its right. */
-    private fun drawProgress(canvas: Canvas, layout: DashboardLayout, media: NowPlaying?, positionMs: Long, area: PixelRect) {
-        val barHeight = layout.px(4f)
+    private fun drawProgress(canvas: Canvas, sp: (Float) -> Float, media: NowPlaying?, positionMs: Long, area: PixelRect) {
+        val barHeight = sp(4f)
         val radius = barHeight / 2f
         rect.set(area.left.toFloat(), area.top.toFloat(), area.right.toFloat(), area.top + barHeight)
         fill.color = TRACK
@@ -281,10 +283,10 @@ class DashboardPainter : CanvasLayer.Painter {
         }
 
         text.typeface = Typeface.DEFAULT
-        text.textSize = layout.px(13f)
+        text.textSize = sp(13f)
         text.color = SECONDARY
-        val lineTop = area.top + barHeight + layout.px(6f)
-        val line = layout.px(16f)
+        val lineTop = area.top + barHeight + sp(6f)
+        val line = sp(16f)
         val half = area.width / 2f
         drawLine(canvas, PlaybackPosition.format(positionMs), area.left.toFloat(), area.left + half, lineTop, line, center = false)
         if (duration > 0) {
