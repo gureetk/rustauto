@@ -55,14 +55,12 @@
                 android:text="@string/btn_stop" />
         </LinearLayout>
 
-        <!-- Debug builds only: host feasibility spike for third-party car apps. -->
         <Button
-            android:id="@+id/btnCarAppProbe"
+            android:id="@+id/btnChooseNavApp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="@string/btn_car_app_probe"
-            android:visibility="gone" />
+            android:text="@string/btn_choose_nav_app" />
 
         <TextView
             android:layout_width="match_parent"
@@ -76,6 +74,20 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/cert_not_imported"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_nav_app"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtNavApp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/status_none"
             android:typeface="monospace" />
 
         <TextView
@@ -115,6 +127,20 @@
 
         <TextView
             android:id="@+id/txtVideo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/status_none"
+            android:typeface="monospace" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/label_car_screen"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/txtCarScreen"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:text="@string/status_none"

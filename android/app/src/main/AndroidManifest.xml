@@ -39,9 +39,8 @@
             </intent-filter>
         </activity>
 
-        <!-- Debug spike: host a third-party car app (see carhost/CarAppProbe.kt). -->
         <activity
-            android:name=".carhost.CarAppProbeActivity"
+            android:name=".carhost.HostSettingsActivity"
             android:exported="false" />
 
         <activity

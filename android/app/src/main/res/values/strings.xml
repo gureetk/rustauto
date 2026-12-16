@@ -5,10 +5,12 @@
     <string name="btn_import_cert">Import certificate</string>
     <string name="btn_start_desk">Start desk mode</string>
     <string name="btn_stop">Stop</string>
-    <string name="btn_car_app_probe">Car app probe (debug)</string>
+    <string name="btn_choose_nav_app">Choose navigation app</string>
     <string name="label_certificate">Certificate</string>
     <string name="label_session_state">Session state</string>
     <string name="label_head_unit">Head unit</string>
+    <string name="label_nav_app">Navigation app</string>
+    <string name="label_car_screen">Car screen</string>
     <string name="label_video">Video</string>
     <string name="label_frames_sent">Frames sent</string>
     <string name="label_last_error">Last error</string>
@@ -21,4 +23,10 @@
     <string name="notification_channel_description">Active Android Auto projection session</string>
     <string name="notification_title">rustauto</string>
     <string name="notification_action_stop">Stop</string>
+    <string name="host_settings_title">Navigation app</string>
+    <string name="host_settings_hint">rustauto shows this app\'s map on the car screen. The choice applies from the next session.</string>
+    <string name="host_settings_not_navigation">%1$s · not a navigation app, no map to show yet</string>
+    <string name="host_settings_no_apps">No navigation apps with Android Auto support are installed. Install one, such as Vela Maps, and open it once.</string>
+    <string name="host_settings_test_pattern">Test pattern</string>
+    <string name="host_settings_test_pattern_hint">Colour bars and a clock, no app</string>
 </resources>

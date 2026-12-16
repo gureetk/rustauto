@@ -2,7 +2,6 @@ package dev.rustauto.app
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -14,7 +13,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import dev.rustauto.app.carhost.CarAppProbeActivity
+import dev.rustauto.app.carhost.HostSettings
+import dev.rustauto.app.carhost.HostSettingsActivity
+import dev.rustauto.app.carhost.VideoSourceChoice
 
 class MainActivity : AppCompatActivity() {
     private lateinit var btnImportCert: Button
@@ -22,8 +23,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnStop: Button
     private lateinit var txtCertStatus: TextView
     private lateinit var txtSessionState: TextView
+    private lateinit var txtNavApp: TextView
     private lateinit var txtHeadUnit: TextView
     private lateinit var txtVideo: TextView
+    private lateinit var txtCarScreen: TextView
     private lateinit var txtFramesSent: TextView
     private lateinit var txtLastError: TextView
 
@@ -110,8 +113,10 @@ class MainActivity : AppCompatActivity() {
         btnStop = findViewById(R.id.btnStop)
         txtCertStatus = findViewById(R.id.txtCertStatus)
         txtSessionState = findViewById(R.id.txtSessionState)
+        txtNavApp = findViewById(R.id.txtNavApp)
         txtHeadUnit = findViewById(R.id.txtHeadUnit)
         txtVideo = findViewById(R.id.txtVideo)
+        txtCarScreen = findViewById(R.id.txtCarScreen)
         txtFramesSent = findViewById(R.id.txtFramesSent)
         txtLastError = findViewById(R.id.txtLastError)
 
@@ -129,12 +134,8 @@ class MainActivity : AppCompatActivity() {
             RustAutoService.stopSession(this)
         }
 
-        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        findViewById<Button>(R.id.btnCarAppProbe).apply {
-            visibility = if (debuggable) android.view.View.VISIBLE else android.view.View.GONE
-            setOnClickListener {
-                startActivity(Intent(this@MainActivity, CarAppProbeActivity::class.java))
-            }
+        findViewById<Button>(R.id.btnChooseNavApp).setOnClickListener {
+            startActivity(Intent(this, HostSettingsActivity::class.java))
         }
 
         requestNotificationPermissionIfNeeded()
@@ -144,6 +145,10 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         SessionStatusStore.addListener(statusListener)
+        txtNavApp.text = when (val choice = HostSettings.load(this)) {
+            VideoSourceChoice.TestPattern -> getString(R.string.host_settings_test_pattern)
+            is VideoSourceChoice.CarApp -> "${choice.label} (${choice.component.packageName})"
+        }
     }
 
     override fun onStop() {
@@ -186,6 +191,7 @@ class MainActivity : AppCompatActivity() {
         txtSessionState.text = status.sessionState
         txtHeadUnit.text = status.headUnit
         txtVideo.text = status.videoInfo
+        txtCarScreen.text = status.carApp
         txtFramesSent.text = String.format(java.util.Locale.getDefault(), "%d", status.framesSent)
         txtLastError.text = status.lastError ?: getString(R.string.status_none)
 

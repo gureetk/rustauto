@@ -17,7 +17,9 @@ use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
 use aap_proto::wifi;
 use bytes::Bytes;
-use rustauto::host::{HostConfig, HostError, HostEvents, SessionHost, import_identity_pem};
+use rustauto::host::{
+    HostConfig, HostError, HostEvents, SessionHost, VideoStart, import_identity_pem,
+};
 
 use common::{
     CH_AUDIO, CH_INPUT, CH_SENSOR, CH_VIDEO, FakeHeadUnit, RSA_V1_CERT, RSA_V1_KEY, TEST_TIMEOUT,
@@ -28,16 +30,8 @@ use common::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RecordedEvent {
     StateChanged(String),
-    HeadUnitInfo {
-        name: String,
-        model: String,
-    },
-    VideoStarted {
-        width: u32,
-        height: u32,
-        fps: u32,
-        max_unacked: u32,
-    },
+    HeadUnitInfo { name: String, model: String },
+    VideoStarted(VideoStart),
     KeyframeNeeded,
     VideoPaused,
     VideoWindow(u32),
@@ -61,13 +55,8 @@ impl HostEvents for ChannelEvents {
         });
     }
 
-    fn on_video_started(&mut self, width: u32, height: u32, fps: u32, max_unacked: u32) {
-        let _ = self.tx.send(RecordedEvent::VideoStarted {
-            width,
-            height,
-            fps,
-            max_unacked,
-        });
+    fn on_video_started(&mut self, video: &VideoStart) {
+        let _ = self.tx.send(RecordedEvent::VideoStarted(*video));
     }
 
     fn on_keyframe_needed(&mut self) {
@@ -199,13 +188,16 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         |ev| matches!(ev, RecordedEvent::VideoWindow(w) if *w == max_unacked),
     );
     assert!(
-        seen.contains(&RecordedEvent::VideoStarted {
+        seen.contains(&RecordedEvent::VideoStarted(VideoStart {
             width: 1280,
             height: 720,
             fps: 30,
             max_unacked,
-        }),
-        "expected VideoStarted(1280x720@30, max_unacked=3); seen={seen:?}"
+            margin_width: 256,
+            margin_height: 120,
+            dpi: 160,
+        })),
+        "expected VideoStarted(1280x720@30, max_unacked=3, margins 256x120, 160 dpi); seen={seen:?}"
     );
     assert!(
         seen.contains(&RecordedEvent::KeyframeNeeded),
