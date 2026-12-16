@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/aap-proto",
+    "crates/aap-core",
+    "crates/aap-jni",
+]
+# cargo-fuzz needs nightly and its own lockfile, so it lives outside the workspace.
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/gureetk/rustauto"
+
+[workspace.dependencies]
+aap-proto = { path = "crates/aap-proto" }
+aap-core = { path = "crates/aap-core" }
+
+bytes = "1"
+prost = "0.14"
+# `ring` instead of the default aws-lc-rs: it cross-compiles for Android with
+# cargo-ndk without needing CMake. TLS 1.2 only; see AGENTS.md for why.
+rustls = { version = "0.23", default-features = false, features = ["ring", "tls12", "std", "logging"] }
+# PEM parsing: use rustls::pki_types::pem::PemObject (rustls-pemfile is archived).
+x509-parser = "0.18"
+thiserror = "2"
+tracing = "0.1"
+jni = "0.22"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# Silent integer truncation on the wire is a known bug class here.
+cast_possible_truncation = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

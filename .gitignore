@@ -1,0 +1,12 @@
+/target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage
+*.pem
+*.key
+.idea/
+.vscode/
+local.properties
+android/**/build/
+android/.gradle/

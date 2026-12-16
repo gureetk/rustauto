@@ -1,0 +1,20 @@
+[package]
+name = "aap-core"
+description = "Sans-I/O Android Auto Protocol engine and USB accessory transport for rustauto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+aap-proto.workspace = true
+bytes.workspace = true
+prost.workspace = true
+rustls.workspace = true
+x509-parser.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
