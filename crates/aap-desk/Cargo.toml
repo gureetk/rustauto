@@ -1,0 +1,26 @@
+[package]
+name = "aap-desk"
+description = "Desktop test server playing the Android Auto phone side over TCP for Google's DHU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rustauto-desk"
+path = "src/main.rs"
+
+[dependencies]
+aap-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+aap-proto.workspace = true
+bytes.workspace = true
+rustls.workspace = true
+
+[lints]
+workspace = true

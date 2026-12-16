@@ -1082,3 +1082,81 @@ fn usb_accessory_fd_closes_once_after_join_and_peer_sees_eof() {
         );
     }
 }
+
+#[test]
+fn spawn_with_closer_runs_closer_once_and_unblocks_reader() {
+    use std::net::{Shutdown as TcpShutdown, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind port 0");
+    let addr = listener.local_addr().expect("local_addr");
+    let peer = TcpStream::connect(addr).expect("connect peer");
+    let (server, _) = listener.accept().expect("accept");
+
+    let reader = server.try_clone().expect("clone reader");
+    let closer_stream = server.try_clone().expect("clone closer");
+    let closer_calls = Arc::new(AtomicUsize::new(0));
+    let closer_calls_ref = Arc::clone(&closer_calls);
+
+    let (handle, rx) = Transport::spawn_with_closer(
+        reader,
+        server,
+        new_shared_tls(),
+        TransportConfig::default(),
+        Box::new(move || {
+            closer_calls_ref.fetch_add(1, Ordering::SeqCst);
+            let _ = closer_stream.shutdown(TcpShutdown::Both);
+        }),
+    )
+    .expect("spawn_with_closer");
+
+    // Calling shutdown() twice must invoke the closer exactly once.
+    handle.shutdown();
+    handle.shutdown();
+    assert_eq!(closer_calls.load(Ordering::SeqCst), 1);
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let joiner = thread::spawn(move || {
+        let res = handle.join();
+        let _ = done_tx.send(res);
+    });
+
+    let join_res = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("join must complete promptly after shutdown runs closer");
+    assert!(join_res.is_ok(), "expected clean join, got {join_res:?}");
+    joiner.join().expect("joiner thread finished");
+    let _ = expect_single_closed(&rx);
+    drop(peer);
+}
+
+#[test]
+fn spawn_tcp_shutdown_unblocks_reader_while_peer_stays_open() {
+    use std::net::{TcpListener, TcpStream};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind port 0");
+    let addr = listener.local_addr().expect("local_addr");
+    let peer = TcpStream::connect(addr).expect("connect peer");
+    let (server, _) = listener.accept().expect("accept");
+
+    let (handle, rx) = Transport::spawn_tcp(server, new_shared_tls(), TransportConfig::default())
+        .expect("spawn_tcp");
+
+    handle.shutdown();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    let joiner = thread::spawn(move || {
+        let res = handle.join();
+        let _ = done_tx.send(res);
+    });
+
+    let join_res = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("spawn_tcp join must complete promptly while peer keeps socket open");
+    assert!(join_res.is_ok(), "expected clean join, got {join_res:?}");
+    joiner.join().expect("joiner thread finished");
+    let _ = expect_single_closed(&rx);
+
+    // Peer stays open until after join() completes.
+    drop(peer);
+}
