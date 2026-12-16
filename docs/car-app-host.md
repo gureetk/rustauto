@@ -4,7 +4,7 @@ Milestone 2 needs rustauto to act as the Car App Library host that a
 navigation app's `CarAppService` talks to, in place of Android Auto
 (`com.google.android.projection.gearhead`). These notes record what was
 checked before building it, and how Milestone 2 does it. Code:
-`android/app/src/main/java/dev/rustauto/app/carhost/CarAppBridge.kt`.
+`android/app/src/main/java/ca/gureet/rustauto/carhost/CarAppBridge.kt`.
 
 ## Will Vela Maps accept a host that isn't Google's?
 
@@ -36,7 +36,7 @@ replaces Android Auto entirely, so that check does not exist on our path.
 
 Confirmed on a phone on 2026-12-16 with the debug Car app probe: Vela
 (library 1.8.0-rc01, API levels 1..8) accepted the handshake at level 8 from
-`dev.rustauto.app`, ran `onAppCreate`/`onAppStart`/`onAppResume`, registered a
+`dev.rustauto.app` (rustauto's id before it became `ca.gureet.rustauto`), ran `onAppCreate`/`onAppStart`/`onAppResume`, registered a
 surface callback, drew its first frame about 120 ms after the surface was
 sent, and returned a `PlaceListNavigationTemplate`. The map showed in the
 probe's preview.

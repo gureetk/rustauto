@@ -1,4 +1,4 @@
-# Android app (`dev.rustauto.app`)
+# Android app (`ca.gureet.rustauto`)
 
 Thin Kotlin shell over `crates/aap-jni` (`librustauto.so`). Streams an
 on-device `MediaCodec` H.264 Baseline test pattern (colour bars, elapsed
@@ -59,6 +59,26 @@ APK:
 
 ```sh
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+The application id is `ca.gureet.rustauto`. Earlier builds used
+`dev.rustauto.app`, which Android treats as a different app: uninstall it
+(this also deletes its imported certificate and key), then import the
+certificate and key again in the new app.
+
+```sh
+adb uninstall dev.rustauto.app
+```
+
+Other handy commands:
+
+```sh
+# Remove rustauto and everything it stored.
+adb uninstall ca.gureet.rustauto
+# List the imported certificate and key files (debug builds only).
+adb shell run-as ca.gureet.rustauto ls -l files/identities
+# Clear rustauto's data without uninstalling.
+adb shell pm clear ca.gureet.rustauto
 ```
 
 ## Import a phone certificate and private key

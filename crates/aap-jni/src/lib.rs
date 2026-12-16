@@ -1,4 +1,4 @@
-//! JNI surface for the Kotlin shell (`dev.rustauto.app.RustAuto`). Builds
+//! JNI surface for the Kotlin shell (`ca.gureet.rustauto.RustAuto`). Builds
 //! `librustauto.so`.
 //!
 //! All real session and protocol logic lives in [`host`] so it can be unit- and
@@ -92,7 +92,7 @@ fn clamp_u32_to_jint(value: u32) -> jint {
     jint::try_from(value).unwrap_or(jint::MAX)
 }
 
-/// Bridges [`HostEvents`] to a Kotlin `dev.rustauto.app.RustAutoCallback`
+/// Bridges [`HostEvents`] to a Kotlin `ca.gureet.rustauto.RustAutoCallback`
 /// global reference on the single dedicated `"rustauto-events"` thread.
 struct JniEvents {
     jvm: JavaVM,
@@ -278,7 +278,7 @@ fn rotation_hook() -> host::AuthRejectionHook {
 
 /// Initializes Rust logging to Android logcat (tag `"rustauto"`). Idempotent.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeInit<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeInit<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
 ) {
@@ -291,7 +291,7 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeInit<'caller>(
 ///
 /// Returns `null` on success or a human-readable error message on failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeImportIdentity<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeImportIdentity<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     cert: JByteArray<'caller>,
@@ -358,7 +358,7 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeImportIdentity<'caller>(
 ///
 /// Returns a non-zero session handle on success or `0` on failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStartTcp<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     port: jint,
@@ -426,7 +426,7 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStartTcp<'caller>(
 /// immediately if startup fails. Returns a non-zero handle on success or `0` on
 /// failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStartUsb<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     fd: jint,
@@ -505,7 +505,7 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStartUsb<'caller>(
 /// Returns `0` on success, `1` if the session is closed (or handle is `0`), or
 /// `2` if the buffer or `(offset, size)` bounds are invalid.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeSubmitVideo<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSubmitVideo<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     handle: jlong,
@@ -601,7 +601,7 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeSubmitVideo<'caller>(
 
 /// Triggers graceful local shutdown on a live session handle. Non-blocking.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStop<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStop<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     handle: jlong,
@@ -622,7 +622,7 @@ pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeStop<'caller>(
 /// Caller must ensure no concurrent `nativeSubmitVideo` or `nativeStop` calls
 /// are in flight for `handle`, and must never use `handle` again afterwards.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_dev_rustauto_app_RustAuto_nativeRelease<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRelease<'caller>(
     _unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     handle: jlong,
