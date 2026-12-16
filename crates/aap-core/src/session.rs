@@ -305,22 +305,29 @@ pub enum SessionOutput {
 }
 
 /// Video resolution advertised in a head unit's `VideoConfig`.
+///
+/// Wire values follow Android Auto's `VideoCodecResolutionType`
+/// (`VIDEO_800x480 = 1` to `VIDEO_2160x3840 = 9`); 6 to 9 are portrait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoResolution {
-    /// 800x480 (`_480p`, wire value 1).
+    /// 800x480 (wire value 1).
     R480p,
-    /// 1280x720 (`_720p`, wire value 2).
+    /// 1280x720 (wire value 2).
     R720p,
-    /// 1920x1080 (`_1080p`, wire value 3).
+    /// 1920x1080 (wire value 3).
     R1080p,
-    /// 2560x1440 (`_1440p`, wire value 4).
+    /// 2560x1440 (wire value 4).
     R1440p,
-    /// Wire value 5 (`_720p_p` in `Wifi.proto`; TODO: verify against DHU whether 5 is 4K or portrait 720p).
+    /// 3840x2160 (wire value 5).
+    R2160p,
+    /// Portrait 720x1280 (wire value 6).
     R720pPortrait,
-    /// Wire value 6 (`_1080pp` in `Wifi.proto`; TODO: verify against DHU).
+    /// Portrait 1080x1920 (wire value 7).
     R1080pPortrait,
-    /// Wire value 7 (`_108s0p_p` in `Wifi.proto`; TODO: verify against DHU).
-    R1080pPortraitAlt,
+    /// Portrait 1440x2560 (wire value 8).
+    R1440pPortrait,
+    /// Portrait 2160x3840 (wire value 9).
+    R2160pPortrait,
     /// Unrecognized or `NONE` wire resolution value.
     Unknown(i32),
 }
@@ -334,14 +341,33 @@ impl VideoResolution {
             2 => Self::R720p,
             3 => Self::R1080p,
             4 => Self::R1440p,
-            5 => Self::R720pPortrait,
-            6 => Self::R1080pPortrait,
-            7 => Self::R1080pPortraitAlt,
+            5 => Self::R2160p,
+            6 => Self::R720pPortrait,
+            7 => Self::R1080pPortrait,
+            8 => Self::R1440pPortrait,
+            9 => Self::R2160pPortrait,
             other => Self::Unknown(other),
         }
     }
 
-    /// Returns `(width, height)` in pixels for well-known landscape resolutions.
+    /// Returns the raw wire value, the inverse of [`Self::from_wire`].
+    #[must_use]
+    pub const fn to_wire(self) -> i32 {
+        match self {
+            Self::R480p => 1,
+            Self::R720p => 2,
+            Self::R1080p => 3,
+            Self::R1440p => 4,
+            Self::R2160p => 5,
+            Self::R720pPortrait => 6,
+            Self::R1080pPortrait => 7,
+            Self::R1440pPortrait => 8,
+            Self::R2160pPortrait => 9,
+            Self::Unknown(raw) => raw,
+        }
+    }
+
+    /// Returns `(width, height)` in pixels, or `None` for an unknown value.
     #[must_use]
     pub const fn dimensions(self) -> Option<(u32, u32)> {
         match self {
@@ -349,10 +375,12 @@ impl VideoResolution {
             Self::R720p => Some((1280, 720)),
             Self::R1080p => Some((1920, 1080)),
             Self::R1440p => Some((2560, 1440)),
-            Self::R720pPortrait
-            | Self::R1080pPortrait
-            | Self::R1080pPortraitAlt
-            | Self::Unknown(_) => None,
+            Self::R2160p => Some((3840, 2160)),
+            Self::R720pPortrait => Some((720, 1280)),
+            Self::R1080pPortrait => Some((1080, 1920)),
+            Self::R1440pPortrait => Some((1440, 2560)),
+            Self::R2160pPortrait => Some((2160, 3840)),
+            Self::Unknown(_) => None,
         }
     }
 }
@@ -1789,6 +1817,60 @@ mod tests {
     fn field_scanner_survives_garbage() {
         assert!(channel_descriptor_field_numbers(&[0xff; 12]).is_empty());
         assert!(channel_descriptor_field_numbers(&[0x0a, 0x50, 0x01]).is_empty());
+    }
+
+    #[test]
+    fn video_resolutions_follow_android_autos_numbering() {
+        // VideoCodecResolutionType: 1-5 landscape up to 4K, 6-9 portrait.
+        let expected = [
+            (1, VideoResolution::R480p, (800, 480)),
+            (2, VideoResolution::R720p, (1280, 720)),
+            (3, VideoResolution::R1080p, (1920, 1080)),
+            (4, VideoResolution::R1440p, (2560, 1440)),
+            (5, VideoResolution::R2160p, (3840, 2160)),
+            (6, VideoResolution::R720pPortrait, (720, 1280)),
+            (7, VideoResolution::R1080pPortrait, (1080, 1920)),
+            (8, VideoResolution::R1440pPortrait, (1440, 2560)),
+            (9, VideoResolution::R2160pPortrait, (2160, 3840)),
+        ];
+        for (wire, resolution, size) in expected {
+            assert_eq!(VideoResolution::from_wire(wire), resolution, "wire {wire}");
+            assert_eq!(resolution.to_wire(), wire);
+            assert_eq!(resolution.dimensions(), Some(size), "wire {wire}");
+        }
+        for wire in [0, 10, -1, i32::MAX] {
+            assert_eq!(
+                VideoResolution::from_wire(wire),
+                VideoResolution::Unknown(wire)
+            );
+            assert_eq!(VideoResolution::Unknown(wire).to_wire(), wire);
+            assert_eq!(VideoResolution::Unknown(wire).dimensions(), None);
+        }
+    }
+
+    #[test]
+    fn portrait_video_config_parses_to_a_portrait_size() {
+        let desc = wifi::ChannelDescriptor {
+            channel_id: 3,
+            av_channel: Some(wifi::AvChannel {
+                stream_type: wifi::av_stream_type::Enum::Video as i32,
+                video_configs: vec![wifi::VideoConfig {
+                    video_resolution: wifi::video_resolution::Enum::_720pPortrait as i32,
+                    video_fps: 1,
+                    margin_width: 0,
+                    margin_height: 0,
+                    dpi: 160,
+                    additional_depth: None,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (kind, configs) = parse_channel_descriptor(&desc, &[1, 3]);
+        assert_eq!(kind, ChannelType::Video);
+        let config = configs.first().expect("one video config");
+        assert_eq!(config.resolution, VideoResolution::R720pPortrait);
+        assert_eq!(config.resolution.dimensions(), Some((720, 1280)));
     }
 
     #[test]

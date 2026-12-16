@@ -97,33 +97,20 @@ pub enum HostError {
 
 /// Maps a [`VideoResolution`] to `(width, height)` in pixels without panicking.
 ///
-/// Well-known landscape resolutions delegate to [`VideoResolution::dimensions`].
-/// Portrait enum variants return their nominal portrait dimensions, and unknown
-/// wire values log a warning and fall back to [`DEFAULT_VIDEO_DIMENSIONS`]
-/// (`800x480`).
+/// Known resolutions, landscape and portrait, come from
+/// [`VideoResolution::dimensions`]. Unknown wire values log a warning and
+/// fall back to [`DEFAULT_VIDEO_DIMENSIONS`] (`800x480`).
 #[must_use]
 pub fn resolution_dimensions(resolution: VideoResolution) -> (u32, u32) {
-    if let Some(dims) = resolution.dimensions() {
-        return dims;
-    }
-    match resolution {
-        VideoResolution::R720pPortrait => (720, 1280),
-        VideoResolution::R1080pPortrait | VideoResolution::R1080pPortraitAlt => (1080, 1920),
-        VideoResolution::Unknown(raw) => {
-            tracing::warn!(
-                raw_resolution = raw,
-                fallback_width = DEFAULT_VIDEO_DIMENSIONS.0,
-                fallback_height = DEFAULT_VIDEO_DIMENSIONS.1,
-                "unrecognized VideoResolution; falling back to default dimensions"
-            );
-            DEFAULT_VIDEO_DIMENSIONS
-        }
-        // Already handled by `resolution.dimensions()` above.
-        VideoResolution::R480p => (800, 480),
-        VideoResolution::R720p => (1280, 720),
-        VideoResolution::R1080p => (1920, 1080),
-        VideoResolution::R1440p => (2560, 1440),
-    }
+    resolution.dimensions().unwrap_or_else(|| {
+        tracing::warn!(
+            raw_resolution = resolution.to_wire(),
+            fallback_width = DEFAULT_VIDEO_DIMENSIONS.0,
+            fallback_height = DEFAULT_VIDEO_DIMENSIONS.1,
+            "unrecognized VideoResolution; falling back to default dimensions"
+        );
+        DEFAULT_VIDEO_DIMENSIONS
+    })
 }
 
 /// Maps a [`VideoFps`] to a positive frames-per-second integer without panicking.
@@ -1009,6 +996,7 @@ mod tests {
         assert_eq!(resolution_dimensions(VideoResolution::R720p), (1280, 720));
         assert_eq!(resolution_dimensions(VideoResolution::R1080p), (1920, 1080));
         assert_eq!(resolution_dimensions(VideoResolution::R1440p), (2560, 1440));
+        assert_eq!(resolution_dimensions(VideoResolution::R2160p), (3840, 2160));
         assert_eq!(
             resolution_dimensions(VideoResolution::R720pPortrait),
             (720, 1280)
@@ -1018,8 +1006,17 @@ mod tests {
             (1080, 1920)
         );
         assert_eq!(
-            resolution_dimensions(VideoResolution::R1080pPortraitAlt),
-            (1080, 1920)
+            resolution_dimensions(VideoResolution::R1440pPortrait),
+            (1440, 2560)
+        );
+        assert_eq!(
+            resolution_dimensions(VideoResolution::R2160pPortrait),
+            (2160, 3840)
+        );
+        // A head unit asking for portrait 720p (wire 6) gets a 720x1280 stream.
+        assert_eq!(
+            resolution_dimensions(VideoResolution::from_wire(6)),
+            (720, 1280)
         );
         assert_eq!(
             resolution_dimensions(VideoResolution::Unknown(0)),
