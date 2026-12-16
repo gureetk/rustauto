@@ -55,6 +55,15 @@
                 android:text="@string/btn_stop" />
         </LinearLayout>
 
+        <!-- Debug builds only: host feasibility spike for third-party car apps. -->
+        <Button
+            android:id="@+id/btnCarAppProbe"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/btn_car_app_probe"
+            android:visibility="gone" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

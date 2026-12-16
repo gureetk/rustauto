@@ -1,6 +1,8 @@
 package dev.rustauto.app
 
 import android.Manifest
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +14,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import dev.rustauto.app.carhost.CarAppProbeActivity
 
 class MainActivity : AppCompatActivity() {
     private lateinit var btnImportCert: Button
@@ -124,6 +127,14 @@ class MainActivity : AppCompatActivity() {
 
         btnStop.setOnClickListener {
             RustAutoService.stopSession(this)
+        }
+
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        findViewById<Button>(R.id.btnCarAppProbe).apply {
+            visibility = if (debuggable) android.view.View.VISIBLE else android.view.View.GONE
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, CarAppProbeActivity::class.java))
+            }
         }
 
         requestNotificationPermissionIfNeeded()

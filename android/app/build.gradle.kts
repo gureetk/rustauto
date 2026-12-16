@@ -88,5 +88,8 @@ tasks.matching { task ->
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
+    // Host side of the Car App Library: AIDL stubs and model classes for the
+    // CarAppService host spike (carhost/).
+    implementation(libs.androidx.car.app)
     testImplementation(libs.junit)
 }

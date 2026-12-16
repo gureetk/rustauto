@@ -14,6 +14,13 @@
         android:name="android.hardware.usb.accessory"
         android:required="false" />
 
+    <!-- Android 11+ package visibility: find and bind car apps' CarAppService. -->
+    <queries>
+        <intent>
+            <action android:name="androidx.car.app.CarAppService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".RustAutoApp"
         android:allowBackup="false"
@@ -31,6 +38,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- Debug spike: host a third-party car app (see carhost/CarAppProbe.kt). -->
+        <activity
+            android:name=".carhost.CarAppProbeActivity"
+            android:exported="false" />
 
         <activity
             android:name=".UsbAttachActivity"
