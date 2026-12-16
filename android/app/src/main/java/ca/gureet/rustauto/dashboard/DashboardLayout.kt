@@ -43,6 +43,9 @@ enum class Control {
     /** Rail: the media app full screen (Milestone 7), or back from it. */
     MUSIC,
 
+    /** Rail: the unread conversations (Milestone 6), or back from them. */
+    MESSAGES,
+
     /** Rail: switch between split and full screen. */
     TOGGLE,
 
@@ -97,6 +100,8 @@ data class PlayerSlots(
     /** Previous/next and play/pause icon sizes in dp. */
     val skipIconDp: Float = 28f,
     val playIconDp: Float = 34f,
+    /** False when the player is shrunk beside a message banner: no Previous button. */
+    val showPrevious: Boolean = true,
 ) {
     val mini: Boolean get() = style == PlayerStyle.MINI
 }
@@ -152,8 +157,8 @@ data class DashboardLayout(
     fun hits(withPlayer: Boolean): List<Hit> {
         val slots = player
         if (!withPlayer || slots == null) return railButtons
-        return railButtons +
-            Hit(Control.PREVIOUS, slots.previous) +
+        val previous = if (slots.showPrevious) listOf(Hit(Control.PREVIOUS, slots.previous)) else emptyList()
+        return railButtons + previous +
             Hit(Control.PLAY_PAUSE, slots.playPause) +
             Hit(Control.NEXT, slots.next)
     }
@@ -509,9 +514,9 @@ data class DashboardLayout(
         }
 
         /**
-         * The clock and buttons: the navigation app and music at the start,
-         * the split/full toggle and exit at the end. On a rail too short for
-         * everything, the start buttons go first.
+         * The clock and buttons: the navigation app, music and messages at
+         * the start, the split/full toggle and exit at the end. On a rail too
+         * short for everything, the start buttons go first, last one first.
          */
         private fun railButtons(
             rail: PixelRect,
@@ -521,7 +526,7 @@ data class DashboardLayout(
             val size = px(RAIL_BUTTON_DP)
             val gap = px(RAIL_GAP_DP)
             val pad = px(RAIL_PADDING_DP)
-            val start = mutableListOf(Control.MAPS, Control.MUSIC)
+            val start = mutableListOf(Control.MAPS, Control.MUSIC, Control.MESSAGES)
             val end = listOf(Control.TOGGLE, Control.EXIT)
 
             val length = if (portrait) rail.width else rail.height

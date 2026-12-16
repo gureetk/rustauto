@@ -57,7 +57,7 @@ class DashboardLayoutTest {
         // Compact nav card in the map's corner; clear map under it.
         assertEquals(PixelRect(84, 8, 231, 92), l.nav.turnCard)
         assertEquals(PixelRect(76, 176, 455, 304), l.clear)
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
     }
 
     @Test
@@ -81,7 +81,7 @@ class DashboardLayoutTest {
         assertNull(l.playerColumn)
         assertEquals(PixelRect(76, 0, 724, 480), l.map)
         // The rail keeps every button, so split screen is one tap away.
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
         // A wide map gets the full-size card, and the clear area beside it.
         assertEquals(272, l.nav.turnCard!!.width)
         assertEquals(PixelRect(364, 0, 436, 480), l.clear)
@@ -185,7 +185,7 @@ class DashboardLayoutTest {
         assertInside(l.map, l.nav.bounds!!)
         assertInside(l.map, l.clear)
         assertFalse(overlaps(l.clear, l.nav.bounds!!))
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
         l.railButtons.forEach { assertInside(l.rail, it.rect) }
     }
 

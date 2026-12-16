@@ -152,28 +152,43 @@ car screens don't send these yet, so no host can show them.
 
 ## Milestone 6: messages on the car screen
 
-Planned. Android Auto doesn't run messaging apps on the car screen. Apps
-post `MessagingStyle` notifications with a reply action (a `RemoteInput`)
-and a mark-as-read action, and the host shows them and reads them out.
-rustauto can do the same with the notification access the music player
-already has, so Signal, Google Messages and similar apps work with no
-changes on their side.
+Built; waiting for a DHU check. Android Auto doesn't run messaging apps on
+the car screen. Apps post `MessagingStyle` notifications with a reply action
+(a `RemoteInput`) and a mark-as-read action, and the host shows them and
+reads them out. rustauto does the same with the notification access the
+music player already has, so Signal, Google Messages and similar apps work
+with no changes on their side. Background in
+[`car-app-host.md`](car-app-host.md#how-milestone-6-shows-messages).
 
-- [ ] Read `MessagingStyle` notifications that carry reply and
-      mark-as-read actions, through the notification listener the music
-      player already uses: conversation, sender, latest messages, app name
-      and icon. Other notifications are left out.
-- [ ] A compact banner on the car screen for a new message (app, sender,
-      first line), which stays clear of the navigation card and the rail,
-      and a way to see unread conversations.
-- [ ] Read aloud with Android's text-to-speech on the phone. Audio stays on
-      the car's Bluetooth link like navigation voice, so this needs no audio
-      channel to the head unit.
-- [ ] Quick replies: a few canned replies (such as "On my way" or "Driving,
-      I'll reply later") sent through the app's reply action, and mark as
-      read through its mark-as-read action.
-- [ ] Keep on-screen text short, as Android Auto does; longer messages are
-      read aloud.
+- [x] Read `MessagingStyle` notifications that carry a reply action,
+      through the notification listener the music player already uses:
+      conversation, sender, latest messages, app name and icon, the
+      conversation's picture, the phone's suggested replies and the
+      mark-as-read action when there is one. Other notifications, group
+      summaries and apps turned off in the settings are left out.
+- [x] A banner for each new message in the music player's place, sharing it
+      side by side (the design's option B): on top of the split-screen
+      panel, beside a smaller player in the portrait strip and in full
+      screen, or alone in the mini player's corner. It never covers the map
+      in split screen, the navigation card or the rail, and goes after 8
+      seconds. A messages button on the rail, with an unread count, lists
+      the unread conversations.
+- [x] Read aloud with Android's text-to-speech on the phone ("Maya says:
+      …", "In Climbing crew, Jordan says: …"). Audio goes over the car's
+      Bluetooth link like navigation voice, so this needs no audio channel
+      to the head unit. Music pauses while it reads. A conversation read to
+      the end is marked read, as on Android Auto.
+- [x] Quick replies: the phone's suggestions and up to six of the driver's
+      own (editable in the phone settings), sent through the app's reply
+      action after three seconds to undo, then marked read; and Mark read
+      through the app's mark-as-read action.
+- [x] Keep on-screen text short, as Android Auto does: three lines a
+      message, the newest messages that fit; the whole conversation is read
+      aloud.
+- [x] Phone settings: show new messages, show the message text, read new
+      messages aloud as they come, which apps, and the quick replies.
+- [ ] Confirmed on the DHU.
+- [ ] Confirmed in the car.
 
 Not in this milestone:
 

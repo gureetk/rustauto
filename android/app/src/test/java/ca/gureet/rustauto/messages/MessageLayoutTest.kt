@@ -1,0 +1,260 @@
+package ca.gureet.rustauto.messages
+
+import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.dashboard.DashboardLayout
+import ca.gureet.rustauto.dashboard.DashboardMode
+import ca.gureet.rustauto.dashboard.PlayerPosition
+import ca.gureet.rustauto.dashboard.PlayerStyle
+import ca.gureet.rustauto.overlay.OverlayParts
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MessageLayoutTest {
+    private val navigating = OverlayParts(guidance = true, next = true, eta = true)
+
+    private fun dashboard(
+        width: Int = 800,
+        height: Int = 480,
+        dpi: Int = 160,
+        mode: DashboardMode = DashboardMode.SPLIT,
+        player: PlayerPosition = PlayerPosition.RIGHT,
+        hasMedia: Boolean = true,
+    ) = DashboardLayout.compute(width, height, dpi, mode, player, navigating, hasMedia)
+
+    private fun assertInside(outer: PixelRect, inner: PixelRect) {
+        assertTrue(
+            "$inner inside $outer",
+            inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom,
+        )
+    }
+
+    private fun overlaps(a: PixelRect, b: PixelRect) =
+        a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 &&
+            a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    private fun assertBannerParts(b: BannerLayout) {
+        assertInside(b.frame, b.avatar)
+        assertInside(b.frame, b.read)
+        assertInside(b.frame, b.reply)
+        assertFalse("read and reply apart", overlaps(b.read, b.reply))
+        assertFalse("words clear of read", overlaps(b.text, b.read))
+        assertTrue(b.lines >= 1)
+    }
+
+    @Test
+    fun splitScreenBannerTakesTheTopOfTheMusicPanel() {
+        val d = dashboard()
+        val (shown, banner) = BannerPlacement.place(d, PlayerPosition.RIGHT)
+        val before = d.player!!
+        val after = shown.player!!
+        assertEquals(BannerShape.CARD, banner.shape)
+        assertBannerParts(banner)
+        assertInside(before.frame, banner.frame)
+        // The art and app name make room; the song, progress and buttons stay.
+        assertNull(after.art)
+        assertNull(after.source)
+        assertEquals(before.text, after.text)
+        assertEquals(before.progress, after.progress)
+        assertEquals(before.playPause, after.playPause)
+        assertTrue(banner.frame.bottom <= after.text.top)
+        // The map, rail and navigation card are untouched.
+        assertEquals(d.map, shown.map)
+        assertEquals(d.rail, shown.rail)
+        assertEquals(d.nav, shown.nav)
+        assertFalse(overlaps(banner.frame, d.map))
+    }
+
+    @Test
+    fun portraitBannerSharesTheStripWithASmallerPlayer() {
+        val d = dashboard(width = 768, height = 1024)
+        assertTrue(d.portrait)
+        assertEquals(PlayerStyle.STRIP, d.player!!.style)
+        val (shown, banner) = BannerPlacement.place(d, PlayerPosition.RIGHT)
+        val music = shown.player!!
+        assertEquals(BannerShape.ROW, banner.shape)
+        assertBannerParts(banner)
+        assertInside(d.player!!.frame, banner.frame)
+        assertInside(d.player!!.frame, music.frame)
+        assertFalse(overlaps(banner.frame, music.frame))
+        assertTrue("music on the right", music.frame.left > banner.frame.left)
+        // Art, play/pause and next; no previous, no words, no progress.
+        assertFalse(music.showPrevious)
+        assertNull(music.progress)
+        assertNotNull(music.art)
+        assertInside(music.frame, music.playPause)
+        assertInside(music.frame, music.next)
+        assertFalse(overlaps(music.playPause, music.next))
+        assertFalse(overlaps(banner.frame, d.map))
+    }
+
+    @Test
+    fun fullScreenBannerSitsBesideASmallerMiniPlayer() {
+        for (position in listOf(PlayerPosition.RIGHT, PlayerPosition.LEFT)) {
+            val d = dashboard(width = 1280, height = 720, mode = DashboardMode.FULL, player = position)
+            val mini = d.player!!
+            assertTrue(mini.mini)
+            val (shown, banner) = BannerPlacement.place(d, position)
+            val music = shown.player!!
+            assertEquals(BannerShape.ROW, banner.shape)
+            assertBannerParts(banner)
+            assertInside(d.map, banner.frame)
+            assertInside(d.map, music.frame)
+            assertFalse(overlaps(banner.frame, music.frame))
+            assertFalse(music.showPrevious)
+            // In the mini player's corner, at its height.
+            assertEquals(mini.frame.top, banner.frame.top)
+            assertEquals(mini.frame.bottom, banner.frame.bottom)
+            if (position == PlayerPosition.RIGHT) {
+                assertEquals(mini.frame.right, music.frame.right)
+                assertTrue(banner.frame.right <= music.frame.left)
+            } else {
+                assertEquals(mini.frame.left, music.frame.left)
+                assertTrue(banner.frame.left >= music.frame.right)
+            }
+            // The hidden previous button takes no taps.
+            val previous = music.previous
+            assertTrue(shown.hitTest(previous.left, previous.top, withPlayer = true) != ca.gureet.rustauto.dashboard.Control.PREVIOUS)
+        }
+    }
+
+    @Test
+    fun fullScreenBannerWithoutMusicGoesInTheCorner() {
+        val right = BannerPlacement.place(dashboard(mode = DashboardMode.FULL, hasMedia = false), PlayerPosition.RIGHT)
+        val left = BannerPlacement.place(dashboard(mode = DashboardMode.FULL, hasMedia = false), PlayerPosition.LEFT)
+        val map = right.first.map
+        assertNull(right.first.player)
+        assertInside(map, right.second.frame)
+        assertInside(map, left.second.frame)
+        assertEquals(map.right - 8, right.second.frame.right)
+        assertEquals(map.left + 8, left.second.frame.left)
+        assertEquals(map.bottom - 8, right.second.frame.bottom)
+        assertBannerParts(right.second)
+    }
+
+    @Test
+    fun bannerOverTheMediaScreenIsAtTheTop() {
+        val area = PixelRect(76, 0, 724, 480)
+        val b = BannerPlacement.overMedia(area, density = 1f, uiScale = 1f)
+        assertInside(area, b.frame)
+        assertEquals(8, b.frame.top)
+        assertEquals(area.right - 8, b.frame.right)
+        assertBannerParts(b)
+    }
+
+    @Test
+    fun bannerHitTest() {
+        val (_, b) = BannerPlacement.place(dashboard(), PlayerPosition.RIGHT)
+        assertEquals(MessageTarget.BannerRead, b.hitTest(b.read.left + 2, b.read.top + 2, 0))
+        assertEquals(MessageTarget.BannerReply, b.hitTest(b.reply.left + 2, b.reply.top + 2, 0))
+        assertEquals(MessageTarget.BannerOpen, b.hitTest(b.avatar.left + 2, b.avatar.top + 2, 0))
+        assertNull(b.hitTest(b.frame.left - 20, b.frame.top, 0))
+    }
+
+    private fun assertTargetsApart(l: MessageLayout) {
+        val rects = l.targets.map { it.second }.distinct()
+        for (i in rects.indices) for (j in i + 1 until rects.size) {
+            assertFalse("${rects[i]} and ${rects[j]}", overlaps(rects[i], rects[j]))
+        }
+        for ((_, r) in l.targets) assertInside(l.frame, r)
+    }
+
+    @Test
+    fun landscapePanelCoversTheMusicColumnNotTheRail() {
+        val d = dashboard()
+        val l = MessageLayout.compute(d, MessageView.Thread("a"))
+        assertTrue(l.frame.left >= d.rail.right)
+        assertNotNull(l.column)
+        assertInside(l.column!!, d.playerColumn!!)
+        assertEquals(l.column, l.covered)
+        // Wider than the music panel, but the map keeps a strip.
+        assertTrue(l.frame.width > d.player!!.frame.width)
+        assertTrue(l.covered.left > d.rail.right + 100)
+        assertNotNull(l.rectOf(MessageTarget.ReadAloud))
+        assertNotNull(l.rectOf(MessageTarget.Reply))
+        assertNotNull(l.rectOf(MessageTarget.MarkRead))
+        assertTargetsApart(l)
+        val bubbles = l.bubbles!!
+        assertTrue(bubbles.height > 100)
+        assertTrue(bubbles.bottom <= l.rectOf(MessageTarget.ReadAloud)!!.top)
+    }
+
+    @Test
+    fun markReadOnlyWhenTheAppAllowsIt() {
+        val l = MessageLayout.compute(dashboard(), MessageView.Thread("a"), canMarkRead = false)
+        assertNull(l.rectOf(MessageTarget.MarkRead))
+        assertTargetsApart(l)
+    }
+
+    @Test
+    fun fullScreenPanelFloatsOverTheMap() {
+        val d = dashboard(width = 1280, height = 720, mode = DashboardMode.FULL)
+        val l = MessageLayout.compute(d, MessageView.Thread("a"))
+        assertNull(l.column)
+        assertInside(d.map, l.frame)
+        assertEquals(l.frame, l.covered)
+        assertTargetsApart(l)
+    }
+
+    @Test
+    fun portraitPanelRisesAboveTheRail() {
+        val d = dashboard(width = 768, height = 1024)
+        val l = MessageLayout.compute(d, MessageView.Thread("a"))
+        assertTrue(l.frame.bottom <= d.rail.top)
+        assertInside(l.column!!, d.playerColumn!!)
+        assertTrue(l.stackedButtons)
+        assertTargetsApart(l)
+    }
+
+    @Test
+    fun repliesShowSuggestionsAndQuickReplies() {
+        val l = MessageLayout.compute(dashboard(width = 1280, height = 720), MessageView.Replies("a"), suggestions = 3, replies = 4)
+        assertEquals(2, l.labels.size)
+        assertEquals(3, l.targets.count { it.first is MessageTarget.Suggestion })
+        assertEquals(4, l.targets.count { it.first is MessageTarget.QuickReply })
+        assertTargetsApart(l)
+    }
+
+    @Test
+    fun repliesThatDontFitAreLeftOut() {
+        val l = MessageLayout.compute(dashboard(), MessageView.Replies("a"), suggestions = 0, replies = 6)
+        val shown = l.targets.count { it.first is MessageTarget.QuickReply }
+        assertTrue(shown in 1..6)
+        assertTargetsApart(l)
+    }
+
+    @Test
+    fun sendingHasUndoOnTheBackButtonAndTheBar() {
+        val l = MessageLayout.compute(dashboard(), MessageView.Sending("a", "On my way"))
+        val undos = l.targets.filter { it.first == MessageTarget.Undo }.map { it.second }
+        assertEquals(2, undos.size)
+        assertEquals(l.back, undos.first())
+        assertInside(l.sendingBar!!, undos.last())
+    }
+
+    @Test
+    fun inboxRowsFitThePanel() {
+        val l = MessageLayout.compute(dashboard(), MessageView.Inbox, rows = 12)
+        val rows = l.targets.filter { it.first is MessageTarget.Row }
+        assertTrue(rows.isNotEmpty() && rows.size < 12)
+        assertNotNull(l.rectOf(MessageTarget.MarkAllRead))
+        assertTargetsApart(l)
+        val empty = MessageLayout.compute(dashboard(), MessageView.Inbox, rows = 0)
+        assertNull(empty.rectOf(MessageTarget.MarkAllRead))
+    }
+
+    @Test
+    fun panelHitTestTakesEveryFingerOnIt() {
+        val l = MessageLayout.compute(dashboard(), MessageView.Thread("a"))
+        val reply = l.rectOf(MessageTarget.Reply)!!
+        assertEquals(MessageTarget.Reply, l.hitTest(reply.left + 4, reply.top + 4, 8))
+        val bubbles = l.bubbles!!
+        assertEquals(MessageTarget.Panel, l.hitTest(bubbles.left + 4, bubbles.top + 40, 8))
+        // The column's margin too, in split screen.
+        assertEquals(MessageTarget.Panel, l.hitTest(l.column!!.left + 1, 2, 0))
+        assertNull(l.hitTest(l.column!!.left - 10, 200, 0))
+    }
+}
