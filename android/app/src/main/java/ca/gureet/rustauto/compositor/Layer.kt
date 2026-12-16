@@ -62,6 +62,12 @@ class LayerStack {
         const val Z_STATUS = 200
 
         /**
+         * A media app full screen (Now Playing, browsing, search), drawn by
+         * rustauto over everything but the rail.
+         */
+        const val Z_MEDIA = 250
+
+        /**
          * rustauto's dashboard (rail, music player, navigation card), on top
          * so the driver can always switch screens or leave.
          */

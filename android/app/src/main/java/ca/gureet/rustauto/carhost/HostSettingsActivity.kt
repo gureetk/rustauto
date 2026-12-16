@@ -19,15 +19,19 @@ import androidx.core.view.WindowInsetsCompat
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.media.MediaAccess
+import ca.gureet.rustauto.media.MediaAppCheck
+import ca.gureet.rustauto.media.MediaApps
 
 /**
  * Car screen settings: which navigation app rustauto shows (or the test
- * pattern), where the music player goes, and the notification access the
- * player needs. Choices apply from the next session.
+ * pattern), where the music player goes, the notification access the
+ * player needs, and a check of which media apps let rustauto browse them.
+ * Choices apply from the next session.
  */
 class HostSettingsActivity : AppCompatActivity() {
     private var pad = 0
     private lateinit var mediaStatus: TextView
+    private var appCheck: MediaAppCheck? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -58,8 +62,14 @@ class HostSettingsActivity : AppCompatActivity() {
         addNavigationSection(content)
         addPlayerSection(content)
         addMediaSection(content)
+        addMediaAppsSection(content)
 
         setContentView(root)
+    }
+
+    override fun onDestroy() {
+        appCheck?.cancel()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -133,6 +143,57 @@ class HostSettingsActivity : AppCompatActivity() {
             setOnClickListener { openMediaAccess() }
         })
         content.addView(hint(R.string.host_settings_media_restricted))
+    }
+
+    private fun addMediaAppsSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_apps_heading))
+        content.addView(hint(R.string.host_settings_apps_hint))
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val button = Button(this).apply { setText(R.string.host_settings_apps_button) }
+        content.addView(button)
+        content.addView(results)
+        button.setOnClickListener {
+            appCheck?.cancel()
+            results.removeAllViews()
+            val apps = MediaApps.find(this)
+            if (apps.isEmpty()) {
+                results.addView(hint(R.string.host_settings_apps_none))
+                return@setOnClickListener
+            }
+            button.isEnabled = false
+            val rows = apps.associate { app ->
+                val row = TextView(this).apply {
+                    text = "${app.label}\n${getString(R.string.host_settings_apps_checking)}"
+                    setPadding(0, pad / 2, 0, pad / 2)
+                }
+                results.addView(row)
+                app.packageName to row
+            }
+            val check = MediaAppCheck(this)
+            appCheck = check
+            check.run(
+                apps,
+                onResult = { result -> rows[result.app.packageName]?.text = "${result.app.label}\n${describe(result)}" },
+                onDone = { button.isEnabled = true },
+            )
+        }
+    }
+
+    private fun describe(result: MediaAppCheck.Result): String = when (result.outcome) {
+        MediaAppCheck.Outcome.WORKS -> {
+            val parts = listOfNotNull(
+                if (result.tabs > 0) {
+                    getString(R.string.host_settings_apps_tabs, result.tabs)
+                } else {
+                    getString(R.string.host_settings_apps_items, result.items)
+                },
+                getString(R.string.host_settings_apps_search).takeIf { result.search },
+            )
+            getString(R.string.host_settings_apps_works, parts.joinToString(", "))
+        }
+        MediaAppCheck.Outcome.EMPTY -> getString(R.string.host_settings_apps_empty)
+        MediaAppCheck.Outcome.REFUSED -> getString(R.string.host_settings_apps_refused)
+        MediaAppCheck.Outcome.NO_ANSWER -> getString(R.string.host_settings_apps_no_answer)
     }
 
     private fun openMediaAccess() {

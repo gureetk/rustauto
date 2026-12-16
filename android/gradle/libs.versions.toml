@@ -5,11 +5,13 @@ coreKtx = "1.18.0"
 appcompat = "1.8.0"
 junit = "4.13.2"
 carApp = "1.8.0-rc01"
+androidxMedia = "1.7.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 androidx-car-app = { group = "androidx.car.app", name = "app", version.ref = "carApp" }
+androidx-media = { group = "androidx.media", name = "media", version.ref = "androidxMedia" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

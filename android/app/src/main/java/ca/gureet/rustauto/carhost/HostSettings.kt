@@ -17,8 +17,8 @@ sealed interface VideoSourceChoice {
 
 /**
  * The car screen's settings, kept in shared preferences: the navigation app,
- * where the full-screen mini player goes, and whether the map was last full
- * screen.
+ * where the full-screen mini player goes, whether the map was last full
+ * screen, and the media app last opened full screen.
  *
  * With no navigation app saved, the first installed one is used (Vela Maps if
  * it's there), and the test pattern if there are none.
@@ -28,6 +28,7 @@ object HostSettings {
     private const val KEY_SOURCE = "video_source"
     private const val KEY_PLAYER = "player_position"
     private const val KEY_MODE = "dashboard_mode"
+    private const val KEY_MEDIA_APP = "media_app"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -64,6 +65,13 @@ object HostSettings {
 
     fun saveDashboardMode(context: Context, mode: DashboardMode) {
         prefs(context).edit().putString(KEY_MODE, mode.name).apply()
+    }
+
+    /** The package of the media app last shown full screen on the car, if any. */
+    fun mediaApp(context: Context): String? = prefs(context).getString(KEY_MEDIA_APP, null)
+
+    fun saveMediaApp(context: Context, packageName: String) {
+        prefs(context).edit().putString(KEY_MEDIA_APP, packageName).apply()
     }
 
     private inline fun <reified T : Enum<T>> enumOrNull(name: String?): T? =

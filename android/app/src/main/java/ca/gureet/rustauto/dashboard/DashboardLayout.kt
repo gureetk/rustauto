@@ -31,7 +31,7 @@ enum class Control {
     /** Rail: the navigation app, full screen. */
     MAPS,
 
-    /** Rail: back to split screen with the music player. */
+    /** Rail: the media app full screen (Milestone 7), or back from it. */
     MUSIC,
 
     /** Rail: switch between split and full screen. */
@@ -42,6 +42,9 @@ enum class Control {
     PREVIOUS,
     PLAY_PAUSE,
     NEXT,
+
+    /** The player's art and title (not its buttons): the media app full screen. */
+    OPEN_PLAYER,
 }
 
 /** A tappable [control] drawn at [rect]. */
@@ -127,14 +130,21 @@ data class DashboardLayout(
 
     /**
      * The control under ([x], [y]), allowing [TOUCH_SLOP_DP] around each
-     * button for fingers on a bumpy road. The nearest button wins.
+     * button for fingers on a bumpy road. The nearest button wins. Elsewhere
+     * on the player (the split-screen panel, or the mini player when
+     * [withPlayer]) is [Control.OPEN_PLAYER]. With [railOnly] (the media
+     * screen covers the rest), only the rail's buttons count.
      */
-    fun hitTest(x: Int, y: Int, withPlayer: Boolean): Control? {
+    fun hitTest(x: Int, y: Int, withPlayer: Boolean, railOnly: Boolean = false): Control? {
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        return hits(withPlayer)
+        val button = hits(withPlayer && !railOnly)
             .filter { contains(it.rect, x, y, slop) }
             .minByOrNull { distanceToCentre(it.rect, x, y) }
             ?.control
+        if (button != null || railOnly) return button
+        val slots = player ?: return null
+        val shown = !slots.mini || withPlayer
+        return if (shown && contains(slots.frame, x, y, 0)) Control.OPEN_PLAYER else null
     }
 
     companion object {
