@@ -60,10 +60,16 @@ depends on `androidx.car.app:app` for the AIDL stubs and model classes.
 
 ## How Milestone 2 does it
 
-Vela draws its map with `Surface.lockCanvas()`, which is software rendering,
-and MediaCodec's input surface is meant for OpenGL. So the app's surface is a
-`SurfaceTexture`, and a GL compositor draws it into the encoder's input
-surface each frame.
+Vela draws its car map with OpenGL: a live MapLibre `MapView` in a
+`Presentation` on a `VirtualDisplay` that targets the host's surface (its
+`carLiveMap` setting, on by default). It falls back to software snapshots
+(`Surface.lockCanvas()`) for the rest of a session only if the live map
+fails: an exception, no frame within 6 s, a GL error, or the presentation
+dismissed four times. Either way the app's surface is a `SurfaceTexture`, and
+a GL compositor draws it into the encoder's input surface each frame, so
+rustauto doesn't care which one Vela uses. Under rustauto Vela uses the live
+GL map (confirmed on the DHU, 2026-12-16; `adb logcat -s VelaCar` shows
+`live car map on a 800x480 display …`).
 
 - When the head unit starts video, `CarAppScene` creates the app's layer at
   the size of the visible area (the stream minus the head unit's margins) and
@@ -127,6 +133,7 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
 
 Not drawn yet: the app's action strip and map buttons (they need touch),
 junction images, and other templates such as route previews and lists.
+(Milestone 5 draws the app's other screens; see below.)
 
 ## How Milestone 4 lays out the car screen
 
@@ -175,8 +182,8 @@ the navigation card in the map's corner, and a music player. Code:
   so steering wheel buttons stay with Bluetooth. Touch events go from Rust to
   `Scene.onTouch()`. `TouchMapping` scales them from the head unit's touch
   screen size (from service discovery) to the visible area. A tap is a press
-  and a release on the same button, with 8 dp of slop. Everything else is
-  ignored until Milestone 5 passes map touches to the app.
+  and a release on the same button, with 8 dp of slop. Everything else was
+  ignored until Milestone 5 (below) sent touches on the app's screen to it.
 - Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
   `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
   the session stays connected.
@@ -189,3 +196,82 @@ the navigation card in the map's corner, and a music player. Code:
 - Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
   800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 
+## How Milestone 5 draws the app's screens
+
+Android Auto draws a car app's screens from its templates, in the host's own
+style. With no destination set, Vela sends a `NavigationTemplate` with an
+action strip (Search, a list button, Saved, Settings) and a map action strip
+(recentre, zoom in, zoom out) and nothing else; the list button opens a
+`PlaceListNavigationTemplate` of destinations and nearby categories, and
+picking one gives a `RoutePreviewNavigationTemplate` with a Go button. Search
+is a `SearchTemplate`, Saved and Settings are `ListTemplate`s. rustauto draws
+all of these. Code: `carhost/TemplateReader.kt`, `template/`.
+
+- Reading: on every `invalidate()` the bridge fetches the template and
+  `TemplateReader` turns it into a `CarScreen`, a plain model of what to
+  draw: a header, the action strip, the map action strip, a list of rows
+  (title, up to two lines of text, image, place marker, toggle, number,
+  chevron), a message, a search box and bottom buttons. Each listener
+  (`OnClickDelegate`, `OnCheckedChangeDelegate`, `OnSelectedDelegate`,
+  `OnItemVisibilityChangedDelegate`, `SearchCallbackDelegate`) gets a handle,
+  an index into the delegates kept with that template. The same template read
+  twice gives an equal screen, so it isn't painted again. Distance and
+  duration spans are written out, as for turn cards (`AppContent` is shared
+  with `NavigationReader`).
+- Three shapes, all inside the dashboard's map area (`TemplateLayout`):
+  - Map screens (`NavigationTemplate`): the action strip is a row of pills in
+    the map's top-right corner, titled when they fit, icons only when not,
+    and a column when even that doesn't fit beside the navigation card. The
+    map action strip is a column of round 48 dp buttons in the bottom-right
+    corner, above the mini player.
+  - Map with a card (place lists, route previews, `MapWithContentTemplate`):
+    a card in the top-left corner, 42% of the map's width (250 to 400 dp),
+    only as tall as its header, rows and buttons, and at most down to the
+    mini player if it's on that side. The rows scroll when they don't fit.
+    The strips sit to its right. On a map smaller than 640x440 dp the card
+    and everything in it are drawn at 85% (the strips stay full size). On the
+    DHU at 800x480 in full screen the card is 304 px wide at (84, 8); in split
+    screen it's 213 px wide, under half the map.
+  - Route previews: each route is drawn as Google Maps draws one, a bar in
+    the route's map colour (blue when chosen), the time large, and the
+    distance and the row's other words (the road) under it. The time and
+    distance come from the row's `DurationSpan` and `DistanceSpan`. The chosen
+    route is outlined, and Go has a direction arrow.
+    The card is left out of the visible and stable areas sent to the app, so
+    the map centres beside it; the strips stay in, as in Android Auto.
+  - Full screen (lists, search, messages, panes, grids): an opaque panel over
+    the whole map area with a header, rows in a centred column up to 760 dp
+    wide, and buttons along the bottom. The mini player hides while one
+    shows. The app's surface stays where it is underneath.
+- Drawing: `TemplatePainter` is a `CanvasLayer` painter at `Z_TEMPLATE`,
+  between the map (`Z_BASE`) and the status card and dashboard, so the rail
+  and turn card stay on top. It paints only when the screen, scroll, pressed
+  row or toast changes, in the M4 style: cards `#202124` with 12 dp corners
+  and a shadow, round 48 dp map buttons, secondary text `#BDC1C6`, accent
+  `#8AB4F8`, Roboto. App icons are rendered once per size and cached. Icon
+  images the app marks as icons (and dark, colourless ones) are tinted white.
+- Touch: `CarAppScene` gives each finger to what it lands on first:
+  rustauto's rail, player and cards, then the app's screen
+  (`TemplateController`), then the map. On the app's screen a press
+  highlights a button or row, a drag beyond 8 dp scrolls the list instead,
+  and a release on the same target is a tap:
+  - a button or row: `OnClickDelegate.sendClick()`;
+  - a toggle row: `OnCheckedChangeDelegate.sendCheckedChange(!checked)`;
+  - a row in a selectable list (route options): `OnSelectedDelegate`;
+  - a back button: `IAppManager.onBackPressed()` (or closes the keyboard);
+  - after scrolling: `OnItemVisibilityChangedDelegate` with the rows now in
+    view.
+  Every call gets an `OnDoneCallback`; failures are logged.
+- Search: tapping the search box opens rustauto's keyboard at the bottom of
+  the screen (letters, a numbers page, space, backspace, search). Each key
+  sends `sendSearchTextChanged()`, and the search key sends
+  `sendSearchSubmitted()`. The text itself isn't logged.
+- Toasts (`IAppHost.showToast()`) show as a pill near the bottom for 2 or
+  3.5 seconds.
+- Logs: `screen: NavigationTemplate, 4 actions, 3 map buttons` when the
+  screen changes (`rustauto-carhost`), and `car screen tap: "Search"`,
+  `car screen tap: row 2 "Gas stations"` and so on (`rustauto`).
+
+Not drawn yet: alerts (`showAlert`), pan mode's arrow buttons, compose and
+media playback actions, and a driving lock for the keyboard and long lists.
+Touches on the map itself aren't sent to the app yet.

@@ -11,8 +11,10 @@ import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
+import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.SurfaceLayer
 import ca.gureet.rustauto.compositor.VideoGeometry
+import ca.gureet.rustauto.dashboard.ClearArea
 import ca.gureet.rustauto.dashboard.Control
 import ca.gureet.rustauto.dashboard.DashboardFrame
 import ca.gureet.rustauto.dashboard.DashboardLayout
@@ -24,6 +26,10 @@ import ca.gureet.rustauto.media.MediaWatcher
 import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.OverlayParts
+import ca.gureet.rustauto.template.CarScreen
+import ca.gureet.rustauto.template.TemplateController
+import ca.gureet.rustauto.template.TemplatePainter
+import kotlin.math.roundToInt
 
 /**
  * What one session shows on the car screen: which layers go into the
@@ -109,8 +115,13 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * which part of its surface nothing covers (its visible and stable areas),
  * and keeps the vehicle and route there.
  *
- * Taps on the rail and the player's buttons are handled here; the map takes
- * no touches yet (Milestone 5).
+ * The app's own screen (its template: buttons over the map, a place list,
+ * search, settings) is drawn by a [TemplateController] in a layer between
+ * the map and the dashboard, inside the dashboard's map area.
+ *
+ * A touch belongs to whatever the finger lands on first: rustauto's rail,
+ * player and cards, then the app's screen. Touches on the map itself are
+ * ignored for now (Milestone 5 passes them to the app).
  */
 class CarAppScene(
     private val context: Context,
@@ -122,11 +133,19 @@ class CarAppScene(
     private val main = Handler(Looper.getMainLooper())
     private val statusPainter = StatusCardPainter()
     private val dashboardPainter = DashboardPainter()
+    private val templatePainter = TemplatePainter()
+    private val templates = TemplateController(
+        painter = templatePainter,
+        perform = { tap -> bridge?.perform(tap) },
+        onScreenChanged = { relayout() },
+    )
     private val touch = TouchMapping()
+    private var owner = TouchOwner.NONE
     private val playerPosition = HostSettings.playerPosition(context)
     private var mode = HostSettings.dashboardMode(context)
     private var appLayer: SurfaceLayer? = null
     private var dashboardLayer: CanvasLayer? = null
+    private var templateLayer: CanvasLayer? = null
     private var statusLayer: CanvasLayer? = null
     private var navigation: NavDisplay? = null
     private var nowPlaying: NowPlaying? = null
@@ -171,6 +190,16 @@ class CarAppScene(
             navigation = display
             if (partsChanged) relayout() else render()
         }
+
+        override fun onScreen(screen: CarScreen?) {
+            if (stopped) return
+            templates.show(screen)
+        }
+
+        override fun onToast(text: String, long: Boolean) {
+            if (stopped) return
+            templates.toast(text, long)
+        }
     }
 
     /** Redraws the clock and the track's progress once a second, on the second. */
@@ -199,6 +228,9 @@ class CarAppScene(
             val status = CanvasLayer(content.width, content.height, content, statusPainter)
             statusLayer = status
             layers.add(status, LayerStack.Z_STATUS)
+            val template = CanvasLayer(content.width, content.height, content, templatePainter)
+            templateLayer = template
+            layers.add(template, LayerStack.Z_TEMPLATE)
             val dashboard = CanvasLayer(content.width, content.height, content, dashboardPainter)
             dashboardLayer = dashboard
             layers.add(dashboard, LayerStack.Z_DASHBOARD)
@@ -219,6 +251,7 @@ class CarAppScene(
         } else if (geometry != previous) {
             surfaceLayer.resize(content.width, content.height, content)
             statusLayer?.resize(content.width, content.height, content)
+            templateLayer?.resize(content.width, content.height, content)
             dashboardLayer?.resize(content.width, content.height, content)
             relayout()
             bridge?.setSurface(surfaceLayer.surface, geometry)
@@ -237,18 +270,56 @@ class CarAppScene(
         if (action == ACTION_POINTER_DOWN) {
             // Two fingers aren't a tap on a button.
             touch.cancel()
+            templates.cancel()
+            owner = TouchOwner.NONE
             render()
             return
         }
-        val x = pointers.getOrNull(1) ?: return
-        val y = pointers.getOrNull(2) ?: return
-        val before = touch.pressed
-        val tapped = touch.onTouch(action, x, y, current.width, current.height) { px, py ->
-            current.hitTest(px, py, withPlayer = nowPlaying != null)
+        val rawX = pointers.getOrNull(1) ?: return
+        val rawY = pointers.getOrNull(2) ?: return
+        if (action == TouchMapping.ACTION_PRESS) {
+            val x = TouchMapping.scale(rawX, touch.touchWidth, current.width)
+            val y = TouchMapping.scale(rawY, touch.touchHeight, current.height)
+            owner = when {
+                dashboardOwns(current, x, y) -> TouchOwner.DASHBOARD
+                templates.press(x, y) -> TouchOwner.APP_SCREEN
+                else -> TouchOwner.MAP
+            }
         }
-        if (touch.pressed != before) render()
-        tapped?.let { perform(it) }
+        when (owner) {
+            TouchOwner.DASHBOARD -> {
+                val before = touch.pressed
+                val tapped = touch.onTouch(action, rawX, rawY, current.width, current.height) { px, py ->
+                    current.hitTest(px, py, withPlayer = nowPlaying != null)
+                }
+                if (touch.pressed != before) render()
+                tapped?.let { perform(it) }
+            }
+            TouchOwner.APP_SCREEN -> templates.onTouch(
+                action,
+                TouchMapping.scale(rawX, touch.touchWidth, current.width),
+                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+            )
+            TouchOwner.MAP, TouchOwner.NONE -> Unit
+        }
+        if (action == TouchMapping.ACTION_RELEASE) owner = TouchOwner.NONE
     }
+
+    /**
+     * Whether a finger landing at ([x], [y]) is rustauto's: a rail or player
+     * button, anywhere outside the map, or one of rustauto's cards over it.
+     */
+    private fun dashboardOwns(current: DashboardLayout, x: Int, y: Int): Boolean {
+        if (current.hitTest(x, y, withPlayer = nowPlaying != null) != null) return true
+        if (!inside(current.map, x, y)) return true
+        return dashboardCards(current).any { inside(it, x, y) }
+    }
+
+    /** rustauto's own cards over the map: the navigation card and the mini player. */
+    private fun dashboardCards(current: DashboardLayout): List<PixelRect> =
+        listOfNotNull(current.nav.bounds, current.player?.takeIf { it.mini && nowPlaying != null }?.frame)
+
+    private fun inside(r: PixelRect, x: Int, y: Int): Boolean = x >= r.left && x < r.right && y >= r.top && y < r.bottom
 
     private fun perform(control: Control) {
         Log.i(TAG, "car screen tap: ${control.name.lowercase()}")
@@ -297,16 +368,23 @@ class CarAppScene(
             mode = mode,
             player = playerPosition,
             parts = navigation?.parts ?: OverlayParts(guidance = false),
-            hasMedia = nowPlaying != null,
+            // The mini player would cover the app's lists and keyboard.
+            hasMedia = nowPlaying != null && !templates.coversMap,
         )
         if (next != layout) {
             // Buttons may have moved under the finger.
             touch.cancel()
             layout = next
             statusPainter.setArea(next.map)
-            // The cards stay put while navigating, so the stable area is the visible one.
-            bridge?.setAreas(visible = next.clear, stable = next.clear)
         }
+        val cards = dashboardCards(next)
+        templates.place(next.map, next.density, next.uiScale, cards)
+        // The app's own card (a place list) covers the map too; the map centres beside it.
+        val clear = templates.covered?.let { card ->
+            ClearArea.largest(next.map, cards + card, next.px(DashboardLayout.MARGIN_DP).roundToInt())
+        } ?: next.clear
+        // The cards stay put while navigating, so the stable area is the visible one.
+        bridge?.setAreas(visible = clear, stable = clear)
         render()
     }
 
@@ -327,6 +405,7 @@ class CarAppScene(
                 pressed = touch.pressed,
             ),
         )
+        templates.render()
     }
 
     private fun clock(): String {
@@ -345,6 +424,7 @@ class CarAppScene(
     override fun stop(onStopped: () -> Unit) {
         stopped = true
         main.removeCallbacks(ticker)
+        templates.stop()
         media?.stop()
         media = null
         val current = bridge
@@ -362,14 +442,19 @@ class CarAppScene(
     private fun removeLayers() {
         appLayer?.let { layers.remove(it) }
         statusLayer?.let { layers.remove(it) }
+        templateLayer?.let { layers.remove(it) }
         dashboardLayer?.let { layers.remove(it) }
     }
 
     override fun release() {
         appLayer?.release()
         statusLayer?.release()
+        templateLayer?.release()
         dashboardLayer?.release()
     }
+
+    /** Who a finger belongs to, decided where it lands. */
+    private enum class TouchOwner { NONE, DASHBOARD, APP_SCREEN, MAP }
 
     private companion object {
         const val TAG = "rustauto"

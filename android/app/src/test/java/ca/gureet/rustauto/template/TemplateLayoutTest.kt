@@ -1,0 +1,364 @@
+package ca.gureet.rustauto.template
+
+import android.graphics.drawable.ColorDrawable
+import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.overlay.AppImage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TemplateLayoutTest {
+    private val measure = TextMeasure { text, size -> text.length * size * 0.55f }
+
+    /** The map beside a 76 px rail on an 800x480 screen at 160 dpi (full screen). */
+    private val fullMap = PixelRect(76, 0, 724, 480)
+
+    /** The map in split screen on the same screen, between the rail and the player. */
+    private val splitMap = PixelRect(76, 0, 455, 480)
+
+    private fun custom(handle: Int, title: String? = null, icon: Boolean = true) =
+        ScreenAction(ActionKind.CUSTOM, handle, title = title, icon = if (icon) image else null)
+
+    // The layout only checks whether there's an image, never draws it.
+    private val image = AppImage(ColorDrawable(), null)
+
+    /** Vela's landing screen: Search (titled), list, Saved, Settings; re-centre and zoom on the map. */
+    private val landing = CarScreen(
+        template = "NavigationTemplate",
+        id = "landing",
+        kind = ScreenKind.MAP,
+        actions = listOf(custom(0, "Search"), custom(1), custom(2), custom(3)),
+        mapActions = listOf(custom(4), custom(5), custom(6)),
+    )
+
+    private fun rows(count: Int, texts: Int = 1) = (0 until count).map { i ->
+        ScreenRow(index = i, title = "Place $i", texts = List(texts) { "Line $it" }, handle = 10 + i, browsable = true)
+    }
+
+    private fun placeList(count: Int) = CarScreen(
+        template = "PlaceListNavigationTemplate",
+        id = "list",
+        kind = ScreenKind.MAP_WITH_CARD,
+        header = ScreenHeader("Vela Maps", start = ScreenAction(ActionKind.APP_ICON)),
+        actions = listOf(custom(0, "Search"), custom(1), custom(2), custom(3)),
+        mapActions = listOf(custom(4), custom(5), custom(6)),
+        list = ScreenList(rows(count)),
+    )
+
+    private fun layout(
+        screen: CarScreen,
+        area: PixelRect = fullMap,
+        obstacles: List<PixelRect> = emptyList(),
+        state: TemplateState = TemplateState(),
+        toast: String? = null,
+    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast)
+
+    @Test
+    fun landingStripFitsWithTitlesInTheTopRight() {
+        val l = layout(landing)
+        assertEquals(4, l.strip.size)
+        assertTrue(l.strip.first().showTitle)
+        assertTrue(l.strip.drop(1).none { it.showTitle })
+        // Right-aligned with the map's margin, all on one row.
+        assertEquals(fullMap.right - 8, l.strip.last().rect.right)
+        assertTrue(l.strip.all { it.rect.top == 8 && it.rect.height == 48 })
+        assertNull(l.card)
+        assertNull(l.panel)
+    }
+
+    @Test
+    fun mapButtonsStackAtTheBottomRight() {
+        val l = layout(landing)
+        assertEquals(3, l.mapStrip.size)
+        assertEquals(480 - 8, l.mapStrip.last().rect.bottom)
+        assertTrue(l.mapStrip.all { it.rect.right == fullMap.right - 8 })
+        // In the app's order, top to bottom.
+        assertEquals(listOf(4, 5, 6), l.mapStrip.map { it.action.handle })
+    }
+
+    @Test
+    fun mapButtonsStayAboveAMiniPlayerInTheirCorner() {
+        val mini = PixelRect(456, 400, 336, 72)
+        val l = layout(landing, obstacles = listOf(mini))
+        assertEquals(mini.top - 8, l.mapStrip.last().rect.bottom)
+    }
+
+    @Test
+    fun stripDropsTitlesThenStacksWhenTheTurnCardLeavesNoRoom() {
+        // Split screen with a compact turn card in the top left.
+        val card = PixelRect(84, 8, 231, 200)
+        val l = layout(landing, area = splitMap, obstacles = listOf(card))
+        // 531 - 8 - (315 + 8) = 200 px: too narrow for four buttons in a row.
+        assertEquals(4, l.strip.size)
+        val xs = l.strip.map { it.rect.left }.toSet()
+        assertEquals(1, xs.size)
+        assertTrue(l.strip.none { it.showTitle })
+        // The map buttons go below the stacked strip, as many as fit.
+        val stripBottom = l.strip.maxOf { it.rect.bottom }
+        assertTrue(l.mapStrip.all { it.rect.top >= stripBottom })
+    }
+
+    @Test
+    fun stripWithoutTitlesWhenOnlyIconsFit() {
+        val card = PixelRect(84, 8, 231, 200)
+        val wide = PixelRect(76, 0, 520, 480)
+        val l = layout(landing, area = wide, obstacles = listOf(card))
+        // 596 - 8 - 323 = 265 px: four round buttons (4 x 48 + 3 x 8 = 216) fit; with "Search" titled (291) they don't.
+        assertEquals(setOf(8), l.strip.map { it.rect.top }.toSet())
+        assertTrue(l.strip.none { it.showTitle })
+    }
+
+    @Test
+    fun placeListGetsACardOnTheLeftAndStripsBesideIt() {
+        val l = layout(placeList(6))
+        val card = assertNotNullAndGet(l.card)
+        assertEquals(84, card.left)
+        assertEquals(8, card.top)
+        // 42% of 724 px, between 250 and 400 dp.
+        assertEquals(304, card.width)
+        // As tall as its header and six rows of 66 px.
+        assertEquals(8 + 56 + 6 * 66, card.bottom)
+        assertEquals(card, l.covered)
+        val header = assertNotNullAndGet(l.header)
+        assertEquals(56, header.rect.height)
+        assertEquals(ActionKind.APP_ICON, header.start?.action?.kind)
+        assertTrue(l.strip.all { it.rect.left >= card.right + 8 })
+        assertEquals(6, l.rows.size)
+        assertTrue(l.rows.all { it.rect.left == card.left && it.rect.width == card.width })
+    }
+
+    @Test
+    fun routeChoicesAreTheirTimeAndOneLine() {
+        val routes = (0 until 3).map { i ->
+            ScreenRow(
+                index = i,
+                title = "Route $i",
+                texts = listOf("${20 + i} min · 12 mi", "Tolls"),
+                route = RouteInfo("${20 + i} min", "12 mi", listOf("Route $i", "Tolls")),
+            )
+        }
+        val screen = CarScreen(
+            template = "RoutePreviewNavigationTemplate",
+            id = "preview",
+            kind = ScreenKind.MAP_WITH_CARD,
+            header = ScreenHeader("Coffee", start = ScreenAction(ActionKind.BACK)),
+            list = ScreenList(routes, selectable = true, selectHandle = 7),
+            buttons = listOf(ScreenAction(ActionKind.CUSTOM, 9, title = "Go", primary = true, navigate = true)),
+        )
+        val l = layout(screen)
+        // All three routes show, each 66 px whatever the number of texts.
+        assertEquals(3, l.rows.size)
+        assertTrue(l.rows.all { it.rect.height == 66 && it.tappable })
+        assertEquals(0, l.maxScroll)
+        // The same rows outside a route list keep both lines.
+        val plain = layout(screen.copy(list = ScreenList(routes)))
+        assertEquals(86, plain.rows.first().rect.height)
+    }
+
+    @Test
+    fun cardIsOnlyAsTallAsItsRows() {
+        val l = layout(placeList(2))
+        assertEquals(8 + 56 + 2 * 66, l.card?.bottom)
+        assertEquals(0, l.maxScroll)
+    }
+
+    @Test
+    fun splitScreenGetsASmallerCard() {
+        val l = layout(placeList(6), area = splitMap)
+        val card = assertNotNullAndGet(l.card)
+        // 455 px of map is under 640 dp, so the card's contents are drawn at 85%.
+        assertEquals(0.85f, l.contentScale, 0.001f)
+        // 42% of 455 px is under the 250 dp minimum, which is 213 px at 85%: under half the map.
+        assertEquals(213, card.width)
+        assertTrue(card.width < splitMap.width / 2)
+        // Header 48 px and six rows of 57 px: the map keeps its bottom 82 px too.
+        assertEquals(48, l.header?.rect?.height)
+        assertEquals(57, l.rows.first().rect.height)
+        assertEquals(8 + 48 + 6 * 57, card.bottom)
+        // The strips beside it stay full size.
+        assertTrue(l.strip.all { it.rect.height == 48 && it.rect.left >= card.right + 8 })
+        assertTrue(l.mapStrip.all { it.rect.height == 48 })
+    }
+
+    @Test
+    fun fullScreenTemplatesKeepTheirSizeInSplitScreen() {
+        val list = placeList(3).copy(kind = ScreenKind.FULL)
+        assertEquals(1f, layout(list, area = splitMap).contentScale, 0f)
+    }
+
+    @Test
+    fun loadingCardLeavesRoomForTheSpinner() {
+        val l = layout(placeList(0).copy(loading = true))
+        assertEquals(8 + 56 + 120, l.card?.bottom)
+    }
+
+    @Test
+    fun cardStopsAboveAMiniPlayerOnItsSide() {
+        val mini = PixelRect(84, 400, 336, 72)
+        val l = layout(placeList(10), obstacles = listOf(mini))
+        assertEquals(mini.top - 8, l.card?.bottom)
+        assertTrue(l.maxScroll > 0)
+    }
+
+    @Test
+    fun longListScrollsAndClampsTheOffset() {
+        val l = layout(placeList(10), state = TemplateState(scroll = 10_000))
+        assertTrue(l.maxScroll > 0)
+        assertEquals(l.maxScroll, l.scroll)
+        val content = assertNotNullAndGet(l.content)
+        assertEquals(content.bottom, l.rows.last().rect.bottom)
+        assertTrue(l.scrollsAt(content.left + 10, content.top + 10))
+        val range = assertNotNullAndGet(l.visibleRange())
+        assertEquals(10, range.second)
+        assertTrue(range.first > 0)
+    }
+
+    @Test
+    fun shortListDoesNotScroll() {
+        val l = layout(placeList(3), state = TemplateState(scroll = 50))
+        assertEquals(0, l.maxScroll)
+        assertEquals(0, l.scroll)
+        assertEquals(0 to 3, l.visibleRange())
+    }
+
+    @Test
+    fun hitTestFindsButtonsRowsAndTheCard() {
+        val l = layout(placeList(3))
+        val search = l.strip.first()
+        assertEquals(TemplateTarget.Button(search.action), l.hitTest(search.rect.left + 5, search.rect.top + 5))
+        val row = l.rows[1]
+        assertEquals(TemplateTarget.Row(row.row), l.hitTest(row.rect.left + 20, row.rect.top + 10))
+        // The card's header swallows touches; the map beside and below the card doesn't.
+        val card = l.card!!
+        assertEquals(TemplateTarget.Surface, l.hitTest(card.left + 120, card.top + 20))
+        assertNull(l.hitTest(card.right + 60, 240))
+        assertNull(l.hitTest(card.left + 10, card.bottom + 10))
+        // A little slop around map buttons.
+        val zoom = l.mapStrip.first().rect
+        assertEquals(TemplateTarget.Button(l.mapStrip.first().action), l.hitTest(zoom.left - 4, zoom.top + 10))
+    }
+
+    @Test
+    fun rowWithoutAListenerIsNotTappable() {
+        val screen = placeList(1).copy(list = ScreenList(listOf(ScreenRow(index = 0, title = "Results from open map data"))))
+        val l = layout(screen)
+        val row = l.rows.single()
+        assertFalse(row.tappable)
+        assertEquals(TemplateTarget.Surface, l.hitTest(row.rect.left + 5, row.rect.top + 5))
+    }
+
+    @Test
+    fun routePreviewPutsItsNavigateButtonAtTheBottomOfTheCard() {
+        val go = ScreenAction(ActionKind.CUSTOM, 9, title = "Go", primary = true)
+        val screen = CarScreen(
+            template = "RoutePreviewNavigationTemplate",
+            id = "preview",
+            kind = ScreenKind.MAP_WITH_CARD,
+            header = ScreenHeader("Coffee", start = ScreenAction(ActionKind.BACK)),
+            list = ScreenList(rows(3, texts = 1), selectable = true, selected = 0, selectHandle = 7),
+            buttons = listOf(go),
+        )
+        val l = layout(screen, state = TemplateState(selected = 2))
+        val button = l.buttons.single()
+        val card = l.card!!
+        assertEquals(card.bottom - 8, button.rect.bottom)
+        assertTrue(l.content!!.bottom <= button.rect.top)
+        assertEquals(2, l.selected)
+    }
+
+    @Test
+    fun fullScreenListCoversTheMapWithAHeader() {
+        val screen = CarScreen(
+            template = "ListTemplate",
+            id = "settings",
+            kind = ScreenKind.FULL,
+            header = ScreenHeader("Settings", start = ScreenAction(ActionKind.BACK)),
+            list = ScreenList(rows(6, texts = 0)),
+        )
+        val l = layout(screen)
+        assertEquals(fullMap, l.panel)
+        assertNull(l.covered)
+        val header = l.header!!
+        assertEquals(64, header.rect.height)
+        assertNotNull(header.title)
+        assertEquals(TemplateTarget.Button(ScreenAction(ActionKind.BACK)), l.hitTest(header.start!!.rect.left + 5, 30))
+        // Six title-only rows of 64 px fit under the header.
+        assertEquals(0, l.maxScroll)
+        assertTrue(l.mapStrip.isEmpty())
+    }
+
+    @Test
+    fun fullScreenActionStripGoesInTheHeader() {
+        val screen = CarScreen(
+            template = "ListTemplate",
+            id = "saved",
+            kind = ScreenKind.FULL,
+            header = ScreenHeader("Saved", start = ScreenAction(ActionKind.BACK)),
+            actions = listOf(custom(1, "Edit", icon = false)),
+            list = ScreenList(rows(2)),
+        )
+        val l = layout(screen)
+        val end = l.header!!.end.single()
+        assertTrue(end.showTitle)
+        assertEquals(l.header!!.rect.right - 8, end.rect.right)
+        assertTrue(l.strip.isEmpty())
+    }
+
+    @Test
+    fun searchShowsABoxAndTheKeyboard() {
+        val screen = CarScreen(
+            template = "SearchTemplate",
+            id = "search",
+            kind = ScreenKind.FULL,
+            header = ScreenHeader(null, start = ScreenAction(ActionKind.BACK)),
+            search = ScreenSearch(handle = 3, hint = "Search"),
+            list = ScreenList(rows(3)),
+        )
+        val closed = layout(screen)
+        assertNotNull(closed.searchBox)
+        assertNull(closed.keyboard)
+        assertEquals(TemplateTarget.SearchBox, closed.hitTest(closed.searchBox!!.left + 20, closed.searchBox!!.top + 10))
+
+        val open = layout(screen, state = TemplateState(keyboard = true))
+        val kb = open.keyboard!!
+        assertEquals(480, kb.bottom)
+        assertTrue(kb.height <= (480 * Keyboard.MAX_HEIGHT_FRACTION).toInt() + 1)
+        assertEquals(open.content!!.bottom, kb.top)
+        val q = open.keys.first { it.key == Key.Text("q") }
+        assertEquals(TemplateTarget.KeyTarget(Key.Text("q")), open.hitTest(q.rect.left + 2, q.rect.top + 2))
+    }
+
+    @Test
+    fun toastSitsAboveTheKeyboardOrTheBottom() {
+        val l = layout(landing, toast = "Parking saved")
+        val toast = l.toast!!
+        assertEquals(480 - 24, toast.bottom)
+        assertEquals(fullMap.left + fullMap.width / 2, toast.left + toast.width / 2, 1f)
+        assertNull(layout(landing, toast = " ").toast)
+    }
+
+    @Test
+    fun widerScreensScaleEverything() {
+        val big = TemplateLayout.compute(
+            placeList(3), PixelRect(114, 0, 1806, 720), density = 1.5f, scale = 1.26f,
+            obstacles = emptyList(), state = TemplateState(), measure = measure,
+        )
+        val header = big.header!!
+        // A big map isn't compact, whatever the UI scale.
+        assertEquals(1.26f, big.contentScale, 0.001f)
+        assertEquals((56 * 1.5f * 1.26f).toInt(), header.rect.height, 1f)
+        // 42% of 1806 = 758, capped at 400 dp.
+        assertEquals((400 * 1.5f * 1.26f).toInt(), big.card!!.width, 1f)
+    }
+
+    private fun assertEquals(expected: Int, actual: Int, delta: Float) =
+        org.junit.Assert.assertEquals(expected.toFloat(), actual.toFloat(), delta)
+
+    private fun <T> assertNotNullAndGet(value: T?): T {
+        assertNotNull(value)
+        return value!!
+    }
+}

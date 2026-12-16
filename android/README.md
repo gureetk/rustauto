@@ -212,6 +212,42 @@ screens. Background in
    Look for `dashboard: …`, `touch: head unit …`, `car screen tap: …`,
    `media session: …` and `visible area …, stable area …`.
 
+## Vela's own screens (Milestone 5)
+
+rustauto draws the app's own screens the way Android Auto does: with no
+destination set, Vela's buttons over the map (search, nearby places, saved
+places, settings, recentre, zoom), its list of nearby places, search with an
+on-screen keyboard, route previews with Go, and its settings. Taps go back to
+the app. Background in
+[`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-5-draws-the-apps-screens).
+
+1. Set up as in Milestone 2 above, with Vela Maps chosen, and start desk mode
+   and the DHU. Don't start navigation on the phone.
+2. Vela's buttons should show over the map: a row of pills in the top-right
+   corner and round recentre and zoom buttons in the bottom-right corner,
+   above the mini player.
+3. Try, in the DHU window:
+   - Zoom in and out, and recentre: the map should change.
+   - The list button: a card of nearby places opens on the left and the map
+     moves to its right. Scroll it with a drag. Tap a category (gas, coffee),
+     then a place: a route preview with each route's time, distance and
+     road (up to three, as Vela sends them). Tap a route to pick it; Go
+     starts it. The back arrow goes back.
+   - Switch to split screen with a list open: the card stays under half the
+     map.
+   - Search: a full-screen search opens. Tap the box for the keyboard, type
+     a place and tap the search key, then tap a result.
+   - Settings: the toggles switch, and the back arrow returns to the map.
+   - Go on a route preview: navigation starts, with turn cards.
+4. Logs:
+   ```sh
+   adb logcat -s rustauto rustauto-carhost
+   ```
+   Look for `screen: …` when a screen opens, `car screen tap: …` for each
+   tap, and `FAIL: … was rejected by the app` if the app turned one down.
+
+Dragging the map itself doesn't pan it yet.
+
 ## Architecture notes
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`
@@ -229,7 +265,7 @@ screens. Background in
   into the encoder's input surface, on the encoder's draw thread. Layers are
   `SurfaceTexture`s created detached from GL, so a car app's surface exists
   before the GL thread attaches it and stays valid until the app lets go.
-  Z slots: base (the map), status, dashboard.
+  Z slots: base (the map), the app's screen, status, dashboard.
 - `projection/`: one `Scene` per session decides the layers. `CarAppScene`
   hosts the chosen app with the dashboard (rail, player, turn card) above it
   and a status card over the map until its first frame, and handles taps on
@@ -243,4 +279,5 @@ screens. Background in
   app (bind, handshake, lifecycle, surface handoff sized to the head unit's
   visible area and dpi, visible and stable areas, reconnect if the app's
   process dies). `carhost/NavigationReader` turns its navigation template and
-  trip into the turn cards.
+  trip into the turn cards; `carhost/TemplateReader` turns any template
+  into the `CarScreen` that `template/` lays out, draws and takes taps for.
