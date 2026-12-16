@@ -77,7 +77,7 @@ class CarAppProbe(
     private var lastPreviewAt = 0L
     private var savedFirst = false
 
-    private val events = object : HostBinders.Events {
+    private val events: HostBinders.Events = object : HostBinders.Events {
         override fun startCarApp(intent: Intent?) = post { log("app called startCarApp($intent)") }
 
         override fun getHost(type: String?): IBinder? {
@@ -110,9 +110,9 @@ class CarAppProbe(
         }
     }
 
-    private val carHost = HostBinders.CarHost(events)
-    private val appHost = HostBinders.AppHost(events)
-    private val navigationHost = HostBinders.NavigationHost(events)
+    private val carHost: HostBinders.CarHost = HostBinders.CarHost(events)
+    private val appHost: HostBinders.AppHost = HostBinders.AppHost(events)
+    private val navigationHost: HostBinders.NavigationHost = HostBinders.NavigationHost(events)
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
