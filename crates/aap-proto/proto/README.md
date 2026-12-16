@@ -1,9 +1,21 @@
 # AAP `.proto` files
 
-Not added yet. Candidate sources:
+Copied unmodified from the [`android-auto`](https://crates.io/crates/android-auto)
+crate, version 0.3.8, directory `protobuf/`:
 
-- `mrmees/open-android-auto`: extended aasdk protos plus protocol docs.
-- The `android-auto` crate (LGPL-3.0) ships a `protobuf/` directory.
+- `Wifi.proto`: the main AAP protocol (package `androidauto.wifi`, despite
+  the name). Derived from aasdk's protocol definitions.
+- `Bluetooth.proto`: Bluetooth channel messages for wireless setup.
 
-Check each source's licence is compatible with GPL-3.0-or-later before
-copying files in, and record the source commit here.
+Licence: LGPL-3.0-or-later (the `android-auto` crate's licence). LGPL-3.0
+material may be distributed under GPL-3.0, so it is compatible with
+rustauto's GPL-3.0-or-later.
+
+They are proto2 and compiled at build time by `build.rs` using protox, a
+pure-Rust protobuf compiler, so no `protoc` install is needed.
+
+When updating, copy the files again from a newer `android-auto` release (or
+another source with a GPL-compatible licence), record the version here, and
+keep local edits in separate commits so they are easy to re-apply.
+`mrmees/open-android-auto` has more complete, extended definitions if these
+turn out to be missing fields; check its licence first.
