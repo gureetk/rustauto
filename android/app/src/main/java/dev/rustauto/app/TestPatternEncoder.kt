@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Surface
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -417,6 +418,10 @@ class TestPatternEncoder(
 
     private fun runDrainLoop(codec: MediaCodec, stopFlag: AtomicBoolean) {
         val info = MediaCodec.BufferInfo()
+        // Last SPS/PPS from this encoder, re-sent in-band before each IDR that
+        // lacks them. The DHU needs the parameter sets in the stream with the
+        // IDR; a separate codec-config message alone left it unable to decode.
+        var lastCodecConfig: ByteArray? = null
         while (!stopFlag.get() && !pacer.isClosed()) {
             val outIndex = try {
                 codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
@@ -465,13 +470,36 @@ class TestPatternEncoder(
                     continue
                 }
 
-                val rc = sessionHandle.submitVideo(
-                    buffer = buffer,
-                    offset = info.offset,
-                    size = info.size,
-                    ptsUs = ptsUs,
-                    codecConfig = isCodecConfig,
-                )
+                val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                if (isCodecConfig) {
+                    lastCodecConfig = copyBytes(buffer, info.offset, info.size)
+                }
+                val csd = lastCodecConfig
+                val rc = if (!isCodecConfig && isKeyFrame && csd != null &&
+                    H264.firstNalType(buffer, info.offset, info.size) != H264.NAL_TYPE_SPS
+                ) {
+                    val merged = ByteBuffer.allocateDirect(csd.size + info.size)
+                    merged.put(csd)
+                    val src = buffer.duplicate()
+                    src.limit(info.offset + info.size)
+                    src.position(info.offset)
+                    merged.put(src)
+                    sessionHandle.submitVideo(
+                        buffer = merged,
+                        offset = 0,
+                        size = merged.capacity(),
+                        ptsUs = ptsUs,
+                        codecConfig = false,
+                    )
+                } else {
+                    sessionHandle.submitVideo(
+                        buffer = buffer,
+                        offset = info.offset,
+                        size = info.size,
+                        ptsUs = ptsUs,
+                        codecConfig = isCodecConfig,
+                    )
+                }
                 if (rc != 0) {
                     Log.i(TAG, "nativeSubmitVideo returned $rc; stopping drain thread")
                     pacer.onClosed()
@@ -485,6 +513,15 @@ class TestPatternEncoder(
                 try { codec.releaseOutputBuffer(outIndex, false) } catch (_: Throwable) {}
             }
         }
+    }
+
+    private fun copyBytes(buffer: ByteBuffer, offset: Int, size: Int): ByteArray {
+        val src = buffer.duplicate()
+        src.limit(offset + size)
+        src.position(offset)
+        val out = ByteArray(size)
+        src.get(out)
+        return out
     }
 
     private fun teardownActive(active: ActiveCodec?) {

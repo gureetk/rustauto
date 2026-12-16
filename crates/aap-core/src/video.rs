@@ -119,6 +119,9 @@ pub struct VideoChannel {
     /// Latest focus the head unit announced before `SETUP_RESPONSE` arrived.
     /// Applied once setup completes instead of being thrown away.
     early_focus: Option<FocusKind>,
+    /// Whether an ACK with a non-matching session id was already logged for
+    /// the current START session.
+    session_mismatch_logged: bool,
 }
 
 impl VideoChannel {
@@ -141,6 +144,7 @@ impl VideoChannel {
             in_flight: 0,
             last_emitted_available: 0,
             early_focus: None,
+            session_mismatch_logged: false,
         };
         // Field 1 of SETUP_REQUEST is the media codec type, not the config
         // index (see `av::media_codec`). The config index goes in START.
@@ -462,6 +466,7 @@ impl VideoChannel {
         self.current_session_id = Some(session_id);
         self.in_flight = 0;
         self.state = VideoState::Focused;
+        self.session_mismatch_logged = false;
 
         tracing::info!(
             channel = self.channel,
@@ -533,15 +538,39 @@ impl VideoChannel {
             return VideoStep::empty();
         }
 
-        if self.current_session_id != Some(ack.session) {
-            tracing::warn!(
+        if let Some(current) = self.current_session_id
+            && ack.session >= 1
+            && ack.session < current
+        {
+            // A late ACK for an earlier START session: its frames were already
+            // written off when that session ended.
+            tracing::debug!(
                 channel = self.channel,
-                expected_session = ?self.current_session_id,
-                actual_session = ack.session,
+                current_session = current,
+                ack_session = ack.session,
                 value = ack.value,
-                "ignoring AV_MEDIA_ACK_INDICATION for wrong video session"
+                "ignoring AV_MEDIA_ACK_INDICATION for an earlier video session"
             );
             return VideoStep::empty();
+        }
+        if self.current_session_id != Some(ack.session) {
+            // The DHU (2.0) ACKs codec config (AV_MEDIA_INDICATION) with
+            // session 0 rather than the START session id. Ignoring that ACK
+            // leaks a credit for the whole session; with max_unacked = 2 the
+            // stream then stalls on the first frame the head unit holds. ACKs
+            // only arrive while focused and in_flight is reset on every START,
+            // so count the credit and log once per session. ACKs for earlier
+            // sessions we issued are dropped above.
+            if !self.session_mismatch_logged {
+                self.session_mismatch_logged = true;
+                tracing::info!(
+                    channel = self.channel,
+                    expected_session = ?self.current_session_id,
+                    actual_session = ack.session,
+                    value = ack.value,
+                    "AV_MEDIA_ACK_INDICATION carries a different session id; counting it anyway (logged once per session)"
+                );
+            }
         }
 
         if ack.value > self.in_flight {
@@ -1082,23 +1111,41 @@ mod tests {
     }
 
     #[test]
-    fn ack_for_wrong_session_is_ignored() {
+    fn ack_with_other_session_id_still_frees_credits() {
+        // DHU 2.0 ACKs codec config with session 0 while the START session is 1.
         let (mut video, session_id) = setup_and_focus(2);
+        video
+            .submit_frame(Bytes::from_static(&[0, 0, 0, 1, 0x67]), 0, true)
+            .expect("codec config");
         video
             .submit_frame(Bytes::from_static(&[0, 0, 1, 0x65, 0x88]), 100, false)
             .expect("frame 1");
-        assert_eq!(video.in_flight(), 1);
+        assert_eq!(video.in_flight(), 2);
+        assert_eq!(video.available_credits(), 0);
 
-        let wrong_ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
-            session: session_id.wrapping_add(1),
+        let zero_ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session: 0,
             value: 1,
         }));
         let step = video
-            .handle_message(&wrong_ack, SessionState::Ready)
-            .expect("wrong session ack ignored");
-        assert!(step.outputs.is_empty());
+            .handle_message(&zero_ack, SessionState::Ready)
+            .expect("session 0 ack");
         assert_eq!(video.in_flight(), 1);
         assert_eq!(video.available_credits(), 1);
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [SessionEvent::VideoWindow { available: 1 }]
+        ));
+
+        let ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session: session_id,
+            value: 1,
+        }));
+        video
+            .handle_message(&ack, SessionState::Ready)
+            .expect("matching ack");
+        assert_eq!(video.in_flight(), 0);
+        assert_eq!(video.available_credits(), 2);
     }
 
     #[test]
