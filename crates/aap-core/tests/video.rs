@@ -191,8 +191,7 @@ fn integration_video_frames_flow_end_to_end_and_commands_wake_promptly() {
         spawn_video_runner(cfg.clone(), TransportConfig::default());
 
     drive_to_channels_open(&mut hu, &cfg);
-    let chosen_cfg = hu.perform_video_setup(CH_VIDEO, 3);
-    assert_eq!(chosen_cfg, 0);
+    hu.perform_video_setup(CH_VIDEO, 3);
     let session_id = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
 
     // Confirm VideoStarted, KeyframeNeeded, and initial VideoWindow events arrive.
@@ -210,7 +209,7 @@ fn integration_video_frames_flow_end_to_end_and_commands_wake_promptly() {
         SessionEvent::VideoWindow { available: 3 }
     ));
 
-    // Send codec config (SPS+PPS) first; goes out as AV_MEDIA_INDICATION with no credit consumed.
+    // Send codec config (SPS+PPS) first; goes out as AV_MEDIA_INDICATION and uses a credit until ACKed.
     let sps_pps = Bytes::from_static(&[0, 0, 0, 1, 0x67, 0x42, 0xC0, 0, 0, 0, 1, 0x68, 0xCE]);
     let send_start = Instant::now();
     cmd_tx
@@ -229,6 +228,9 @@ fn integration_video_frames_flow_end_to_end_and_commands_wake_promptly() {
         send_start.elapsed()
     );
     assert_eq!(cc_msg, AvMessage::MediaIndication { data: sps_pps });
+    wait_for_event(&app_rx, |e| {
+        matches!(e, SessionEvent::VideoWindow { available: 3 })
+    });
 
     // Stream 10 frames end to end with automatic per-frame ACKs.
     for i in 0u64..10 {
@@ -277,7 +279,8 @@ fn integration_withheld_acks_cap_in_flight_at_max_unacked_and_rejection_is_non_f
 
     drive_to_channels_open(&mut hu, &cfg);
     let max_unacked = 3u32;
-    let chosen_cfg = hu.perform_video_setup(CH_VIDEO, max_unacked);
+    hu.perform_video_setup(CH_VIDEO, max_unacked);
+    let chosen_cfg = 0;
     let session_id = hu.grant_video_focus_and_expect_start(CH_VIDEO, chosen_cfg, false);
 
     wait_for_event(
@@ -374,7 +377,8 @@ fn integration_large_video_frame_splits_into_encrypted_first_middle_last_and_arr
         spawn_video_runner(cfg.clone(), TransportConfig::default());
 
     drive_to_channels_open(&mut hu, &cfg);
-    let chosen_cfg = hu.perform_video_setup(CH_VIDEO, 2);
+    hu.perform_video_setup(CH_VIDEO, 2);
+    let chosen_cfg = 0;
     let session_id = hu.grant_video_focus_and_expect_start(CH_VIDEO, chosen_cfg, false);
 
     wait_for_event(&app_rx, |e| {
@@ -458,7 +462,8 @@ fn integration_writer_video_queue_limit_follows_large_max_unacked() {
 
     drive_to_channels_open(&mut hu, &cfg);
     let max_unacked = 12u32;
-    let chosen_cfg = hu.perform_video_setup(CH_VIDEO, max_unacked);
+    hu.perform_video_setup(CH_VIDEO, max_unacked);
+    let chosen_cfg = 0;
     let session_id = hu.grant_video_focus_and_expect_start(CH_VIDEO, chosen_cfg, false);
 
     wait_for_event(
@@ -499,7 +504,8 @@ fn integration_focus_lost_and_regained_and_setup_failure() {
             spawn_video_runner(cfg.clone(), TransportConfig::default());
 
         drive_to_channels_open(&mut hu, &cfg);
-        let chosen_cfg = hu.perform_video_setup(CH_VIDEO, 2);
+        hu.perform_video_setup(CH_VIDEO, 2);
+        let chosen_cfg = 0;
         let session1 = hu.grant_video_focus_and_expect_start(CH_VIDEO, chosen_cfg, false);
 
         wait_for_event(&app_rx, |e| {
@@ -605,8 +611,7 @@ fn integration_configurable_video_config_index_and_out_of_range_close() {
             spawn_video_runner(cfg.clone(), TransportConfig::default());
 
         drive_to_channels_open(&mut hu, &cfg);
-        let chosen = hu.perform_video_setup(CH_VIDEO, 2);
-        assert_eq!(chosen, 1);
+        hu.perform_video_setup(CH_VIDEO, 2);
         let _session_id = hu.grant_video_focus_and_expect_start(CH_VIDEO, 1, false);
 
         let started = wait_for_event(&app_rx, |e| matches!(e, SessionEvent::VideoStarted { .. }));

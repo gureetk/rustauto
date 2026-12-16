@@ -547,6 +547,7 @@ struct LiveVideoStats {
     first_frame_at: Option<Instant>,
     start_to_first_ack: Option<Duration>,
     frames_sent: u64,
+    codec_configs_sent: u64,
     acks_received: u64,
     in_flight_now: u32,
     in_flight_max: u32,
@@ -589,6 +590,7 @@ fn build_video_summary(
         streaming_fps: report.streaming_fps,
         focus_changes: guard.focus_changes.clone(),
         frames_sent: guard.frames_sent,
+        codec_configs_sent: guard.codec_configs_sent,
         acks_received: guard.acks_received,
         in_flight_now: guard.in_flight_now,
         in_flight_max: guard.in_flight_max,
@@ -911,6 +913,13 @@ impl DeskObserver {
             AvMessage::StopIndication(_) => {
                 stats.current_session_id = None;
                 stats.in_flight_now = 0;
+            }
+            AvMessage::MediaIndication { .. } => {
+                stats.codec_configs_sent = stats.codec_configs_sent.saturating_add(1);
+                stats.in_flight_now = stats.in_flight_now.saturating_add(1);
+                if stats.in_flight_now > stats.in_flight_max {
+                    stats.in_flight_max = stats.in_flight_now;
+                }
             }
             AvMessage::MediaWithTimestamp { .. } => {
                 if stats.first_frame_at.is_none() {

@@ -3,8 +3,9 @@
 //! Feeds a parsed Annex B clip ([`crate::annexb::ParsedStream`]) into a running
 //! session via [`aap_core::runner::CommandSender`]:
 //! - Waits for `VideoStarted` / `KeyframeNeeded`, sends SPS+PPS codec config
-//!   (`codec_config: true`), then streams access units starting at the next IDR
-//!   at the configured frame rate with monotonic microsecond timestamps.
+//!   (`codec_config: true`, which uses one credit like a frame), then streams
+//!   access units starting at the next IDR at the configured frame rate with
+//!   monotonic microsecond timestamps.
 //! - Loops the clip seamlessly.
 //! - Paces strictly to the head unit's credit window (`VideoWindow`): waits on
 //!   a `Condvar` when 0 credits are available (no busy loop) and never skips a
@@ -209,6 +210,12 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
         // Phase 2: on start / KeyframeNeeded, send codec config and seek forward to the next IDR.
         if need_keyframe {
             if let Some(ref cc) = stream.codec_config {
+                // Codec config uses a credit like a frame: head units ACK it.
+                // Phase 1 guaranteed at least one free credit.
+                {
+                    let mut state = control.lock();
+                    state.unprocessed_sends = state.unprocessed_sends.saturating_add(1);
+                }
                 if cmd_tx
                     .send(SessionInput::VideoFrame {
                         data: cc.clone(),

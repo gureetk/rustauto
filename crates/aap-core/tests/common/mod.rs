@@ -579,18 +579,21 @@ impl<S: Read + Write> FakeHeadUnit<S> {
     /// Receives `SETUP_REQUEST` on `video_channel`, answers with
     /// `SETUP_RESPONSE(OK, max_unacked)`, and receives `VIDEO_FOCUS_REQUEST`.
     /// Returns the requested `config_index`.
-    pub fn perform_video_setup(&mut self, video_channel: u8, max_unacked: u32) -> u32 {
+    pub fn perform_video_setup(&mut self, video_channel: u8, max_unacked: u32) {
         let (_, setup_msg, _) = self.recv_av(video_channel);
         let AvMessage::SetupRequest(req) = setup_msg else {
             panic!("expected SETUP_REQUEST on ch {video_channel}, got {setup_msg:?}");
         };
+        // Field 1 of SETUP is the media codec type; the config index is only
+        // sent in START_INDICATION.
+        assert_eq!(req.config_index, aap_core::av::media_codec::VIDEO_H264_BP);
 
         self.send_av(
             video_channel,
             &AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
                 media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
                 max_unacked,
-                configs: vec![req.config_index],
+                configs: vec![0, 1],
             }),
         );
 
@@ -606,8 +609,6 @@ impl<S: Read + Write> FakeHeadUnit<S> {
             focus_req.focus_reason,
             wifi::video_focus_reason::Enum::None as i32
         );
-
-        req.config_index
     }
 
     /// Sends `VIDEO_FOCUS_INDICATION` (`FOCUSED` or `UNFOCUSED`) on `video_channel`.
@@ -657,7 +658,13 @@ impl<S: Read + Write> FakeHeadUnit<S> {
     /// `value = 1` for `MediaWithTimestamp` frames.
     pub fn recv_video_media(&mut self, video_channel: u8, session: i32) -> (AvMessage, Vec<Frame>) {
         let (_, decoded, frames) = self.recv_av(video_channel);
-        if matches!(decoded, AvMessage::MediaWithTimestamp { .. }) && !self.withhold_video_acks {
+        // Real head units ACK codec config (AV_MEDIA_INDICATION) as well as
+        // timestamped frames.
+        if matches!(
+            decoded,
+            AvMessage::MediaWithTimestamp { .. } | AvMessage::MediaIndication { .. }
+        ) && !self.withhold_video_acks
+        {
             self.send_video_ack(video_channel, session, 1);
         }
         (decoded, frames)

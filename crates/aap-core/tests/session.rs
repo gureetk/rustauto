@@ -1217,7 +1217,9 @@ fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
     let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
     assert!(matches!(
         setup_req,
-        aap_core::av::AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 0 })
+        aap_core::av::AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
+            config_index: aap_core::av::media_codec::VIDEO_H264_BP,
+        })
     ));
 
     // Drain app events until Ready and verify every milestone event arrived.

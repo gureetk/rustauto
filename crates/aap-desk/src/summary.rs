@@ -43,6 +43,9 @@ pub struct VideoSummary {
     pub focus_changes: Vec<VideoFocusRecord>,
     /// Total video frames (`AV_MEDIA_WITH_TIMESTAMP_INDICATION`) sent.
     pub frames_sent: u64,
+    /// Codec config messages (`AV_MEDIA_INDICATION`, SPS/PPS) sent. Each
+    /// uses a credit, so ACKs should cover frames plus codec configs.
+    pub codec_configs_sent: u64,
     /// Total frames acknowledged across matching `AV_MEDIA_ACK_INDICATION`s.
     pub acks_received: u64,
     /// In-flight frames at session end.
@@ -342,6 +345,7 @@ impl SessionSummary {
             );
         }
         let _ = writeln!(out, "  frames sent:        {}", v.frames_sent);
+        let _ = writeln!(out, "  codec configs sent: {}", v.codec_configs_sent);
         let _ = writeln!(out, "  ACKs received:      {}", v.acks_received);
         let _ = writeln!(
             out,

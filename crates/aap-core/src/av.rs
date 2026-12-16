@@ -42,6 +42,54 @@ pub mod msg_id {
     pub const VIDEO_FOCUS_INDICATION: u16 = 0x8008;
 }
 
+/// Media codec types (`MediaCodecType`) carried in field 1 of the AV channel
+/// `SETUP_REQUEST` (`0x8000`).
+///
+/// The vendored `Wifi.proto` names that field `config_index`, but on the wire
+/// it is a required enum giving the codec the phone will send. The DHU rejects
+/// any value it does not recognise (including `0`) with "Can't parse message
+/// of type gal.Setup because it is missing required fields". Values are from
+/// public protocol notes (openauto-prodigy and headswap docs).
+pub mod media_codec {
+    /// Raw PCM audio.
+    pub const AUDIO_PCM: u32 = 1;
+    /// AAC-LC audio.
+    pub const AUDIO_AAC_LC: u32 = 2;
+    /// H.264 Baseline Profile video.
+    pub const VIDEO_H264_BP: u32 = 3;
+    /// AAC-LC audio in ADTS framing.
+    pub const AUDIO_AAC_LC_ADTS: u32 = 4;
+}
+
+/// How the head unit's `VideoFocusMode` value should be treated.
+///
+/// The vendored `Wifi.proto` only names `FOCUSED = 1` and `UNFOCUSED = 2`;
+/// the head unit also sends `3` (native, transient) and `4` (projected,
+/// without input focus). Seen from the DHU: modes 1 and 4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FocusKind {
+    /// The phone's projection is on screen (`1` projected, `4` projected
+    /// without input focus): stream video.
+    Projected,
+    /// The head unit's own UI is on screen (`2` native, `3` native
+    /// transient): pause video.
+    Native,
+    /// Any other value (`0` or unknown): ignored.
+    Unknown,
+}
+
+impl FocusKind {
+    /// Classifies a raw `VideoFocusMode` value.
+    #[must_use]
+    pub const fn from_mode(mode: i32) -> Self {
+        match mode {
+            1 | 4 => Self::Projected,
+            2 | 3 => Self::Native,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// Typed AAP AV channel-specific message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AvMessage {
