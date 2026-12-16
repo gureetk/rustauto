@@ -18,6 +18,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
+import ca.gureet.rustauto.dashboard.PortraitPlayerSize
 import ca.gureet.rustauto.media.MediaAccess
 
 /**
@@ -57,6 +58,7 @@ class HostSettingsActivity : AppCompatActivity() {
 
         addNavigationSection(content)
         addPlayerSection(content)
+        addPortraitPlayerSection(content)
         addMediaSection(content)
 
         setContentView(root)
@@ -116,6 +118,24 @@ class HostSettingsActivity : AppCompatActivity() {
         for ((position, label) in choices) {
             group.addView(option(getString(label), checked = position == current, enabled = true) {
                 HostSettings.savePlayerPosition(this, position)
+            })
+        }
+    }
+
+    private fun addPortraitPlayerSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_portrait_heading))
+        content.addView(hint(R.string.host_settings_portrait_hint))
+        val group = RadioGroup(this)
+        content.addView(group)
+        val current = HostSettings.portraitPlayerSize(this)
+        val choices = listOf(
+            PortraitPlayerSize.LARGE to R.string.host_settings_portrait_large,
+            PortraitPlayerSize.STANDARD to R.string.host_settings_portrait_standard,
+            PortraitPlayerSize.COMPACT to R.string.host_settings_portrait_compact,
+        )
+        for ((size, label) in choices) {
+            group.addView(option(getString(label), checked = size == current, enabled = true) {
+                HostSettings.savePortraitPlayerSize(this, size)
             })
         }
     }

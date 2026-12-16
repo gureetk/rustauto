@@ -41,10 +41,15 @@
     <string name="host_settings_nav_heading">Navigation app</string>
     <string name="host_settings_nav_hint">rustauto shows this app\'s map on the car screen.</string>
     <string name="host_settings_player_heading">Mini player in full screen</string>
-    <string name="host_settings_player_hint">Where the small music player floats over the map when the map is full screen (and on portrait screens). Choose Hidden for a car with its own media screen. Split screen always shows the music panel on the right.</string>
+    <string name="host_settings_player_hint">Where the small music player floats over the map when the map is full screen. Choose Hidden for a car with its own media screen. Split screen always shows the music player (on the right, or along the bottom of a portrait screen).</string>
     <string name="host_settings_player_right">Right</string>
     <string name="host_settings_player_left">Left</string>
     <string name="host_settings_player_hidden">Hidden</string>
+    <string name="host_settings_portrait_heading">Music player on portrait screens</string>
+    <string name="host_settings_portrait_hint">On a tall car screen, split screen puts the music player in a strip under the map. A thinner strip leaves more map.</string>
+    <string name="host_settings_portrait_large">Large\nBig album art, for very tall screens</string>
+    <string name="host_settings_portrait_standard">Standard\nThe default: a thin strip with the song times</string>
+    <string name="host_settings_portrait_compact">Compact\nThinnest, without the song times</string>
     <string name="host_settings_media_heading">Media access</string>
     <string name="host_settings_media_hint">To show what\'s playing and to play, pause and skip from the car screen, rustauto needs notification access. It only reads media sessions, never your notifications.</string>
     <string name="host_settings_media_granted">Allowed</string>
