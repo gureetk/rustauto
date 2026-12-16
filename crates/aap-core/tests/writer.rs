@@ -755,3 +755,43 @@ fn writer_flush_waits_for_completion_and_times_out_when_stalled() {
     stalled_handle.close();
     assert!(stalled_handle.flush(Duration::from_millis(20)));
 }
+
+#[test]
+fn ensure_video_limit_raises_cap_and_never_lowers_it() {
+    let queue = WriterQueue::new(QueueLimits {
+        control: 2,
+        input: 2,
+        audio: 2,
+        video: 2,
+    });
+    let handle = queue.handle();
+
+    handle
+        .send(plain_msg(3, Priority::Video, b"v1".as_slice()))
+        .expect("v1");
+    handle
+        .send(plain_msg(3, Priority::Video, b"v2".as_slice()))
+        .expect("v2");
+    assert!(matches!(
+        handle.send(plain_msg(3, Priority::Video, b"v3".as_slice())),
+        Err(TransportError::QueueFull {
+            priority: Priority::Video
+        })
+    ));
+
+    // Raise limit to 4 -> two more frames fit; asking for a smaller cap (1) is a no-op.
+    handle.ensure_video_limit(4);
+    handle.ensure_video_limit(1);
+    handle
+        .send(plain_msg(3, Priority::Video, b"v3".as_slice()))
+        .expect("v3");
+    handle
+        .send(plain_msg(3, Priority::Video, b"v4".as_slice()))
+        .expect("v4");
+    assert!(matches!(
+        handle.send(plain_msg(3, Priority::Video, b"v5".as_slice())),
+        Err(TransportError::QueueFull {
+            priority: Priority::Video
+        })
+    ));
+}

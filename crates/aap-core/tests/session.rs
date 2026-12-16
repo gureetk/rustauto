@@ -53,6 +53,7 @@ fn test_config() -> SessionConfig {
         device_name: "Pixel 8".to_owned(),
         device_brand: "Google".to_owned(),
         identity_index: 0,
+        video_config_index: 0,
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
@@ -1212,6 +1213,13 @@ fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
         );
     }
 
+    // Opening CH_VIDEO triggers SETUP_REQUEST on the video channel.
+    let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(
+        setup_req,
+        aap_core::av::AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 0 })
+    ));
+
     // Drain app events until Ready and verify every milestone event arrived.
     let mut states = Vec::new();
     let mut saw_client_hello = false;
@@ -1585,6 +1593,12 @@ fn integration_negative_ping_timeout() {
         );
     }
 
+    let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(
+        setup_req,
+        aap_core::av::AvMessage::SetupRequest(_)
+    ));
+
     // Receive phone's PING_REQUEST and intentionally ignore it.
     let (msg, decoded) = hu.recv_control();
     assert_eq!(msg.channel, CONTROL_CHANNEL_ID);
@@ -1631,6 +1645,12 @@ fn integration_negative_non_video_channel_open_fail_still_reaches_ready() {
             }),
         );
     }
+
+    let (_, setup_req, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(
+        setup_req,
+        aap_core::av::AvMessage::SetupRequest(_)
+    ));
 
     let mut failed = BTreeSet::new();
     let mut succeeded = BTreeSet::new();

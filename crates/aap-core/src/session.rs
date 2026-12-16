@@ -17,12 +17,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aap_proto::wifi;
+use bytes::Bytes;
 
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
+use crate::video::{VideoChannel, VideoRejectReason};
 use crate::writer::{OutgoingMessage, Priority};
 
 // Accept major 1 and echo the HU's minor version (answering 1.0 with status
@@ -30,8 +32,8 @@ use crate::writer::{OutgoingMessage, Priority};
 const SUPPORTED_MAJOR_VERSION: u16 = 1;
 const FALLBACK_MINOR_VERSION: u16 = 0;
 
-// Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio and
-// mic channels. (The video channel is not opened yet.)
+// Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio,
+// mic and video channels.
 const DEFAULT_CHANNEL_OPEN_PRIORITY: i32 = 0;
 
 // DHU 2.0 pings us every second and answered our 5 s pings in under 10 ms.
@@ -49,6 +51,9 @@ pub struct SessionConfig {
     pub device_brand: String,
     /// Zero-based index into the [`TlsBackend`]'s imported phone identities.
     pub identity_index: usize,
+    /// Zero-based index into the video channel's advertised `video_configs`
+    /// requested in `SETUP_REQUEST` and `START_INDICATION`.
+    pub video_config_index: usize,
     /// Interval between phone-initiated `PING_REQUEST` messages while `Ready`.
     pub ping_interval: Duration,
     /// Maximum time to wait for a `PING_RESPONSE` before closing the session.
@@ -63,6 +68,7 @@ impl Default for SessionConfig {
             device_name: "rustauto".to_owned(),
             device_brand: "rustauto".to_owned(),
             identity_index: 0,
+            video_config_index: 0,
             ping_interval: DEFAULT_PING_INTERVAL,
             ping_timeout: DEFAULT_PING_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
@@ -116,6 +122,17 @@ pub enum SessionInput {
     Tick,
     /// Request a graceful phone-initiated shutdown.
     Shutdown,
+    /// Submit an encoded H.264 Annex B access unit or codec config (SPS/PPS)
+    /// to the active video channel.
+    VideoFrame {
+        /// Raw Annex B payload (SPS/PPS when `codec_config` is `true`, otherwise one access unit).
+        data: Bytes,
+        /// Monotonic presentation timestamp in microseconds (unused for `codec_config`).
+        timestamp_us: u64,
+        /// `true` to send as `AV_MEDIA_INDICATION` without consuming a credit;
+        /// `false` to send as `AV_MEDIA_WITH_TIMESTAMP_INDICATION` consuming one credit.
+        codec_config: bool,
+    },
 }
 
 /// Reason a session ended.
@@ -147,6 +164,22 @@ pub enum CloseCause {
     VideoChannelFailed {
         /// Video channel id that failed to open.
         channel: u8,
+    },
+    /// Configured video config index was not advertised by the head unit.
+    VideoConfigUnavailable {
+        /// Video channel id.
+        channel: u8,
+        /// Requested zero-based video config index.
+        requested_index: usize,
+        /// Number of video configs advertised by the head unit.
+        available: usize,
+    },
+    /// Head unit rejected video channel setup (`AVChannelSetupResponse`).
+    VideoSetupFailed {
+        /// Video channel id.
+        channel: u8,
+        /// Raw `media_status` from `AVChannelSetupResponse`.
+        status: i32,
     },
     /// No `PING_RESPONSE` arrived within `ping_timeout`.
     PingTimeout,
@@ -184,6 +217,17 @@ impl fmt::Display for CloseCause {
             Self::VideoChannelFailed { channel } => {
                 write!(f, "video channel {channel} failed to open")
             }
+            Self::VideoConfigUnavailable {
+                channel,
+                requested_index,
+                available,
+            } => write!(
+                f,
+                "video channel {channel} has no config at index {requested_index} (advertised {available})"
+            ),
+            Self::VideoSetupFailed { channel, status } => {
+                write!(f, "video channel {channel} setup failed (status={status})")
+            }
             Self::PingTimeout => f.write_str("keepalive ping timed out"),
             Self::PeerShutdown { reason } => {
                 write!(f, "head unit requested shutdown (reason={reason})")
@@ -214,6 +258,28 @@ pub enum SessionEvent {
     ChannelFailed {
         /// Logical channel id that failed to open.
         channel: u8,
+    },
+    /// Video focus was granted and `START_INDICATION` was sent.
+    VideoStarted {
+        /// Negotiated video configuration for the stream.
+        config: VideoConfigInfo,
+        /// Effective `max_unacked` credit window (`>= 1`).
+        max_unacked: u32,
+    },
+    /// Video producer must supply a keyframe (IDR), preceded by codec config.
+    KeyframeNeeded,
+    /// Video focus was lost; producer must pause sending frames.
+    VideoPaused,
+    /// Available video credit window (`max_unacked - in_flight`) changed.
+    VideoWindow {
+        /// Number of free credits currently available.
+        available: u32,
+    },
+    /// A producer-submitted [`SessionInput::VideoFrame`] was rejected without
+    /// closing the session.
+    VideoFrameRejected {
+        /// Why the frame was rejected.
+        reason: VideoRejectReason,
     },
     /// The session closed for the given [`CloseCause`].
     Closed(CloseCause),
@@ -502,6 +568,7 @@ pub struct Session {
     negotiated_version: Option<(u16, u16)>,
     head_unit: Option<HeadUnitInfo>,
     channels: BTreeMap<u8, TrackedChannel>,
+    video: Option<VideoChannel>,
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
@@ -516,6 +583,7 @@ impl fmt::Debug for Session {
             .field("tls_installed", &self.tls_installed)
             .field("negotiated_version", &self.negotiated_version)
             .field("channels", &self.channels)
+            .field("video", &self.video)
             .finish()
     }
 }
@@ -533,6 +601,7 @@ impl Session {
             negotiated_version: None,
             head_unit: None,
             channels: BTreeMap::new(),
+            video: None,
             ready_at: None,
             next_ping_at: None,
             pending_ping: None,
@@ -571,6 +640,13 @@ impl Session {
         self.channels.get(&channel).map(|ch| ch.state)
     }
 
+    /// Returns the active [`VideoChannel`] state machine once the video channel
+    /// has opened.
+    #[must_use]
+    pub const fn video(&self) -> Option<&VideoChannel> {
+        self.video.as_ref()
+    }
+
     /// Processes a single [`SessionInput`] at caller-provided time `now` and
     /// returns any resulting [`SessionOutput`]s.
     ///
@@ -585,6 +661,11 @@ impl Session {
             SessionInput::Message(msg) => self.handle_message(msg, now),
             SessionInput::Tick => Ok(self.handle_tick(now)),
             SessionInput::Shutdown => Ok(self.handle_local_shutdown(now)),
+            SessionInput::VideoFrame {
+                data,
+                timestamp_us,
+                codec_config,
+            } => self.handle_video_frame(data, timestamp_us, codec_config),
         }
     }
 
@@ -851,6 +932,7 @@ impl Session {
 
                 let mut to_open = Vec::new();
                 self.channels.clear();
+                self.video = None;
                 for ch in &info.channels {
                     if !ch.kind.should_open() {
                         continue;
@@ -927,6 +1009,13 @@ impl Session {
                 .get(&msg.channel)
                 .is_some_and(|ch| ch.state == ChannelState::Open)
         {
+            if self
+                .video
+                .as_ref()
+                .is_some_and(|v| v.channel() == msg.channel)
+            {
+                return self.handle_video_message(&msg.payload);
+            }
             let id = peek_msg_id(&msg.payload)?;
             tracing::debug!(
                 channel = msg.channel,
@@ -976,14 +1065,41 @@ impl Session {
                 }
 
                 let mut outputs = Vec::new();
+                let is_video = matches!(tracked.kind, ChannelType::Video);
                 if resp.status == wifi::status::Enum::Ok as i32 {
                     tracked.state = ChannelState::Open;
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelOpened {
                         channel: msg.channel,
                     }));
+                    if is_video && self.video.is_none() {
+                        let configs = self
+                            .head_unit
+                            .as_ref()
+                            .and_then(|hu| hu.channels.iter().find(|c| c.id == msg.channel))
+                            .map_or(&[][..], |c| c.video_configs.as_slice());
+                        let requested_index = self.config.video_config_index;
+                        let chosen = configs
+                            .get(requested_index)
+                            .cloned()
+                            .zip(u32::try_from(requested_index).ok());
+                        let Some((chosen_config, config_index_u32)) = chosen else {
+                            self.close_with(
+                                CloseCause::VideoConfigUnavailable {
+                                    channel: msg.channel,
+                                    requested_index,
+                                    available: configs.len(),
+                                },
+                                &mut outputs,
+                            );
+                            return Ok(outputs);
+                        };
+                        let (video, setup_outputs) =
+                            VideoChannel::open(msg.channel, config_index_u32, chosen_config);
+                        self.video = Some(video);
+                        outputs.extend(setup_outputs);
+                    }
                 } else {
                     tracked.state = ChannelState::Failed;
-                    let is_video = matches!(tracked.kind, ChannelType::Video);
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelFailed {
                         channel: msg.channel,
                     }));
@@ -1025,10 +1141,17 @@ impl Session {
     ) -> Result<Vec<SessionOutput>, SessionError> {
         require_encrypted(self.state, &msg)?;
 
-        // Channel-specific non-control messages (video, audio, input, sensor)
-        // are not handled in this PR; log and ignore rather than mis-decoding
-        // overlapping channel-local ids (e.g. AV_MEDIA_INDICATION 0x0001).
+        // Route channel-specific non-control messages on the video channel to
+        // `VideoChannel`; log and ignore other non-control channels (audio,
+        // input, sensor) rather than mis-decoding overlapping channel-local ids.
         if msg.channel != CONTROL_CHANNEL_ID && !msg.flags.control {
+            if self
+                .video
+                .as_ref()
+                .is_some_and(|v| v.channel() == msg.channel)
+            {
+                return self.handle_video_message(&msg.payload);
+            }
             let id = peek_msg_id(&msg.payload)?;
             tracing::debug!(
                 channel = msg.channel,
@@ -1128,6 +1251,37 @@ impl Session {
         }
     }
 
+    fn handle_video_message(&mut self, payload: &[u8]) -> Result<Vec<SessionOutput>, SessionError> {
+        let state = self.state;
+        let Some(video) = self.video.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let step = video.handle_message(payload, state)?;
+        let mut outputs = step.outputs;
+        if let Some(cause) = step.close {
+            self.close_with(cause, &mut outputs);
+        }
+        Ok(outputs)
+    }
+
+    fn handle_video_frame(
+        &mut self,
+        data: Bytes,
+        timestamp_us: u64,
+        codec_config: bool,
+    ) -> Result<Vec<SessionOutput>, SessionError> {
+        if !matches!(
+            self.state,
+            SessionState::OpeningChannels | SessionState::Ready
+        ) {
+            return Err(SessionError::VideoNotReady);
+        }
+        let Some(video) = self.video.as_mut() else {
+            return Err(SessionError::VideoNotReady);
+        };
+        video.submit_frame(data, timestamp_us, codec_config)
+    }
+
     fn handle_tick(&mut self, now: Instant) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
         match self.state {
@@ -1187,6 +1341,9 @@ impl Session {
             SessionState::ServiceDiscovery
             | SessionState::OpeningChannels
             | SessionState::Ready => {
+                if let Some(video) = self.video.as_mut() {
+                    outputs.extend(video.stop());
+                }
                 self.pending_ping = None;
                 self.next_ping_at = None;
                 self.shutdown_deadline = now.checked_add(self.config.shutdown_timeout);
@@ -1226,6 +1383,9 @@ impl Session {
     }
 
     fn close_with(&mut self, cause: CloseCause, outputs: &mut Vec<SessionOutput>) {
+        if let Some(video) = self.video.as_mut() {
+            video.mark_closed();
+        }
         self.pending_ping = None;
         self.next_ping_at = None;
         self.shutdown_deadline = None;

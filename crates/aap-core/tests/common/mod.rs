@@ -259,6 +259,7 @@ use std::time::Duration;
 use aap_proto::wifi;
 use bytes::Bytes;
 
+use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus};
 use aap_core::framing::{self, Frame, FrameDecoder, Message, MessageFlags, Reassembler};
 
@@ -401,6 +402,24 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
     }
 }
 
+/// Stream read-timeout setter implemented for `TcpStream` and `UnixStream`.
+pub trait TimeoutStream: Read + Write {
+    fn set_stream_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+}
+
+impl TimeoutStream for TcpStream {
+    fn set_stream_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(timeout)
+    }
+}
+
+#[cfg(unix)]
+impl TimeoutStream for UnixStream {
+    fn set_stream_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(timeout)
+    }
+}
+
 /// Scripted fake head unit for integration tests over any blocking stream
 /// (`TcpStream` or `UnixStream`).
 pub struct FakeHeadUnit<S> {
@@ -408,6 +427,7 @@ pub struct FakeHeadUnit<S> {
     decoder: FrameDecoder,
     reassembler: Reassembler,
     pub tls: ClientConnection,
+    pub withhold_video_acks: bool,
 }
 
 #[cfg(unix)]
@@ -443,6 +463,7 @@ impl<S: Read + Write> FakeHeadUnit<S> {
             decoder: FrameDecoder::new(),
             reassembler: Reassembler::default(),
             tls,
+            withhold_video_acks: false,
         }
     }
 
@@ -477,22 +498,35 @@ impl<S: Read + Write> FakeHeadUnit<S> {
         );
     }
 
+    pub fn send_av(&mut self, channel: u8, msg: &AvMessage) {
+        self.send_raw(channel, MessageFlags::new(false, true), av::encode(msg));
+    }
+
     pub fn recv_message(&mut self) -> Message {
+        let (msg, _) = self.recv_message_with_wire_frames();
+        msg
+    }
+
+    /// Receives one complete AAP message along with the list of raw decoded wire
+    /// [`Frame`]s (before decryption) that carried it.
+    pub fn recv_message_with_wire_frames(&mut self) -> (Message, Vec<Frame>) {
         let mut buf = [0u8; 16_384];
+        let mut wire_frames = Vec::new();
         loop {
-            while let Some(frame) = self.decoder.next_frame().expect("HU decode frame") {
-                let frame = if frame.encrypted {
-                    let pt =
-                        client_decrypt(&mut self.tls, &frame.payload).expect("HU client_decrypt");
+            while let Some(raw_frame) = self.decoder.next_frame().expect("HU decode frame") {
+                wire_frames.push(raw_frame.clone());
+                let frame = if raw_frame.encrypted {
+                    let pt = client_decrypt(&mut self.tls, &raw_frame.payload)
+                        .expect("HU client_decrypt");
                     Frame {
                         payload: Bytes::from(pt),
-                        ..frame
+                        ..raw_frame
                     }
                 } else {
-                    frame
+                    raw_frame
                 };
                 if let Some(msg) = self.reassembler.push(frame).expect("HU reassemble") {
-                    return msg;
+                    return (msg, wire_frames);
                 }
             }
 
@@ -510,6 +544,123 @@ impl<S: Read + Write> FakeHeadUnit<S> {
         let msg = self.recv_message();
         let decoded = control::decode(&msg.payload).expect("HU decode control message");
         (msg, decoded)
+    }
+
+    /// Receives the next AV message on `expected_channel`, answering any
+    /// interleaved keepalive `PING_REQUEST`s on channel 0.
+    pub fn recv_av(&mut self, expected_channel: u8) -> (Message, AvMessage, Vec<Frame>) {
+        loop {
+            let (msg, frames) = self.recv_message_with_wire_frames();
+            if msg.channel == CONTROL_CHANNEL_ID {
+                if let Ok(ControlMessage::PingRequest(req)) = control::decode(&msg.payload) {
+                    self.send_control(
+                        CONTROL_CHANNEL_ID,
+                        false,
+                        true,
+                        &ControlMessage::PingResponse(wifi::PingResponse {
+                            timestamp: req.timestamp,
+                        }),
+                    );
+                    continue;
+                }
+            }
+            assert_eq!(
+                msg.channel, expected_channel,
+                "expected AV message on channel {expected_channel}, got ch {} flags={:?}",
+                msg.channel, msg.flags
+            );
+            assert!(!msg.flags.control, "AV messages must have control=false");
+            assert!(msg.flags.encrypted, "AV messages must have encrypted=true");
+            let decoded = av::decode(&msg.payload).expect("HU decode AV message");
+            return (msg, decoded, frames);
+        }
+    }
+
+    /// Receives `SETUP_REQUEST` on `video_channel`, answers with
+    /// `SETUP_RESPONSE(OK, max_unacked)`, and receives `VIDEO_FOCUS_REQUEST`.
+    /// Returns the requested `config_index`.
+    pub fn perform_video_setup(&mut self, video_channel: u8, max_unacked: u32) -> u32 {
+        let (_, setup_msg, _) = self.recv_av(video_channel);
+        let AvMessage::SetupRequest(req) = setup_msg else {
+            panic!("expected SETUP_REQUEST on ch {video_channel}, got {setup_msg:?}");
+        };
+
+        self.send_av(
+            video_channel,
+            &AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+                media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+                max_unacked,
+                configs: vec![req.config_index],
+            }),
+        );
+
+        let (_, focus_req_msg, _) = self.recv_av(video_channel);
+        let AvMessage::VideoFocusRequest(focus_req) = focus_req_msg else {
+            panic!("expected VIDEO_FOCUS_REQUEST on ch {video_channel}, got {focus_req_msg:?}");
+        };
+        assert_eq!(
+            focus_req.focus_mode,
+            wifi::video_focus_mode::Enum::Focused as i32
+        );
+        assert_eq!(
+            focus_req.focus_reason,
+            wifi::video_focus_reason::Enum::None as i32
+        );
+
+        req.config_index
+    }
+
+    /// Sends `VIDEO_FOCUS_INDICATION` (`FOCUSED` or `UNFOCUSED`) on `video_channel`.
+    pub fn send_video_focus(&mut self, video_channel: u8, focused: bool, unrequested: bool) {
+        let focus_mode = if focused {
+            wifi::video_focus_mode::Enum::Focused as i32
+        } else {
+            wifi::video_focus_mode::Enum::Unfocused as i32
+        };
+        self.send_av(
+            video_channel,
+            &AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
+                focus_mode,
+                unrequested,
+            }),
+        );
+    }
+
+    /// Grants video focus and reads the phone's `START_INDICATION`, returning
+    /// the negotiated video `session` id.
+    pub fn grant_video_focus_and_expect_start(
+        &mut self,
+        video_channel: u8,
+        expected_config: u32,
+        unrequested: bool,
+    ) -> i32 {
+        self.send_video_focus(video_channel, true, unrequested);
+        let (_, start_msg, _) = self.recv_av(video_channel);
+        let AvMessage::StartIndication(start) = start_msg else {
+            panic!("expected START_INDICATION on ch {video_channel}, got {start_msg:?}");
+        };
+        assert_eq!(start.config, expected_config);
+        start.session
+    }
+
+    /// Sends `AV_MEDIA_ACK_INDICATION` on `video_channel`.
+    pub fn send_video_ack(&mut self, video_channel: u8, session: i32, value: u32) {
+        self.send_av(
+            video_channel,
+            &AvMessage::MediaAck(wifi::AvMediaAckIndication { session, value }),
+        );
+    }
+
+    /// Receives one video media message (`MediaIndication` or
+    /// `MediaWithTimestamp`) on `video_channel` and, unless
+    /// `self.withhold_video_acks` is `true`, automatically sends an ACK with
+    /// `value = 1` for `MediaWithTimestamp` frames.
+    pub fn recv_video_media(&mut self, video_channel: u8, session: i32) -> (AvMessage, Vec<Frame>) {
+        let (_, decoded, frames) = self.recv_av(video_channel);
+        if matches!(decoded, AvMessage::MediaWithTimestamp { .. }) && !self.withhold_video_acks {
+            self.send_video_ack(video_channel, session, 1);
+        }
+        (decoded, frames)
     }
 
     pub fn perform_version_and_tls(&mut self, major: u16, minor: u16) {
@@ -607,5 +758,58 @@ impl<S: Read + Write> FakeHeadUnit<S> {
             opened_channels.push(open_msg.channel);
         }
         opened_channels
+    }
+}
+
+impl<S: TimeoutStream> FakeHeadUnit<S> {
+    /// Attempts to receive a message within `timeout`, returning `None` if no
+    /// complete message arrives before the deadline.
+    pub fn try_recv_message(&mut self, timeout: Duration) -> Option<Message> {
+        self.stream
+            .set_stream_read_timeout(Some(timeout))
+            .expect("set short read timeout");
+        let mut buf = [0u8; 16_384];
+        let deadline = std::time::Instant::now() + timeout;
+        let result = 'outer: loop {
+            while let Some(raw_frame) = self.decoder.next_frame().expect("HU decode frame") {
+                let frame = if raw_frame.encrypted {
+                    let pt = client_decrypt(&mut self.tls, &raw_frame.payload)
+                        .expect("HU client_decrypt");
+                    Frame {
+                        payload: Bytes::from(pt),
+                        ..raw_frame
+                    }
+                } else {
+                    raw_frame
+                };
+                if let Some(msg) = self.reassembler.push(frame).expect("HU reassemble") {
+                    break 'outer Some(msg);
+                }
+            }
+
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                break None;
+            }
+            let _ = self.stream.set_stream_read_timeout(Some(remaining));
+            match self.stream.read(&mut buf) {
+                Ok(0) => break None,
+                Ok(n) => self.decoder.push(buf.get(..n).expect("valid read len")),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break None;
+                }
+                Err(err) => panic!("HU timed read failed: {err}"),
+            }
+        };
+        self.stream
+            .set_stream_read_timeout(Some(TEST_TIMEOUT))
+            .expect("restore HU read timeout");
+        result
     }
 }

@@ -11,6 +11,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 aap-core = { path = "../crates/aap-core" }
+aap-desk = { path = "../crates/aap-desk" }
 
 [[bin]]
 name = "frame_decoder"
@@ -22,6 +23,13 @@ bench = false
 [[bin]]
 name = "control_decode"
 path = "fuzz_targets/control_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "annexb_parse"
+path = "fuzz_targets/annexb_parse.rs"
 test = false
 doc = false
 bench = false

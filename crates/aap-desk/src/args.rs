@@ -34,6 +34,12 @@ pub struct DeskArgs {
     pub device_name: String,
     /// Device brand sent in `SERVICE_DISCOVERY_REQUEST`.
     pub device_brand: String,
+    /// Optional path to an H.264 Annex B file to stream (defaults to the bundled clip).
+    pub video_path: Option<PathBuf>,
+    /// Disable streaming video frames to the head unit.
+    pub no_video: bool,
+    /// Optional FPS override (defaults to the chosen head-unit video config's fps).
+    pub fps: Option<u32>,
     /// Whether to log a header line for every received AAP message.
     pub verbose: bool,
     /// Whether to exit after completing the first session instead of looping.
@@ -65,6 +71,15 @@ pub enum ArgError {
         /// Raw value passed to `--listen`.
         value: String,
         /// Parser error message.
+        detail: String,
+    },
+
+    /// `--fps` could not be parsed as a positive integer.
+    #[error("invalid --fps value '{value}': {detail}")]
+    InvalidFps {
+        /// Raw value passed to `--fps`.
+        value: String,
+        /// Validation or parser error message.
         detail: String,
     },
 
@@ -103,6 +118,9 @@ pub fn usage() -> &'static str {
         "  --listen ADDR         TCP address to listen on (default: 127.0.0.1:5277)\n",
         "  --device-name NAME    Device name in service discovery (default: \"rustauto-desk\")\n",
         "  --device-brand NAME   Device brand in service discovery (default: \"rustauto\")\n",
+        "  --video PATH          H.264 Annex B file to stream (default: bundled test pattern)\n",
+        "  --no-video            Do not stream video frames\n",
+        "  --fps N               Override video frame rate (default: head unit's chosen config)\n",
         "  --verbose             Log a header line for every received message\n",
         "  --once                Exit after the first session instead of looping\n",
         "  -h, --help            Print this usage message and exit",
@@ -121,6 +139,9 @@ where
     let mut listen = DEFAULT_LISTEN_ADDR;
     let mut device_name = DEFAULT_DEVICE_NAME.to_owned();
     let mut device_brand = DEFAULT_DEVICE_BRAND.to_owned();
+    let mut video_path: Option<PathBuf> = None;
+    let mut no_video = false;
+    let mut fps: Option<u32> = None;
     let mut verbose = false;
     let mut once = false;
 
@@ -130,6 +151,7 @@ where
             "-h" | "--help" => return Ok(ParseOutcome::Help),
             "--verbose" if inline_value.is_none() => verbose = true,
             "--once" if inline_value.is_none() => once = true,
+            "--no-video" if inline_value.is_none() => no_video = true,
             "--cert" => {
                 let value = take_value(flag, inline_value, &mut iter)?;
                 certs.push(PathBuf::from(value));
@@ -153,6 +175,24 @@ where
             }
             "--device-brand" => {
                 device_brand = take_value(flag, inline_value, &mut iter)?;
+            }
+            "--video" => {
+                let value = take_value(flag, inline_value, &mut iter)?;
+                video_path = Some(PathBuf::from(value));
+            }
+            "--fps" => {
+                let value = take_value(flag, inline_value, &mut iter)?;
+                let parsed = value.parse::<u32>().map_err(|err| ArgError::InvalidFps {
+                    value: value.clone(),
+                    detail: err.to_string(),
+                })?;
+                if parsed == 0 {
+                    return Err(ArgError::InvalidFps {
+                        value,
+                        detail: "must be greater than 0".to_owned(),
+                    });
+                }
+                fps = Some(parsed);
             }
             _ => return Err(ArgError::UnexpectedArg { arg }),
         }
@@ -179,6 +219,9 @@ where
         listen,
         device_name,
         device_brand,
+        video_path,
+        no_video,
+        fps,
         verbose,
         once,
     }))
@@ -231,6 +274,9 @@ mod tests {
         assert_eq!(args.listen, DEFAULT_LISTEN_ADDR);
         assert_eq!(args.device_name, "rustauto-desk");
         assert_eq!(args.device_brand, "rustauto");
+        assert_eq!(args.video_path, None);
+        assert!(!args.no_video);
+        assert_eq!(args.fps, None);
         assert!(!args.verbose);
         assert!(!args.once);
     }
@@ -250,6 +296,10 @@ mod tests {
             "Pixel Desk",
             "--device-brand",
             "Google",
+            "--video",
+            "clip.h264",
+            "--no-video",
+            "--fps=60",
             "--verbose",
             "--once",
         ])
@@ -279,6 +329,9 @@ mod tests {
         );
         assert_eq!(args.device_name, "Pixel Desk");
         assert_eq!(args.device_brand, "Google");
+        assert_eq!(args.video_path, Some(PathBuf::from("clip.h264")));
+        assert!(args.no_video);
+        assert_eq!(args.fps, Some(60));
         assert!(args.verbose);
         assert!(args.once);
     }
@@ -317,6 +370,8 @@ mod tests {
             "--listen",
             "--device-name",
             "--device-brand",
+            "--video",
+            "--fps",
         ] {
             let err = parse_args([flag]).expect_err("missing value must error");
             assert_eq!(
@@ -330,6 +385,24 @@ mod tests {
             parse_args(["--cert=", "--key=a.key"]),
             Err(ArgError::MissingValue {
                 flag: "--cert".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_fps_values() {
+        for bad in ["0", "-5", "abc"] {
+            let err = parse_args(["--cert", "a.pem", "--key", "a.key", "--fps", bad])
+                .expect_err("bad fps must error");
+            assert!(
+                matches!(err, ArgError::InvalidFps { ref value, .. } if value == bad),
+                "unexpected error for --fps {bad}: {err:?}"
+            );
+        }
+        assert_eq!(
+            parse_args(["--cert", "a.pem", "--key", "a.key", "--no-video=true"]),
+            Err(ArgError::UnexpectedArg {
+                arg: "--no-video=true".to_owned()
             })
         );
     }

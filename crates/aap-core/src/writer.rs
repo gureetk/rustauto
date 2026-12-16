@@ -35,7 +35,12 @@ pub const DEFAULT_INPUT_QUEUE_LEN: usize = 64;
 pub const DEFAULT_AUDIO_QUEUE_LEN: usize = 64;
 
 /// Default maximum queued messages for [`Priority::Video`].
-pub const DEFAULT_VIDEO_QUEUE_LEN: usize = 16;
+///
+/// Kept large enough that normal `max_unacked` values never hit the writer cap;
+/// the runner also raises this dynamically via
+/// [`WriterHandle::ensure_video_limit`] once `SETUP_RESPONSE` reports
+/// `max_unacked`.
+pub const DEFAULT_VIDEO_QUEUE_LEN: usize = 64;
 
 /// Scheduling priority for outgoing AAP messages, ordered highest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,8 +139,9 @@ pub struct OutgoingMessage {
     pub payload: Bytes,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct QueueState {
+    limits: QueueLimits,
     control: VecDeque<OutgoingMessage>,
     input: VecDeque<OutgoingMessage>,
     audio: VecDeque<OutgoingMessage>,
@@ -145,6 +151,18 @@ struct QueueState {
 }
 
 impl QueueState {
+    fn new(limits: QueueLimits) -> Self {
+        Self {
+            limits,
+            control: VecDeque::new(),
+            input: VecDeque::new(),
+            audio: VecDeque::new(),
+            video: VecDeque::new(),
+            in_flight: false,
+            closed: false,
+        }
+    }
+
     fn queue_mut(&mut self, priority: Priority) -> &mut VecDeque<OutgoingMessage> {
         match priority {
             Priority::Control => &mut self.control,
@@ -186,7 +204,6 @@ impl QueueState {
 
 #[derive(Debug)]
 struct QueueShared {
-    limits: QueueLimits,
     state: Mutex<QueueState>,
     notify: Condvar,
     drained: Condvar,
@@ -219,7 +236,7 @@ impl WriterHandle {
         }
 
         let priority = msg.priority;
-        let limit = self.inner.limits.for_priority(priority);
+        let limit = state.limits.for_priority(priority);
         let queue = state.queue_mut(priority);
         if queue.len() >= limit {
             return Err(TransportError::QueueFull { priority });
@@ -228,6 +245,21 @@ impl WriterHandle {
         queue.push_back(msg);
         self.inner.notify.notify_one();
         Ok(())
+    }
+
+    /// Ensures the [`Priority::Video`] queue capacity is at least `min_cap`.
+    ///
+    /// Called once video setup negotiates `max_unacked` so the writer queue
+    /// never rejects frames before the credit window does.
+    pub fn ensure_video_limit(&self, min_cap: usize) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if state.limits.video < min_cap {
+            state.limits.video = min_cap;
+        }
     }
 
     /// Waits up to `timeout` for all currently queued and in-flight messages to
@@ -310,8 +342,7 @@ impl WriterQueue {
     pub fn new(limits: QueueLimits) -> Self {
         Self {
             inner: Arc::new(QueueShared {
-                limits,
-                state: Mutex::new(QueueState::default()),
+                state: Mutex::new(QueueState::new(limits)),
                 notify: Condvar::new(),
                 drained: Condvar::new(),
             }),
