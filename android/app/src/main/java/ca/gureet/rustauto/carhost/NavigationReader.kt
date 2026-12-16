@@ -68,7 +68,8 @@ internal class NavigationReader(private val context: Context) {
     private fun routing(info: RoutingInfo): Guidance.Routing = Guidance.Routing(
         current = info.currentStep?.let { step(it, info.currentDistance) },
         next = info.nextStep?.let { step(it, null) },
-        lanes = image(info.lanesImage) ?: image(info.currentStep?.lanesImage),
+        // Lane guidance comes with the current step's image (RoutingInfo has none of its own).
+        lanes = image(info.currentStep?.lanesImage),
         loading = info.isLoading,
     )
 
