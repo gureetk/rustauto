@@ -19,6 +19,7 @@ use std::fmt;
 #[cfg(unix)]
 use std::fs::File;
 use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -238,7 +239,7 @@ pub struct Transport;
 
 impl Transport {
     /// Spawns a blocking reader thread and single writer thread over `reader`
-    /// and `writer`.
+    /// and `writer` without a reader-unblocking closer.
     ///
     /// Returns a [`TransportHandle`] for sending messages and managing
     /// shutdown, plus an [`mpsc::Receiver`] delivering incoming
@@ -246,15 +247,77 @@ impl Transport {
     /// [`TransportEvent::Closed`] event.
     ///
     /// When either thread stops, the writer queue is closed so the writer
-    /// thread stops cleanly. Note that a blocked `read()` on the reader thread
-    /// cannot be interrupted: for USB accessory fds, unplugging causes
-    /// `read()` to fail with `ENODEV`, while socket callers can shut down the
-    /// socket to unblock `read()`.
+    /// thread stops cleanly. Without a closer, a blocked `read()` on the reader
+    /// thread cannot be interrupted: for USB accessory fds, unplugging causes
+    /// `read()` to fail with `ENODEV`. Socket callers that need
+    /// [`TransportHandle::shutdown`] to unblock `read()` should use
+    /// [`Self::spawn_with_closer`] or [`Self::spawn_tcp`].
     pub fn spawn<R, W>(
+        reader: R,
+        writer: W,
+        tls: SharedTls,
+        config: TransportConfig,
+    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        Self::spawn_inner(reader, writer, tls, config, None)
+    }
+
+    /// Spawns a blocking reader thread and single writer thread over `reader`
+    /// and `writer`, registering a `closer` that [`TransportHandle::shutdown`]
+    /// invokes once after closing the writer queue.
+    ///
+    /// Use this for stream transports (such as TCP or Unix domain sockets)
+    /// where a blocked `read()` can be unblocked by shutting down the socket,
+    /// allowing [`TransportHandle::join`] to return promptly without waiting
+    /// for the peer to close.
+    pub fn spawn_with_closer<R, W>(
+        reader: R,
+        writer: W,
+        tls: SharedTls,
+        config: TransportConfig,
+        closer: Box<dyn FnOnce() + Send>,
+    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError>
+    where
+        R: Read + Send + 'static,
+        W: Write + Send + 'static,
+    {
+        Self::spawn_inner(reader, writer, tls, config, Some(closer))
+    }
+
+    /// Convenience wrapper around [`Self::spawn_with_closer`] for a blocking
+    /// [`TcpStream`].
+    ///
+    /// Uses [`TcpStream::try_clone`] to provide separate handles for the reader
+    /// thread, the writer thread, and a closer that calls
+    /// [`TcpStream::shutdown`] with [`Shutdown::Both`] to unblock the reader
+    /// thread during [`TransportHandle::shutdown`]. Duplicating the descriptor
+    /// with `try_clone()` is safe for TCP sockets; the no-`dup()` rule applies
+    /// only to the Linux USB accessory character device (`f_accessory.c`).
+    pub fn spawn_tcp(
+        stream: TcpStream,
+        tls: SharedTls,
+        config: TransportConfig,
+    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError> {
+        let _ = stream.set_nodelay(true);
+        let reader = stream.try_clone()?;
+        let closer_stream = stream.try_clone()?;
+        let closer: Box<dyn FnOnce() + Send> = Box::new(move || {
+            if let Err(err) = closer_stream.shutdown(Shutdown::Both) {
+                tracing::debug!(error = %err, "TCP transport closer shutdown(Both) returned error");
+            }
+        });
+        Self::spawn_with_closer(reader, stream, tls, config, closer)
+    }
+
+    fn spawn_inner<R, W>(
         mut reader: R,
         writer: W,
         tls: SharedTls,
         config: TransportConfig,
+        closer: Option<Box<dyn FnOnce() + Send>>,
     ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError>
     where
         R: Read + Send + 'static,
@@ -313,6 +376,7 @@ impl Transport {
         let handle = TransportHandle {
             writer: writer_handle,
             hub,
+            closer: Mutex::new(closer),
             reader_thread,
             writer_thread,
         };
@@ -326,6 +390,11 @@ impl Transport {
     /// `fd` **must** come from `ParcelFileDescriptor.detachFd()` on the
     /// original `ParcelFileDescriptor`, never from `dup().detachFd()`. See
     /// [`UsbAccessory`] for the kernel `EBUSY` rationale.
+    ///
+    /// Intentionally installs no closer: the USB accessory character device
+    /// has no `shutdown()` operation, cannot be `dup()`'d without risking
+    /// `EBUSY` on replug, and unblocks a pending `read()` with `ENODEV` when
+    /// the cable is unplugged.
     #[cfg(unix)]
     pub fn spawn_usb(
         fd: OwnedFd,
@@ -340,16 +409,34 @@ impl Transport {
 /// Handle to a running [`Transport`] owning the reader and writer thread joins.
 ///
 /// Calling [`Self::shutdown`] closes the writer queue so the writer thread
-/// finishes its current message and exits. A blocked `read()` on the reader
-/// thread cannot be interrupted: on USB accessory fds, unplugging causes
-/// `read()` to fail with `ENODEV`, while socket callers can shut down the
-/// socket before calling [`Self::join`].
-#[derive(Debug)]
+/// finishes its current message and exits, and runs the optional closer once
+/// (for example, `TcpStream::shutdown(Shutdown::Both)` via
+/// [`Transport::spawn_tcp`]) to unblock the reader thread. Transports without
+/// a closer (such as [`Transport::spawn_usb`]) cannot interrupt a blocked
+/// `read()`; on USB accessory fds, unplugging causes `read()` to fail with
+/// `ENODEV`.
 pub struct TransportHandle {
     writer: WriterHandle,
     hub: Arc<Mutex<EventHub>>,
+    closer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     reader_thread: JoinHandle<()>,
     writer_thread: JoinHandle<()>,
+}
+
+impl fmt::Debug for TransportHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let has_closer = self
+            .closer
+            .lock()
+            .map(|guard| guard.is_some())
+            .unwrap_or(false);
+        f.debug_struct("TransportHandle")
+            .field("writer", &self.writer)
+            .field("has_closer", &has_closer)
+            .field("reader_thread", &self.reader_thread)
+            .field("writer_thread", &self.writer_thread)
+            .finish()
+    }
 }
 
 impl TransportHandle {
@@ -359,13 +446,24 @@ impl TransportHandle {
         self.writer.clone()
     }
 
-    /// Closes the writer queue and wakes the writer thread.
+    /// Closes the writer queue, wakes the writer thread, and runs the optional
+    /// closer once (if one was registered via [`Transport::spawn_with_closer`]
+    /// or [`Transport::spawn_tcp`]).
     ///
-    /// Note that this does not interrupt a blocked `read()` on the reader
-    /// thread: for USB accessories, unplugging makes `read()` fail with
-    /// `ENODEV`; for sockets, shut down the socket to unblock the reader.
+    /// Subsequent calls are idempotent: the closer runs at most once. For
+    /// transports without a closer (such as USB accessory fds), a blocked
+    /// `read()` on the reader thread is not interrupted until the peer closes
+    /// or the cable is unplugged (`ENODEV`).
     pub fn shutdown(&self) {
         self.writer.close();
+        let closer = self
+            .closer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(close) = closer {
+            close();
+        }
     }
 
     /// Waits for both the reader and writer threads to exit and returns the

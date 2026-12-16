@@ -9,9 +9,10 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::io::{self, Read, Write};
+use std::net::{TcpListener, TcpStream};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,8 +23,8 @@ use rustls::CertificateError;
 
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{Error, SessionError, TlsError};
-use aap_core::framing::{self, Frame, FrameDecoder, Message, MessageFlags, Reassembler};
-use aap_core::runner::run_session;
+use aap_core::framing::{Message, MessageFlags};
+use aap_core::runner::{run_session, run_session_with_shutdown};
 use aap_core::session::{
     AudioStreamType, ChannelState, ChannelType, CloseCause, HeadUnitInfo, Session, SessionConfig,
     SessionEvent, SessionInput, SessionOutput, SessionState, VideoFps, VideoResolution,
@@ -34,17 +35,10 @@ use aap_core::transport::{Transport, TransportConfig, new_shared_tls};
 use aap_core::writer::{OutgoingMessage, Priority};
 
 use common::{
-    ECDSA_V1_CERT, ECDSA_V1_KEY, RSA_V1_CERT, RSA_V1_KEY, TestV1CertVerifier, client_decrypt,
-    client_encrypt, client_feed, client_take_outgoing, make_tls12_client, parse_first_cert_der,
+    CH_AUDIO, CH_INPUT, CH_SENSOR, CH_VENDOR, CH_VIDEO, ECDSA_V1_CERT, ECDSA_V1_KEY, FakeHeadUnit,
+    RSA_V1_CERT, RSA_V1_KEY, TEST_TIMEOUT, TestV1CertVerifier, client_feed, client_take_outgoing,
+    make_tls12_client, parse_first_cert_der, realistic_service_discovery_response,
 };
-
-const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-const CH_SENSOR: u8 = 1;
-const CH_AUDIO: u8 = 2;
-const CH_VIDEO: u8 = 3;
-const CH_INPUT: u8 = 4;
-const CH_VENDOR: u8 = 5;
 
 fn test_backend() -> Arc<dyn TlsBackend> {
     let rsa = PhoneIdentity::from_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned())
@@ -62,137 +56,6 @@ fn test_config() -> SessionConfig {
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
-    }
-}
-
-fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse {
-    wifi::ServiceDiscoveryResponse {
-        channels: vec![
-            wifi::ChannelDescriptor {
-                channel_id: u32::from(CH_SENSOR),
-                sensor_channel: Some(wifi::SensorChannel {
-                    sensors: vec![
-                        wifi::Sensor {
-                            r#type: wifi::sensor_type::Enum::DrivingStatus as i32,
-                        },
-                        wifi::Sensor {
-                            r#type: wifi::sensor_type::Enum::NightData as i32,
-                        },
-                    ],
-                }),
-                av_channel: None,
-                input_channel: None,
-                av_input_channel: None,
-                bluetooth_channel: None,
-                navigation_channel: None,
-                media_info_channel: None,
-                vendor_extension_channel: None,
-                wifi_channel: None,
-            },
-            wifi::ChannelDescriptor {
-                channel_id: u32::from(CH_AUDIO),
-                sensor_channel: None,
-                av_channel: Some(wifi::AvChannel {
-                    stream_type: wifi::av_stream_type::Enum::Audio as i32,
-                    audio_type: Some(wifi::audio_type::Enum::Media as i32),
-                    audio_configs: vec![wifi::AudioConfig {
-                        sample_rate: 48_000,
-                        bit_depth: 16,
-                        channel_count: 2,
-                    }],
-                    video_configs: Vec::new(),
-                    available_while_in_call: Some(false),
-                }),
-                input_channel: None,
-                av_input_channel: None,
-                bluetooth_channel: None,
-                navigation_channel: None,
-                media_info_channel: None,
-                vendor_extension_channel: None,
-                wifi_channel: None,
-            },
-            wifi::ChannelDescriptor {
-                channel_id: u32::from(CH_VIDEO),
-                sensor_channel: None,
-                av_channel: Some(wifi::AvChannel {
-                    stream_type: wifi::av_stream_type::Enum::Video as i32,
-                    audio_type: None,
-                    audio_configs: Vec::new(),
-                    video_configs: vec![
-                        wifi::VideoConfig {
-                            video_resolution: wifi::video_resolution::Enum::_720p as i32,
-                            video_fps: wifi::video_fps::Enum::_30 as i32,
-                            margin_width: 256,
-                            margin_height: 120,
-                            dpi: 160,
-                            additional_depth: Some(0),
-                        },
-                        wifi::VideoConfig {
-                            video_resolution: wifi::video_resolution::Enum::_1080p as i32,
-                            video_fps: wifi::video_fps::Enum::_60 as i32,
-                            margin_width: 0,
-                            margin_height: 0,
-                            dpi: 240,
-                            additional_depth: None,
-                        },
-                    ],
-                    available_while_in_call: Some(true),
-                }),
-                input_channel: None,
-                av_input_channel: None,
-                bluetooth_channel: None,
-                navigation_channel: None,
-                media_info_channel: None,
-                vendor_extension_channel: None,
-                wifi_channel: None,
-            },
-            wifi::ChannelDescriptor {
-                channel_id: u32::from(CH_INPUT),
-                sensor_channel: None,
-                av_channel: None,
-                input_channel: Some(wifi::InputChannel {
-                    supported_keycodes: vec![1, 3, 4],
-                    touch_screen_config: Some(wifi::TouchConfig {
-                        width: 1280,
-                        height: 720,
-                    }),
-                    touch_pad_config: None,
-                }),
-                av_input_channel: None,
-                bluetooth_channel: None,
-                navigation_channel: None,
-                media_info_channel: None,
-                vendor_extension_channel: None,
-                wifi_channel: None,
-            },
-            wifi::ChannelDescriptor {
-                channel_id: u32::from(CH_VENDOR),
-                sensor_channel: None,
-                av_channel: None,
-                input_channel: None,
-                av_input_channel: None,
-                bluetooth_channel: None,
-                navigation_channel: None,
-                media_info_channel: None,
-                vendor_extension_channel: Some(wifi::VendorExtensionChannel {
-                    name: "com.example.oem".to_owned(),
-                    package_white_list: vec!["com.example.app".to_owned()],
-                    data: None,
-                }),
-                wifi_channel: None,
-            },
-        ],
-        head_unit_name: "Desk Head Unit".to_owned(),
-        car_model: "Golf".to_owned(),
-        car_year: "2024".to_owned(),
-        car_serial: "VW-12345".to_owned(),
-        left_hand_drive_vehicle: true,
-        headunit_manufacturer: "ExampleAuto".to_owned(),
-        headunit_model: "DHU-2".to_owned(),
-        sw_build: "2024.12".to_owned(),
-        sw_version: "2.1".to_owned(),
-        can_play_native_media_during_vr: true,
-        hide_clock: Some(false),
     }
 }
 
@@ -1267,195 +1130,12 @@ fn unit_invalid_identity_index_surfaces_tls_error() {
 // ---------------------------------------------------------------------------
 
 #[cfg(unix)]
-struct FakeHeadUnit {
-    stream: UnixStream,
-    decoder: FrameDecoder,
-    reassembler: Reassembler,
-    tls: rustls::ClientConnection,
-}
-
-#[cfg(unix)]
-impl FakeHeadUnit {
-    fn new(stream: UnixStream, tls: rustls::ClientConnection) -> Self {
-        stream
-            .set_read_timeout(Some(TEST_TIMEOUT))
-            .expect("set HU read timeout");
-        stream
-            .set_write_timeout(Some(TEST_TIMEOUT))
-            .expect("set HU write timeout");
-        Self {
-            stream,
-            decoder: FrameDecoder::new(),
-            reassembler: Reassembler::default(),
-            tls,
-        }
-    }
-
-    fn send_raw(&mut self, channel: u8, flags: MessageFlags, payload: Bytes) {
-        let frames = framing::split_message(channel, flags, payload).expect("split HU message");
-        for frame in frames {
-            let wire_frame = if frame.encrypted {
-                let ct = client_encrypt(&mut self.tls, &frame.payload);
-                Frame {
-                    payload: Bytes::from(ct),
-                    ..frame
-                }
-            } else {
-                frame
-            };
-            let encoded = wire_frame.encode().expect("encode HU frame");
-            self.stream.write_all(&encoded).expect("HU write_all");
-        }
-    }
-
-    fn send_control(&mut self, channel: u8, control: bool, encrypted: bool, msg: &ControlMessage) {
-        self.send_raw(
-            channel,
-            MessageFlags::new(control, encrypted),
-            control::encode(msg),
-        );
-    }
-
-    fn recv_message(&mut self) -> Message {
-        let mut buf = [0u8; 16_384];
-        loop {
-            while let Some(frame) = self.decoder.next_frame().expect("HU decode frame") {
-                let frame = if frame.encrypted {
-                    let pt =
-                        client_decrypt(&mut self.tls, &frame.payload).expect("HU client_decrypt");
-                    Frame {
-                        payload: Bytes::from(pt),
-                        ..frame
-                    }
-                } else {
-                    frame
-                };
-                if let Some(msg) = self.reassembler.push(frame).expect("HU reassemble") {
-                    return msg;
-                }
-            }
-
-            let n = match self.stream.read(&mut buf) {
-                Ok(0) => panic!("HU hit unexpected EOF while waiting for message"),
-                Ok(n) => n,
-                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(err) => panic!("HU read failed: {err}"),
-            };
-            self.decoder.push(buf.get(..n).expect("valid read len"));
-        }
-    }
-
-    fn recv_control(&mut self) -> (Message, ControlMessage) {
-        let msg = self.recv_message();
-        let decoded = control::decode(&msg.payload).expect("HU decode control message");
-        (msg, decoded)
-    }
-
-    fn perform_version_and_tls(&mut self, major: u16, minor: u16) {
-        self.send_control(
-            CONTROL_CHANNEL_ID,
-            false,
-            false,
-            &ControlMessage::VersionRequest { major, minor },
-        );
-        let (msg, decoded) = self.recv_control();
-        assert_eq!(msg.channel, CONTROL_CHANNEL_ID);
-        assert!(!msg.flags.encrypted);
-        assert_eq!(
-            decoded,
-            ControlMessage::VersionResponse {
-                major: 1,
-                minor,
-                status: VersionStatus::Match,
-            }
-        );
-
-        let mut rounds = 0usize;
-        while self.tls.is_handshaking() {
-            rounds += 1;
-            assert!(rounds <= 10, "HU TLS handshake did not converge");
-            let c2s = client_take_outgoing(&mut self.tls);
-            if !c2s.is_empty() {
-                self.send_control(
-                    CONTROL_CHANNEL_ID,
-                    false,
-                    false,
-                    &ControlMessage::SslHandshake(Bytes::from(c2s)),
-                );
-            }
-            if self.tls.is_handshaking() {
-                let (reply, decoded) = self.recv_control();
-                assert_eq!(reply.channel, CONTROL_CHANNEL_ID);
-                assert!(!reply.flags.encrypted);
-                let ControlMessage::SslHandshake(s2c) = decoded else {
-                    panic!("expected SSL_HANDSHAKE from phone, got {decoded:?}");
-                };
-                client_feed(&mut self.tls, &s2c).expect("HU client_feed");
-            }
-        }
-    }
-
-    fn perform_auth_and_discovery(
-        &mut self,
-        expected_device_name: &str,
-        expected_device_brand: &str,
-        sd_resp: wifi::ServiceDiscoveryResponse,
-    ) -> Vec<u8> {
-        self.send_control(
-            CONTROL_CHANNEL_ID,
-            false,
-            true,
-            &ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
-                status: wifi::AuthCompleteIndicationStatus::Ok as i32,
-            }),
-        );
-
-        let (req_msg, req_decoded) = self.recv_control();
-        assert_eq!(req_msg.channel, CONTROL_CHANNEL_ID);
-        assert!(req_msg.flags.encrypted);
-        assert_eq!(
-            req_decoded,
-            ControlMessage::ServiceDiscoveryRequest(wifi::ServiceDiscoveryRequest {
-                device_name: expected_device_name.to_owned(),
-                device_brand: expected_device_brand.to_owned(),
-            })
-        );
-
-        let expected_open_count = sd_resp
-            .channels
-            .iter()
-            .filter(|c| c.vendor_extension_channel.is_none())
-            .count();
-
-        self.send_control(
-            CONTROL_CHANNEL_ID,
-            false,
-            true,
-            &ControlMessage::ServiceDiscoveryResponse(Box::new(sd_resp)),
-        );
-
-        let mut opened_channels = Vec::with_capacity(expected_open_count);
-        for _ in 0..expected_open_count {
-            let (open_msg, open_decoded) = self.recv_control();
-            assert!(open_msg.flags.control);
-            assert!(open_msg.flags.encrypted);
-            let ControlMessage::ChannelOpenRequest(req) = open_decoded else {
-                panic!("expected CHANNEL_OPEN_REQUEST, got {open_decoded:?}");
-            };
-            assert_eq!(req.channel_id, i32::from(open_msg.channel));
-            opened_channels.push(open_msg.channel);
-        }
-        opened_channels
-    }
-}
-
-#[cfg(unix)]
 fn spawn_runner_pair(
     cfg: SessionConfig,
     verifier: TestV1CertVerifier,
     sni: &str,
 ) -> (
-    FakeHeadUnit,
+    FakeHeadUnit<UnixStream>,
     mpsc::Receiver<SessionEvent>,
     thread::JoinHandle<CloseCause>,
 ) {
@@ -1477,17 +1157,15 @@ fn spawn_runner_pair(
     let runner_thread = thread::spawn(move || run_session(handle, transport_rx, session, app_tx));
 
     let client = make_tls12_client(verifier, sni);
-    let hu = FakeHeadUnit::new(peer_stream, client);
+    let hu = FakeHeadUnit::from_unix(peer_stream, client);
     (hu, app_rx, runner_thread)
 }
 
-#[cfg(unix)]
 fn recv_app_event(rx: &mpsc::Receiver<SessionEvent>) -> SessionEvent {
     rx.recv_timeout(TEST_TIMEOUT)
         .expect("timed out waiting for SessionEvent")
 }
 
-#[cfg(unix)]
 fn wait_for_closed_event(rx: &mpsc::Receiver<SessionEvent>) -> (Vec<SessionEvent>, CloseCause) {
     let mut seen = Vec::new();
     loop {
@@ -2180,4 +1858,159 @@ fn integration_peer_eof_closes_runner_with_transport_eof() {
         returned,
         CloseCause::Transport(aap_core::transport::CloseReason::Eof)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Cross-platform TCP Transport::spawn_tcp + run_session no-hang tests
+// ---------------------------------------------------------------------------
+
+struct TcpRunnerPair {
+    hu: FakeHeadUnit<TcpStream>,
+    app_rx: mpsc::Receiver<SessionEvent>,
+    shutdown: Arc<AtomicBool>,
+    done_rx: mpsc::Receiver<CloseCause>,
+    runner: thread::JoinHandle<()>,
+}
+
+fn spawn_tcp_runner_pair(
+    cfg: SessionConfig,
+    verifier: TestV1CertVerifier,
+    sni: &str,
+) -> TcpRunnerPair {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost port 0");
+    let addr = listener.local_addr().expect("listener local_addr");
+    let client_stream = TcpStream::connect(addr).expect("connect fake HU over TCP");
+    let (server_stream, _) = listener.accept().expect("accept TCP connection");
+
+    let tls = new_shared_tls();
+    let (handle, transport_rx) =
+        Transport::spawn_tcp(server_stream, Arc::clone(&tls), TransportConfig::default())
+            .expect("spawn_tcp");
+
+    let session = Session::new(cfg, test_backend(), tls);
+    let (app_tx, app_rx) = mpsc::channel();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_for_runner = Arc::clone(&shutdown);
+    let (done_tx, done_rx) = mpsc::channel();
+
+    let runner = thread::spawn(move || {
+        let cause =
+            run_session_with_shutdown(handle, transport_rx, session, app_tx, &shutdown_for_runner);
+        let _ = done_tx.send(cause);
+    });
+
+    let client = make_tls12_client(verifier, sni);
+    let hu = FakeHeadUnit::from_tcp(client_stream, client);
+    TcpRunnerPair {
+        hu,
+        app_rx,
+        shutdown,
+        done_rx,
+        runner,
+    }
+}
+
+#[test]
+fn integration_tcp_local_shutdown_does_not_hang_when_peer_keeps_socket_open() {
+    let mut cfg = test_config();
+    cfg.shutdown_timeout = Duration::from_millis(250);
+
+    let TcpRunnerPair {
+        mut hu,
+        app_rx,
+        shutdown,
+        done_rx,
+        runner,
+    } = spawn_tcp_runner_pair(
+        cfg.clone(),
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "tcp-shutdown-nohang.test",
+    );
+
+    hu.perform_version_and_tls(1, 7);
+    let opened = hu.perform_auth_and_discovery(
+        &cfg.device_name,
+        &cfg.device_brand,
+        realistic_service_discovery_response(),
+    );
+    for ch in opened {
+        hu.send_control(
+            ch,
+            true,
+            true,
+            &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                status: wifi::status::Enum::Ok as i32,
+            }),
+        );
+    }
+
+    loop {
+        if matches!(
+            recv_app_event(&app_rx),
+            SessionEvent::StateChanged(SessionState::Ready)
+        ) {
+            break;
+        }
+    }
+
+    // Trigger local shutdown while the fake peer deliberately keeps its TCP
+    // socket open and never responds to SHUTDOWN_REQUEST or closes.
+    let start = Instant::now();
+    shutdown.store(true, Ordering::Release);
+
+    let cause = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("run_session must return within 2 seconds even when peer keeps socket open");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "run_session took too long: {:?}",
+        start.elapsed()
+    );
+    assert!(matches!(cause, CloseCause::ShutdownTimeout));
+
+    // Only drop the peer socket after run_session has already finished and joined.
+    runner.join().expect("runner thread joined cleanly");
+    drop(hu);
+}
+
+#[test]
+fn integration_tcp_protocol_error_does_not_hang_when_peer_keeps_socket_open() {
+    let TcpRunnerPair {
+        mut hu,
+        app_rx,
+        shutdown: _shutdown,
+        done_rx,
+        runner,
+    } = spawn_tcp_runner_pair(
+        test_config(),
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "tcp-proto-err-nohang.test",
+    );
+
+    let start = Instant::now();
+    // Send an out-of-state message (PING before VERSION_REQUEST) and keep the
+    // socket open forever without closing.
+    hu.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        false,
+        &ControlMessage::PingRequest(wifi::PingRequest { timestamp: 42 }),
+    );
+
+    let (_, event_cause) = wait_for_closed_event(&app_rx);
+    assert!(matches!(event_cause, CloseCause::ProtocolError(_)));
+
+    let cause = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("run_session must return within 2 seconds on protocol error with open peer socket");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "run_session took too long: {:?}",
+        start.elapsed()
+    );
+    assert!(matches!(cause, CloseCause::ProtocolError(_)));
+
+    // Only drop the peer socket after run_session has already finished and joined.
+    runner.join().expect("runner thread joined cleanly");
+    drop(hu);
 }

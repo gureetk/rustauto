@@ -246,3 +246,366 @@ pub fn complete_handshake(server: &mut dyn TlsSession, client: &mut ClientConnec
         Some(rustls::ProtocolVersion::TLSv1_2)
     );
 }
+
+// ---------------------------------------------------------------------------
+// Scripted FakeHeadUnit working over both TCP and UnixStream
+// ---------------------------------------------------------------------------
+
+use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+use aap_proto::wifi;
+use bytes::Bytes;
+
+use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus};
+use aap_core::framing::{self, Frame, FrameDecoder, Message, MessageFlags, Reassembler};
+
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub const CH_SENSOR: u8 = 1;
+pub const CH_AUDIO: u8 = 2;
+pub const CH_VIDEO: u8 = 3;
+pub const CH_INPUT: u8 = 4;
+pub const CH_VENDOR: u8 = 5;
+
+pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse {
+    wifi::ServiceDiscoveryResponse {
+        channels: vec![
+            wifi::ChannelDescriptor {
+                channel_id: u32::from(CH_SENSOR),
+                sensor_channel: Some(wifi::SensorChannel {
+                    sensors: vec![
+                        wifi::Sensor {
+                            r#type: wifi::sensor_type::Enum::DrivingStatus as i32,
+                        },
+                        wifi::Sensor {
+                            r#type: wifi::sensor_type::Enum::NightData as i32,
+                        },
+                    ],
+                }),
+                av_channel: None,
+                input_channel: None,
+                av_input_channel: None,
+                bluetooth_channel: None,
+                navigation_channel: None,
+                media_info_channel: None,
+                vendor_extension_channel: None,
+                wifi_channel: None,
+            },
+            wifi::ChannelDescriptor {
+                channel_id: u32::from(CH_AUDIO),
+                sensor_channel: None,
+                av_channel: Some(wifi::AvChannel {
+                    stream_type: wifi::av_stream_type::Enum::Audio as i32,
+                    audio_type: Some(wifi::audio_type::Enum::Media as i32),
+                    audio_configs: vec![wifi::AudioConfig {
+                        sample_rate: 48_000,
+                        bit_depth: 16,
+                        channel_count: 2,
+                    }],
+                    video_configs: Vec::new(),
+                    available_while_in_call: Some(false),
+                }),
+                input_channel: None,
+                av_input_channel: None,
+                bluetooth_channel: None,
+                navigation_channel: None,
+                media_info_channel: None,
+                vendor_extension_channel: None,
+                wifi_channel: None,
+            },
+            wifi::ChannelDescriptor {
+                channel_id: u32::from(CH_VIDEO),
+                sensor_channel: None,
+                av_channel: Some(wifi::AvChannel {
+                    stream_type: wifi::av_stream_type::Enum::Video as i32,
+                    audio_type: None,
+                    audio_configs: Vec::new(),
+                    video_configs: vec![
+                        wifi::VideoConfig {
+                            video_resolution: wifi::video_resolution::Enum::_720p as i32,
+                            video_fps: wifi::video_fps::Enum::_30 as i32,
+                            margin_width: 256,
+                            margin_height: 120,
+                            dpi: 160,
+                            additional_depth: Some(0),
+                        },
+                        wifi::VideoConfig {
+                            video_resolution: wifi::video_resolution::Enum::_1080p as i32,
+                            video_fps: wifi::video_fps::Enum::_60 as i32,
+                            margin_width: 0,
+                            margin_height: 0,
+                            dpi: 240,
+                            additional_depth: None,
+                        },
+                    ],
+                    available_while_in_call: Some(true),
+                }),
+                input_channel: None,
+                av_input_channel: None,
+                bluetooth_channel: None,
+                navigation_channel: None,
+                media_info_channel: None,
+                vendor_extension_channel: None,
+                wifi_channel: None,
+            },
+            wifi::ChannelDescriptor {
+                channel_id: u32::from(CH_INPUT),
+                sensor_channel: None,
+                av_channel: None,
+                input_channel: Some(wifi::InputChannel {
+                    supported_keycodes: vec![1, 3, 4],
+                    touch_screen_config: Some(wifi::TouchConfig {
+                        width: 1280,
+                        height: 720,
+                    }),
+                    touch_pad_config: None,
+                }),
+                av_input_channel: None,
+                bluetooth_channel: None,
+                navigation_channel: None,
+                media_info_channel: None,
+                vendor_extension_channel: None,
+                wifi_channel: None,
+            },
+            wifi::ChannelDescriptor {
+                channel_id: u32::from(CH_VENDOR),
+                sensor_channel: None,
+                av_channel: None,
+                input_channel: None,
+                av_input_channel: None,
+                bluetooth_channel: None,
+                navigation_channel: None,
+                media_info_channel: None,
+                vendor_extension_channel: Some(wifi::VendorExtensionChannel {
+                    name: "com.example.oem".to_owned(),
+                    package_white_list: vec!["com.example.app".to_owned()],
+                    data: None,
+                }),
+                wifi_channel: None,
+            },
+        ],
+        head_unit_name: "Desk Head Unit".to_owned(),
+        car_model: "Golf".to_owned(),
+        car_year: "2024".to_owned(),
+        car_serial: "VW-12345".to_owned(),
+        left_hand_drive_vehicle: true,
+        headunit_manufacturer: "ExampleAuto".to_owned(),
+        headunit_model: "DHU-2".to_owned(),
+        sw_build: "2024.12".to_owned(),
+        sw_version: "2.1".to_owned(),
+        can_play_native_media_during_vr: true,
+        hide_clock: Some(false),
+    }
+}
+
+/// Scripted fake head unit for integration tests over any blocking stream
+/// (`TcpStream` or `UnixStream`).
+pub struct FakeHeadUnit<S> {
+    pub stream: S,
+    decoder: FrameDecoder,
+    reassembler: Reassembler,
+    pub tls: ClientConnection,
+}
+
+#[cfg(unix)]
+impl FakeHeadUnit<UnixStream> {
+    pub fn from_unix(stream: UnixStream, tls: ClientConnection) -> Self {
+        stream
+            .set_read_timeout(Some(TEST_TIMEOUT))
+            .expect("set HU Unix read timeout");
+        stream
+            .set_write_timeout(Some(TEST_TIMEOUT))
+            .expect("set HU Unix write timeout");
+        Self::new(stream, tls)
+    }
+}
+
+impl FakeHeadUnit<TcpStream> {
+    pub fn from_tcp(stream: TcpStream, tls: ClientConnection) -> Self {
+        let _ = stream.set_nodelay(true);
+        stream
+            .set_read_timeout(Some(TEST_TIMEOUT))
+            .expect("set HU TCP read timeout");
+        stream
+            .set_write_timeout(Some(TEST_TIMEOUT))
+            .expect("set HU TCP write timeout");
+        Self::new(stream, tls)
+    }
+}
+
+impl<S: Read + Write> FakeHeadUnit<S> {
+    pub fn new(stream: S, tls: ClientConnection) -> Self {
+        Self {
+            stream,
+            decoder: FrameDecoder::new(),
+            reassembler: Reassembler::default(),
+            tls,
+        }
+    }
+
+    pub fn send_raw(&mut self, channel: u8, flags: MessageFlags, payload: Bytes) {
+        let frames = framing::split_message(channel, flags, payload).expect("split HU message");
+        for frame in frames {
+            let wire_frame = if frame.encrypted {
+                let ct = client_encrypt(&mut self.tls, &frame.payload);
+                Frame {
+                    payload: Bytes::from(ct),
+                    ..frame
+                }
+            } else {
+                frame
+            };
+            let encoded = wire_frame.encode().expect("encode HU frame");
+            self.stream.write_all(&encoded).expect("HU write_all");
+        }
+    }
+
+    pub fn send_control(
+        &mut self,
+        channel: u8,
+        control: bool,
+        encrypted: bool,
+        msg: &ControlMessage,
+    ) {
+        self.send_raw(
+            channel,
+            MessageFlags::new(control, encrypted),
+            control::encode(msg),
+        );
+    }
+
+    pub fn recv_message(&mut self) -> Message {
+        let mut buf = [0u8; 16_384];
+        loop {
+            while let Some(frame) = self.decoder.next_frame().expect("HU decode frame") {
+                let frame = if frame.encrypted {
+                    let pt =
+                        client_decrypt(&mut self.tls, &frame.payload).expect("HU client_decrypt");
+                    Frame {
+                        payload: Bytes::from(pt),
+                        ..frame
+                    }
+                } else {
+                    frame
+                };
+                if let Some(msg) = self.reassembler.push(frame).expect("HU reassemble") {
+                    return msg;
+                }
+            }
+
+            let n = match self.stream.read(&mut buf) {
+                Ok(0) => panic!("HU hit unexpected EOF while waiting for message"),
+                Ok(n) => n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => panic!("HU read failed: {err}"),
+            };
+            self.decoder.push(buf.get(..n).expect("valid read len"));
+        }
+    }
+
+    pub fn recv_control(&mut self) -> (Message, ControlMessage) {
+        let msg = self.recv_message();
+        let decoded = control::decode(&msg.payload).expect("HU decode control message");
+        (msg, decoded)
+    }
+
+    pub fn perform_version_and_tls(&mut self, major: u16, minor: u16) {
+        self.send_control(
+            CONTROL_CHANNEL_ID,
+            false,
+            false,
+            &ControlMessage::VersionRequest { major, minor },
+        );
+        let (msg, decoded) = self.recv_control();
+        assert_eq!(msg.channel, CONTROL_CHANNEL_ID);
+        assert!(!msg.flags.encrypted);
+        assert_eq!(
+            decoded,
+            ControlMessage::VersionResponse {
+                major: 1,
+                minor,
+                status: VersionStatus::Match,
+            }
+        );
+
+        let mut rounds = 0usize;
+        while self.tls.is_handshaking() {
+            rounds += 1;
+            assert!(rounds <= 10, "HU TLS handshake did not converge");
+            let c2s = client_take_outgoing(&mut self.tls);
+            if !c2s.is_empty() {
+                self.send_control(
+                    CONTROL_CHANNEL_ID,
+                    false,
+                    false,
+                    &ControlMessage::SslHandshake(Bytes::from(c2s)),
+                );
+            }
+            if self.tls.is_handshaking() {
+                let (reply, decoded) = self.recv_control();
+                assert_eq!(reply.channel, CONTROL_CHANNEL_ID);
+                assert!(!reply.flags.encrypted);
+                let ControlMessage::SslHandshake(s2c) = decoded else {
+                    panic!("expected SSL_HANDSHAKE from phone, got {decoded:?}");
+                };
+                client_feed(&mut self.tls, &s2c).expect("HU client_feed");
+            }
+        }
+    }
+
+    pub fn perform_auth_and_discovery(
+        &mut self,
+        expected_device_name: &str,
+        expected_device_brand: &str,
+        sd_resp: wifi::ServiceDiscoveryResponse,
+    ) -> Vec<u8> {
+        self.send_control(
+            CONTROL_CHANNEL_ID,
+            false,
+            true,
+            &ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+                status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+            }),
+        );
+
+        let (req_msg, req_decoded) = self.recv_control();
+        assert_eq!(req_msg.channel, CONTROL_CHANNEL_ID);
+        assert!(req_msg.flags.encrypted);
+        assert_eq!(
+            req_decoded,
+            ControlMessage::ServiceDiscoveryRequest(wifi::ServiceDiscoveryRequest {
+                device_name: expected_device_name.to_owned(),
+                device_brand: expected_device_brand.to_owned(),
+            })
+        );
+
+        let expected_open_count = sd_resp
+            .channels
+            .iter()
+            .filter(|c| c.vendor_extension_channel.is_none())
+            .count();
+
+        self.send_control(
+            CONTROL_CHANNEL_ID,
+            false,
+            true,
+            &ControlMessage::ServiceDiscoveryResponse(Box::new(sd_resp)),
+        );
+
+        let mut opened_channels = Vec::with_capacity(expected_open_count);
+        for _ in 0..expected_open_count {
+            let (open_msg, open_decoded) = self.recv_control();
+            assert!(open_msg.flags.control);
+            assert!(open_msg.flags.encrypted);
+            let ControlMessage::ChannelOpenRequest(req) = open_decoded else {
+                panic!("expected CHANNEL_OPEN_REQUEST, got {open_decoded:?}");
+            };
+            assert_eq!(req.channel_id, i32::from(open_msg.channel));
+            opened_channels.push(open_msg.channel);
+        }
+        opened_channels
+    }
+}

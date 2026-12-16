@@ -4,6 +4,7 @@ members = [
     "crates/aap-proto",
     "crates/aap-core",
     "crates/aap-jni",
+    "crates/aap-desk",
 ]
 # cargo-fuzz needs nightly and its own lockfile, so it lives outside the workspace.
 exclude = ["fuzz"]
@@ -31,6 +32,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "tls1
 x509-parser = "0.18"
 thiserror = "2"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 jni = "0.22"
 proptest = "1"
 
