@@ -29,6 +29,7 @@ x509-parser = "0.18"
 thiserror = "2"
 tracing = "0.1"
 jni = "0.22"
+proptest = "1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
