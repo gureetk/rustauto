@@ -286,11 +286,40 @@ class DashboardLayoutTest {
         val play = l.player!!.playPause
         val centre = play.left + play.width / 2 to play.top + play.height / 2
         assertEquals(Control.PLAY_PAUSE, l.hitTest(centre.first, centre.second, withPlayer = true))
-        assertNull(l.hitTest(centre.first, centre.second, withPlayer = false))
+        // With nothing playing, the panel's buttons are off; the panel opens the media screen.
+        assertEquals(Control.OPEN_PLAYER, l.hitTest(centre.first, centre.second, withPlayer = false))
         val previous = l.player!!.previous
         assertEquals(Control.PREVIOUS, l.hitTest(previous.left + 4, previous.top + 4, withPlayer = true))
         // The map itself isn't rustauto's to handle.
         assertNull(l.hitTest(300, 300, withPlayer = true))
+    }
+
+    @Test
+    fun tappingThePlayerOutsideItsButtonsOpensTheMediaScreen() {
+        val split = layout()
+        val panel = split.player!!
+        val art = panel.art!!
+        assertEquals(Control.OPEN_PLAYER, split.hitTest(art.left + art.width / 2, art.top + art.height / 2, withPlayer = true))
+        // The buttons still win inside the panel.
+        val next = panel.next
+        assertEquals(Control.NEXT, split.hitTest(next.left + next.width / 2, next.top + next.height / 2, withPlayer = true))
+
+        val full = layout(mode = DashboardMode.FULL)
+        val mini = full.player!!
+        assertTrue(mini.mini)
+        val text = mini.text
+        assertEquals(Control.OPEN_PLAYER, full.hitTest(text.left + 4, text.top + text.height / 2, withPlayer = true))
+        // A mini player that isn't shown (nothing playing) takes no taps.
+        assertNull(full.hitTest(text.left + 4, text.top + text.height / 2, withPlayer = false))
+    }
+
+    @Test
+    fun railOnlyIgnoresThePlayerUnderTheMediaScreen() {
+        val l = layout()
+        val play = l.player!!.playPause
+        assertNull(l.hitTest(play.left + 4, play.top + 4, withPlayer = true, railOnly = true))
+        val music = l.railButtons.first { it.control == Control.MUSIC }.rect
+        assertEquals(Control.MUSIC, l.hitTest(music.left + 4, music.top + 4, withPlayer = true, railOnly = true))
     }
 
     @Test

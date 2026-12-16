@@ -39,13 +39,15 @@ data class DashboardFrame(
     val clock: String,
     /** The button under the driver's finger. */
     val pressed: Control?,
+    /** The media app is full screen: only the rail is painted, with the music button lit. */
+    val mediaOpen: Boolean = false,
 )
 
 /**
  * Paints the Milestone 4 dashboard over the car app's surface: the rail with
  * the clock and buttons, the music player (panel or mini player), and the
  * navigation card. Everything else stays transparent, so the map shows
- * through.
+ * through. While a media app is full screen (Milestone 7), only the rail.
  *
  * Painted on the compositor's GL thread, only when the frame changes: at
  * most once a second while music plays (the progress bar and clock), and
@@ -120,6 +122,10 @@ class DashboardPainter : CanvasLayer.Painter {
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
+        if (f.mediaOpen) {
+            drawRail(canvas, f)
+            return
+        }
         f.navigation?.let { turnCards.draw(canvas, it, layout.nav) }
         layout.playerColumn?.let { column ->
             fill.color = COLUMN
@@ -149,7 +155,11 @@ class DashboardPainter : CanvasLayer.Painter {
         val corner = layout.px(16f)
         for (hit in layout.railButtons) {
             val area = rectOf(hit.rect)
-            val active = hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
+            val active = if (f.mediaOpen) {
+                hit.control == Control.MUSIC
+            } else {
+                hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
+            }
             if (active) {
                 fill.color = RAIL_ACTIVE
                 canvas.drawRoundRect(area, corner, corner, fill)
@@ -161,9 +171,10 @@ class DashboardPainter : CanvasLayer.Painter {
             val icon = when (hit.control) {
                 Control.MAPS -> Icon.MAPS
                 Control.MUSIC -> Icon.MUSIC
-                Control.TOGGLE -> if (layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                // The music screen is full screen too, so the toggle leads back to split screen.
+                Control.TOGGLE -> if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                 Control.EXIT -> Icon.EXIT
-                Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT -> continue
+                Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER -> continue
             }
             val size = layout.px(if (icon == Icon.MAPS) 26f else 24f)
             drawIcon(canvas, icon, area.centerX(), area.centerY(), size, if (active) ICON_ACTIVE else ICON)
@@ -183,6 +194,10 @@ class DashboardPainter : CanvasLayer.Painter {
         fill.clearShadowLayer()
         fill.color = PANEL
         canvas.drawRoundRect(rectOf(slots.frame), corner, corner, fill)
+        if (f.pressed == Control.OPEN_PLAYER) {
+            fill.color = PRESSED_LIGHT
+            canvas.drawRoundRect(rectOf(slots.frame), corner, corner, fill)
+        }
 
         slots.source?.let { source ->
             val iconSize = sp(16f)
@@ -275,6 +290,10 @@ class DashboardPainter : CanvasLayer.Painter {
         fill.setShadowLayer(sp(4f), 0f, sp(1f), SHADOW)
         canvas.drawRoundRect(frameRect, corner, corner, fill)
         fill.clearShadowLayer()
+        if (f.pressed == Control.OPEN_PLAYER) {
+            fill.color = PRESSED_LIGHT
+            canvas.drawRoundRect(frameRect, corner, corner, fill)
+        }
 
         slots.art?.let { drawArt(canvas, media.art, it, sp(8f)) }
 

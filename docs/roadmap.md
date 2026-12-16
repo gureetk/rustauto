@@ -185,6 +185,47 @@ Not in this milestone:
   Bluetooth hands-free link, not through anything Android Auto specific. An
   app's calls show up in the car if it registers them with Telecom.
 
+## Milestone 7: music apps full screen
+
+In progress. Android Auto runs a phone's music apps full screen on the car:
+Now Playing with big art and controls, the app's library as tabs, lists and
+grids, search, and the queue, all drawn by the host from what the app's
+`MediaBrowserService` (or Media3 `MediaLibraryService`) sends. rustauto does
+the same, so any app that supports Android Auto can be browsed and played
+from the car screen. See [`media-host.md`](media-host.md).
+
+- [x] Find the media apps the way Android Auto does: a
+      `MediaBrowserService` plus the `com.google.android.gms.car.application`
+      metadata with `<uses name="media"/>`.
+- [x] Connect with `MediaBrowserCompat` and Android Auto's root hints
+      (content styles supported, at most four browsable root children, art
+      size), and use the session the browser hands back for Now Playing and
+      the controls.
+- [x] Draw the media screen over everything but the rail: header with the
+      app (tap to switch apps), tabs from the root's folders, lists and grids
+      per the content style hints, group headings, explicit, downloaded and
+      progress marks, and what's playing highlighted.
+- [x] Now Playing: art, title, artist, album, progress (tap to seek when
+      the app allows), Previous, Play/Pause, Next and the app's custom
+      actions, its playback errors and their fix.
+- [x] Search with rustauto's keyboard, and the play queue.
+- [x] Touch: tap to open folders and play, drag to scroll.
+- [x] The rail's music button opens the playing app (else the last one,
+      else the app switcher) and closes it again; tapping the music panel,
+      the portrait strip or the mini player opens it too. The split/full
+      toggle shows split screen while it's open and goes back to it.
+- [x] Apps that turn rustauto down: say so on the car screen, keep Now
+      Playing and the controls through notification access, and offer to
+      start the app with a Play media button.
+- [x] A check in the car screen settings that shows which installed media
+      apps let rustauto browse them.
+- [x] Confirmed on the DHU (2026-12-16).
+- [ ] Confirmed in the car.
+
+Not in this milestone: voice search (no microphone channel yet), custom
+browse actions on items, the app's settings screen (`Car App Library`
+`MEDIA_SETTINGS` intents), and limiting long lists while driving.
+
 ## Later
 
 - An app launcher behind the rail's apps button.

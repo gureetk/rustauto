@@ -202,9 +202,9 @@ screens. Background in
    path/to/rustauto/android/dhu/portrait.ini`.
 3. Tap the rail and the player's buttons in the DHU window: the toggle
    switches split and full screen (and is remembered), the arrow button
-   goes full screen, the note goes back to split, Previous, Play/Pause and
-   Next control the music app, and the exit button shows the head unit's
-   own screen.
+   goes full screen, Previous, Play/Pause and Next control the music app,
+   and the exit button shows the head unit's own screen. Since Milestone 7
+   the note opens the music app full screen (below).
 4. Logs:
    ```sh
    adb logcat -s rustauto rustauto-carhost
@@ -255,6 +255,45 @@ Touch on the map goes to the app too:
 - Logs show `map: drag (… moves)`, `map: zoom x…`, `map: double tap` and
   `map: tap at …`.
 
+## Music apps full screen (Milestone 7)
+
+The rail's music button opens a music app full screen, as Android Auto
+does: Now Playing with big art and controls, the app's library as tabs,
+lists and grids, search and the queue. Any app that supports Android Auto
+can show up; each app decides whether it lets rustauto browse it. Background
+in [`docs/media-host.md`](../docs/media-host.md).
+
+1. Install your music apps and open each once on the phone (sign in, let
+   them load). Allow **Media access** in **Car screen settings** as for
+   Milestone 4: some apps only let apps with it browse them, and it keeps
+   Now Playing working for apps that refuse.
+2. In **Car screen settings**, under **Music apps on the car screen**, tap
+   **Check media apps**. Each app shows **Works** (with its tabs or item
+   count and whether it has search), **shows nothing**, **doesn't let
+   rustauto browse it**, or **didn't answer**.
+3. Start desk mode and the DHU as above, then tap the note on the rail. The
+   app that's playing opens (else the one used last, else the list of media
+   apps). On the DHU:
+   - tap the app's name at the top left to switch apps;
+   - tap tabs, folders and songs; drag to scroll; back is at the top left;
+   - the search button opens rustauto's keyboard; the magnifier key searches;
+   - the bars button (or playing something) opens Now Playing: Previous,
+     Play/Pause, Next, the app's own buttons, and a tap on the progress bar
+     seeks; the list button goes back to browsing and the queue button shows
+     what's next;
+   - the note again or the navigation button goes back to the map, and the
+     toggle (it shows the split-screen icon while the music app is open) goes
+     back to split screen. Tapping the music panel, the strip or the mini
+     player (not its buttons) opens the music app too.
+4. Logs:
+   ```sh
+   adb logcat -s rustauto
+   ```
+   Look for `media apps: …`, `media screen: open, …`, `media app <package>:
+   connected, root …` (or `refused rustauto`, `connected but its tree is
+   empty`, `no answer`), `… items in …`, `media screen tap: …`, and `media
+   app check: …` from the settings check.
+
 ## Architecture notes
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`
@@ -272,13 +311,20 @@ Touch on the map goes to the app too:
   into the encoder's input surface, on the encoder's draw thread. Layers are
   `SurfaceTexture`s created detached from GL, so a car app's surface exists
   before the GL thread attaches it and stays valid until the app lets go.
-  Z slots: base (the map), the app's screen, status, dashboard.
+  Z slots: base (the map), the app's screen, status, media, dashboard.
 - `projection/`: one `Scene` per session decides the layers. `CarAppScene`
   hosts the chosen app with the dashboard (rail, player, turn card) above it
   and a status card over the map until its first frame, and handles taps on
   the dashboard; `TestPatternScene` draws the Milestone 1 pattern as a layer.
 - `dashboard/`: layout, painting and tap handling for the car screen.
-  `media/`: the phone's media session for the player.
+  `media/`: the phone's media session for the player, and for the media
+  screen the media apps (`MediaApps`), the connection to one
+  (`MediaBrowserHost`), art loading (`MediaArt`) and the settings check
+  (`MediaAppCheck`).
+- `mediascreen/`: the music app full screen. `MediaScreen` keeps the
+  driver's place (view, tab, folders, search) and turns taps into calls to
+  the app; `MediaLayout` places everything in dp; `MediaPainter` draws it;
+  `MediaTouch` turns fingers into taps and scrolling.
 - `overlay/`: the turn cards. `OverlayLayout` places them in dp for the head
   unit's dpi and works out the clear area; `TurnCardPainter` draws them;
   `NavFormat` formats distances and times.

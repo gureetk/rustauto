@@ -91,5 +91,8 @@ dependencies {
     // Host side of the Car App Library: AIDL stubs and model classes for the
     // CarAppService host spike (carhost/).
     implementation(libs.androidx.car.app)
+    // MediaBrowserCompat, for browsing and searching media apps on the car
+    // screen as Android Auto does (the platform MediaBrowser has no search).
+    implementation(libs.androidx.media)
     testImplementation(libs.junit)
 }

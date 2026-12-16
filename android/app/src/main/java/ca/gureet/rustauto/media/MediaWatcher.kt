@@ -24,6 +24,8 @@ import kotlin.math.roundToInt
 data class NowPlaying(
     /** The media app's name, such as "Spotify". */
     val appLabel: String,
+    /** The media app's package, to open it full screen on the car. */
+    val packageName: String,
     val title: String,
     /** Artist, or the app's subtitle. */
     val artist: String,
@@ -184,6 +186,7 @@ class MediaWatcher(
         )
         return NowPlaying(
             appLabel = appLabel(c.packageName),
+            packageName = c.packageName,
             title = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
             artist = text(
                 MediaMetadata.METADATA_KEY_ARTIST,
