@@ -39,9 +39,9 @@ Android:
 - [x] `UsbAttachActivity` + foreground service (`RustAutoService`);
       `detachFd()` on the original `ParcelFileDescriptor`, plus TCP desk mode
       and SAF certificate/key import in `MainActivity`.
-- [ ] OpenGL compositor into the encoder's input surface, paced by Rust;
-      honours head-unit resolution, dpi and margins. (Canvas test pattern is
-      wired for Milestone 1.)
+- [x] OpenGL compositor into the encoder's input surface, paced by Rust;
+      honours head-unit resolution, dpi and margins. Passthrough with layers
+      since Milestone 2; the test pattern is one of them.
 - [x] `MediaCodec` H.264 test-pattern encoder: Baseline, no B-frames,
       `KEY_LATENCY` 1 (API 30+), `KEY_PRIORITY` 0, pre-encoder credit pacing,
       keyframe on video focus.
@@ -52,14 +52,17 @@ repeated disconnects; fuzzer runs clean.
 
 ## Milestone 2: Vela Maps on the car screen (MVP)
 
-- Phone UI to import cert/key files and pick the navigation app.
-- Bind to the app's `CarAppService`, drive its lifecycle, pass the
-  compositor's map surface through `ISurfaceCallback.onSurfaceAvailable()`.
-- `HostValidator` access: Vela allows all hosts, so nothing is needed for
-  Vela. Other apps on the default validator need rustauto's signing digest in
-  their allow-list.
-- Vela draws with `lockCanvas()`, so its surface goes through a GL
-  passthrough into the encoder (first slice of the compositor).
+Built; waiting on a DHU test. See [`car-app-host.md`](car-app-host.md).
+
+- [x] Phone UI to import cert/key files and pick the navigation app.
+- [x] Bind to the app's `CarAppService`, drive its lifecycle, pass the
+      compositor's map surface through `ISurfaceCallback.onSurfaceAvailable()`.
+- [x] `HostValidator` access: Vela allows all hosts, so nothing is needed for
+      Vela. Other apps on the default validator need rustauto's signing
+      digest in their allow-list.
+- [x] Vela draws with `lockCanvas()`, so its surface goes through a GL
+      passthrough into the encoder (layered compositor, first slice).
+- [ ] Confirmed on the DHU, then in the car over USB.
 
 ## Milestone 3: turn-by-turn overlay
 

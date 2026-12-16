@@ -112,27 +112,26 @@ details. To test the Android app against the DHU on your PC:
    adb forward --remove tcp:5277
    ```
 
-## Car app probe (debug builds)
+## Show a navigation app on the car screen (Milestone 2)
 
-A feasibility spike for Milestone 2: rustauto binds to a car app's
-`CarAppService` as its host, the way Android Auto would, and shows what the
-app draws. No head unit or certificate is needed. Background in
+rustauto hosts a car app's `CarAppService` the way Android Auto would, and
+streams the map it draws to the head unit. Background in
 [`docs/car-app-host.md`](../docs/car-app-host.md).
 
 1. Install Vela Maps (`app.vela`) and open it once on the phone so it has its
    permissions and map data.
-2. Install a debug build of rustauto, open it, and tap **Car app probe
-   (debug)**. The button only appears in debuggable builds.
-3. Pick the app (Vela Maps is listed first) and tap **Start probe**.
-4. Read the log. `PASS: handshake accepted` means the app's `HostValidator`
-   allows rustauto; `PASS: first frame drawn` and `Frames: N (has content)`
-   mean the app is drawing into our surface. `FAIL:` lines show where and why
-   it stopped.
-5. To keep the log and a frame:
+2. In rustauto, tap **Choose navigation app** and pick it (Vela Maps is the
+   default when it's installed). **Test pattern** brings back the colour bars.
+   The choice applies from the next session.
+3. Start desk mode and the DHU as above. **Car screen** shows the app's
+   progress; the DHU shows a status card until the app's first frame, then
+   the map.
+4. Logs:
    ```sh
-   adb logcat -d -s rustauto-carhost > carhost.log
-   adb exec-out run-as dev.rustauto.app cat files/carhost/first.png > first.png
+   adb logcat -s rustauto rustauto-carhost
    ```
+   `rustauto-carhost` covers the handshake with the app and its surface;
+   `rustauto` covers the session, compositor and encoder.
 
 ## Architecture notes
 
@@ -143,7 +142,18 @@ app draws. No head unit or certificate is needed. Background in
   `RustAutoService` -> `nativeStartUsb`. Rust closes the fd exactly once.
 - `RustAutoService`: `connectedDevice` foreground service enforcing one session
   at a time across both TCP desk mode and USB accessory mode.
-- `TestPatternEncoder` + `VideoPacer`: `MediaCodec` H.264 Baseline encoder
+- `VideoEncoder` + `VideoPacer`: `MediaCodec` H.264 Baseline encoder
   (no B-frames, ~4 Mbps, 1 s IDR interval, `KEY_LATENCY = 1` on API 30+,
-  `KEY_PRIORITY = 0`) fed by `surface.lockHardwareCanvas()` and paced before
-  the encoder using the head unit's `max_unacked` credit window.
+  `KEY_PRIORITY = 0`), paced before the encoder using the head unit's
+  `max_unacked` credit window. Each frame is composed by the GL compositor.
+- `compositor/`: EGL + GLES2 compositor that draws a z-ordered `LayerStack`
+  into the encoder's input surface, on the encoder's draw thread. Layers are
+  `SurfaceTexture`s created detached from GL, so a car app's surface exists
+  before the GL thread attaches it and stays valid until the app lets go.
+  Z slots: base (the map), overlay (Milestone 3 turn cards), status.
+- `projection/`: one `Scene` per session decides the layers. `CarAppScene`
+  hosts the chosen app with a status card until its first frame;
+  `TestPatternScene` draws the Milestone 1 pattern as a layer.
+- `carhost/CarAppBridge`: host side of the Car App Library protocol for one
+  app (bind, handshake, lifecycle, surface handoff sized to the head unit's
+  visible area and dpi, reconnect if the app's process dies).

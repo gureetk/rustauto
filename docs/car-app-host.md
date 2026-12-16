@@ -3,7 +3,8 @@
 Milestone 2 needs rustauto to act as the Car App Library host that a
 navigation app's `CarAppService` talks to, in place of Android Auto
 (`com.google.android.projection.gearhead`). These notes record what was
-checked before building it. Spike code: `android/app/src/main/java/dev/rustauto/app/carhost/`.
+checked before building it, and how Milestone 2 does it. Code:
+`android/app/src/main/java/dev/rustauto/app/carhost/CarAppBridge.kt`.
 
 ## Will Vela Maps accept a host that isn't Google's?
 
@@ -57,10 +58,29 @@ probe's preview.
 All payloads are `Bundleable`s made by the library's `Bundler`, so the host
 depends on `androidx.car.app:app` for the AIDL stubs and model classes.
 
-## What it means for Milestone 2
+## How Milestone 2 does it
 
-Vela draws its map with `Surface.lockCanvas()`, which is software rendering.
-MediaCodec's input surface is meant for OpenGL and may not accept
-`lockCanvas`. So Vela should get a `SurfaceTexture` (or `ImageReader`)
-surface, and a GL pass copies it into the encoder. That passthrough is the
-first slice of the compositor; Milestone 3 adds turn cards on top.
+Vela draws its map with `Surface.lockCanvas()`, which is software rendering,
+and MediaCodec's input surface is meant for OpenGL. So the app's surface is a
+`SurfaceTexture`, and a GL compositor draws it into the encoder's input
+surface each frame.
+
+- When the head unit starts video, `CarAppScene` creates the app's layer at
+  the size of the visible area (the stream minus the head unit's margins) and
+  starts `CarAppBridge`. `onAppCreate` gets a configuration with the head
+  unit's dpi and the visible area in dp; the surface goes out with the same
+  size and dpi, and the visible and stable areas are the whole surface.
+- The `SurfaceTexture` is created detached from GL, so the surface can be
+  handed to the app before the encoder's GL thread exists, and it survives
+  encoder restarts on focus changes.
+- A status card layer sits on top until the app's first frame, and comes
+  back with the reason if the app refuses rustauto, stops or crashes.
+- If the app's process dies, Android restarts it (the binding uses
+  `BIND_AUTO_CREATE`) and the bridge runs the handshake again with the same
+  surface.
+- At teardown the app gets `onSurfaceDestroyed` first; the surface is freed
+  once it acknowledges, or after 500 ms.
+
+Milestone 3 adds the turn-card overlay as another layer (z slot
+`Z_OVERLAY`), fed by `INavigationHost.updateTrip`, and shrinks the visible
+and stable areas so the map centres beside it.
