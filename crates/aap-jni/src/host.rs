@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use aap_core::av;
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::error::{TlsError, TransportError};
 use aap_core::framing;
@@ -847,7 +848,7 @@ fn run_active_session(
         tls,
     );
 
-    let mut observer = HostObserver;
+    let mut observer = HostObserver::default();
     let cause = run_session_with_observer_and_commands(
         handle,
         transport_rx,
@@ -878,10 +879,90 @@ fn run_active_session(
     }
 }
 
-struct HostObserver;
+/// How often [`HostObserver`] logs video statistics while streaming.
+const VIDEO_STATS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Video counters for the periodic `video stats` log line. Counts AV media
+/// messages on any non-control channel; only video is streamed so far.
+#[derive(Debug, Default)]
+struct VideoStats {
+    frames_sent: u64,
+    codec_configs_sent: u64,
+    acks_received: u64,
+    largest_frame_bytes: usize,
+    frames_at_last_log: u64,
+    last_log: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct HostObserver {
+    video: VideoStats,
+}
+
+impl HostObserver {
+    fn maybe_log_video_stats(&mut self, now: Instant) {
+        let v = &mut self.video;
+        let Some(last) = v.last_log else {
+            if v.frames_sent > 0 || v.codec_configs_sent > 0 {
+                v.last_log = Some(now);
+            }
+            return;
+        };
+        let elapsed = now.saturating_duration_since(last);
+        if elapsed < VIDEO_STATS_INTERVAL {
+            return;
+        }
+        let delta = v.frames_sent.saturating_sub(v.frames_at_last_log);
+        #[allow(clippy::cast_precision_loss)]
+        let fps = delta as f64 / elapsed.as_secs_f64();
+        tracing::info!(
+            frames_sent = v.frames_sent,
+            codec_configs_sent = v.codec_configs_sent,
+            acks = v.acks_received,
+            largest_frame_bytes = v.largest_frame_bytes,
+            "video stats: frames_sent={} codec_configs={} acks={} largest_frame={} B send_rate={fps:.1} fps",
+            v.frames_sent,
+            v.codec_configs_sent,
+            v.acks_received,
+            v.largest_frame_bytes
+        );
+        v.frames_at_last_log = v.frames_sent;
+        v.last_log = Some(now);
+    }
+}
 
 impl SessionObserver for HostObserver {
-    fn on_incoming(&mut self, msg: &framing::Message, _now: Instant) {
+    fn on_outgoing(&mut self, msg: &aap_core::writer::OutgoingMessage, now: Instant) {
+        if msg.channel == CONTROL_CHANNEL_ID || msg.flags.control {
+            return;
+        }
+        match av_msg_id(&msg.payload) {
+            Some(av::msg_id::AV_MEDIA_WITH_TIMESTAMP_INDICATION) => {
+                self.video.frames_sent = self.video.frames_sent.saturating_add(1);
+                self.video.largest_frame_bytes =
+                    self.video.largest_frame_bytes.max(msg.payload.len());
+            }
+            Some(av::msg_id::AV_MEDIA_INDICATION) => {
+                self.video.codec_configs_sent = self.video.codec_configs_sent.saturating_add(1);
+            }
+            _ => return,
+        }
+        self.maybe_log_video_stats(now);
+    }
+
+    fn on_incoming(&mut self, msg: &framing::Message, now: Instant) {
+        if msg.channel != CONTROL_CHANNEL_ID && !msg.flags.control {
+            if av_msg_id(&msg.payload) == Some(av::msg_id::AV_MEDIA_ACK_INDICATION) {
+                if let Ok(av::AvMessage::MediaAck(ack)) = av::decode(&msg.payload) {
+                    self.video.acks_received = self
+                        .video
+                        .acks_received
+                        .saturating_add(u64::from(ack.value));
+                }
+                self.maybe_log_video_stats(now);
+            }
+            return;
+        }
         if msg.channel != CONTROL_CHANNEL_ID || msg.flags.control {
             return;
         }
@@ -909,6 +990,14 @@ impl SessionObserver for HostObserver {
                 _ => {}
             }
         }
+    }
+}
+
+/// Reads the big-endian `u16` AV message id at the start of `payload`.
+fn av_msg_id(payload: &[u8]) -> Option<u16> {
+    match payload {
+        [hi, lo, ..] => Some(u16::from_be_bytes([*hi, *lo])),
+        _ => None,
     }
 }
 
@@ -953,6 +1042,40 @@ mod tests {
             resolution_dimensions(VideoResolution::Unknown(-1)),
             DEFAULT_VIDEO_DIMENSIONS
         );
+    }
+
+    #[test]
+    fn video_stats_count_frames_configs_and_acks() {
+        let mut obs = HostObserver::default();
+        let t0 = Instant::now();
+        let out = |payload: Vec<u8>| aap_core::writer::OutgoingMessage {
+            channel: 2,
+            flags: framing::MessageFlags::new(false, true),
+            priority: aap_core::writer::Priority::Video,
+            payload: Bytes::from(payload),
+        };
+        obs.on_outgoing(&out(vec![0x00, 0x01, 0, 0, 0, 1, 0x67]), t0);
+        obs.on_outgoing(&out(vec![0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 1, 0x65, 0x88]), t0);
+        let ack = av::encode(&av::AvMessage::MediaAck(
+            aap_proto::wifi::AvMediaAckIndication {
+                session: 1,
+                value: 2,
+            },
+        ));
+        obs.on_incoming(
+            &framing::Message {
+                channel: 2,
+                flags: framing::MessageFlags::new(false, true),
+                payload: ack,
+            },
+            t0 + VIDEO_STATS_INTERVAL,
+        );
+        assert_eq!(obs.video.frames_sent, 1);
+        assert_eq!(obs.video.codec_configs_sent, 1);
+        assert_eq!(obs.video.acks_received, 2);
+        assert_eq!(obs.video.largest_frame_bytes, 12);
+        assert_eq!(obs.video.last_log, Some(t0 + VIDEO_STATS_INTERVAL));
+        assert_eq!(av_msg_id(&[0x80]), None);
     }
 
     #[test]
