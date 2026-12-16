@@ -434,13 +434,13 @@ class RustAutoService : Service() {
     private fun ensureIdentityLoaded(): Boolean {
         return when (val res = IdentityStorage.loadSavedIntoNative(this)) {
             is IdentityStorage.LoadResult.Loaded -> {
-                SessionStatusStore.setCertificateLabel(res.displayName)
+                SessionStatusStore.setCertificate(res.displayName, res.notAfter)
                 true
             }
             IdentityStorage.LoadResult.Missing -> {
                 val msg = "No certificate imported. Tap 'Import certificate' first."
                 SessionStatusStore.update {
-                    it.copy(certificateLabel = null, lastError = msg)
+                    it.copy(certificateLabel = null, certificateNotAfter = null, lastError = msg)
                 }
                 false
             }

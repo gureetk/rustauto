@@ -17,6 +17,19 @@
     <string name="status_none">—</string>
     <string name="frames_zero">0</string>
     <string name="cert_not_imported">Not imported</string>
+    <plurals name="cert_expires_in">
+        <item quantity="one">Expires %1$s (in %2$d day)</item>
+        <item quantity="other">Expires %1$s (in %2$d days)</item>
+    </plurals>
+    <string name="cert_expires_today">Expires today, %1$s</string>
+    <plurals name="cert_expired_ago">
+        <item quantity="one">Expired %1$s (%2$d day ago)</item>
+        <item quantity="other">Expired %1$s (%2$d days ago)</item>
+    </plurals>
+    <string name="cert_expired_today">Expired today, %1$s</string>
+    <string name="cert_expiry_soon_hint">Import a new certificate before then.</string>
+    <string name="cert_expired_hint">Import a new certificate. Cars may refuse an expired one.</string>
+    <string name="cert_expiry_unknown">Expiry date unknown</string>
     <string name="pick_cert_prompt">Step 1/2: select certificate PEM file</string>
     <string name="pick_key_prompt">Step 2/2: select matching private key PEM file</string>
     <string name="notification_channel_name">rustauto projection</string>
