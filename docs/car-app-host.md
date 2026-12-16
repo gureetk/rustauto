@@ -91,8 +91,8 @@ surface and showed its map on the DHU. Seen in that run:
 - It moves between `NavigationTemplate` and `PlaceListNavigationTemplate`.
   rustauto doesn't draw templates, so search lists and the routing card
   aren't shown on the car screen yet.
-- It asks for the `navigation` host once navigation starts. `updateTrip`
-  calls arrive there but aren't used until Milestone 3.
+- It asks for the `navigation` host once navigation starts. Trip data
+  (`updateTrip`) goes there; it isn't logged or used until Milestone 3.
 
 Milestone 3 adds the turn-card overlay as another layer (z slot
 `Z_OVERLAY`), fed by `INavigationHost.updateTrip`, and shrinks the visible
