@@ -3,8 +3,12 @@ package ca.gureet.rustauto
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
@@ -16,12 +20,17 @@ import androidx.core.view.WindowInsetsCompat
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.HostSettingsActivity
 import ca.gureet.rustauto.carhost.VideoSourceChoice
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 
 class MainActivity : AppCompatActivity() {
     private lateinit var btnImportCert: Button
     private lateinit var btnStartDesk: Button
     private lateinit var btnStop: Button
     private lateinit var txtCertStatus: TextView
+    private lateinit var txtCertExpiry: TextView
     private lateinit var txtSessionState: TextView
     private lateinit var txtNavApp: TextView
     private lateinit var txtHeadUnit: TextView
@@ -29,6 +38,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtCarScreen: TextView
     private lateinit var txtFramesSent: TextView
     private lateinit var txtLastError: TextView
+    private lateinit var defaultTextColor: ColorStateList
 
     private var pendingCertBytes: ByteArray? = null
     private var pendingCertName: String? = null
@@ -84,6 +94,7 @@ class MainActivity : AppCompatActivity() {
                 SessionStatusStore.update {
                     it.copy(
                         certificateLabel = result.displayName,
+                        certificateNotAfter = result.notAfter,
                         lastError = null,
                     )
                 }
@@ -112,6 +123,8 @@ class MainActivity : AppCompatActivity() {
         btnStartDesk = findViewById(R.id.btnStartDesk)
         btnStop = findViewById(R.id.btnStop)
         txtCertStatus = findViewById(R.id.txtCertStatus)
+        txtCertExpiry = findViewById(R.id.txtCertExpiry)
+        defaultTextColor = txtCertExpiry.textColors
         txtSessionState = findViewById(R.id.txtSessionState)
         txtNavApp = findViewById(R.id.txtNavApp)
         txtHeadUnit = findViewById(R.id.txtHeadUnit)
@@ -159,18 +172,70 @@ class MainActivity : AppCompatActivity() {
     private fun reloadSavedIdentity() {
         when (val res = IdentityStorage.loadSavedIntoNative(this)) {
             is IdentityStorage.LoadResult.Loaded -> {
-                SessionStatusStore.setCertificateLabel(res.displayName)
+                SessionStatusStore.setCertificate(res.displayName, res.notAfter)
             }
             IdentityStorage.LoadResult.Missing -> {
-                SessionStatusStore.setCertificateLabel(null)
+                SessionStatusStore.setCertificate(null, null)
             }
             is IdentityStorage.LoadResult.Failure -> {
                 SessionStatusStore.update {
                     it.copy(
                         certificateLabel = null,
+                        certificateNotAfter = null,
                         lastError = res.message,
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * "Expires 4 Mar 2027 (in 78 days)" under the certificate, in orange
+     * with a hint within [CertificateExpiry.WARN_DAYS] days and in red once
+     * it has expired.
+     */
+    private fun renderCertificateExpiry(status: SessionStatus) {
+        if (status.certificateLabel == null) {
+            txtCertExpiry.visibility = View.GONE
+            return
+        }
+        txtCertExpiry.visibility = View.VISIBLE
+        val notAfter = status.certificateNotAfter
+        if (notAfter == null) {
+            txtCertExpiry.text = getString(R.string.cert_expiry_unknown)
+            txtCertExpiry.setTextColor(defaultTextColor)
+            txtCertExpiry.setTypeface(null, Typeface.NORMAL)
+            return
+        }
+        val expiry = CertificateExpiry.of(notAfter, Instant.now(), ZoneId.systemDefault())
+        val date = expiry.date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
+        val line = when {
+            expiry.expired && expiry.daysLeft >= 0 -> getString(R.string.cert_expired_today, date)
+            expiry.expired -> {
+                val ago = (-expiry.daysLeft).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                resources.getQuantityString(R.plurals.cert_expired_ago, ago, date, ago)
+            }
+            expiry.daysLeft == 0L -> getString(R.string.cert_expires_today, date)
+            else -> {
+                val days = expiry.daysLeft.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                resources.getQuantityString(R.plurals.cert_expires_in, days, date, days)
+            }
+        }
+        when (expiry.level) {
+            CertificateExpiry.Level.OK -> {
+                txtCertExpiry.text = line
+                txtCertExpiry.setTextColor(defaultTextColor)
+                txtCertExpiry.setTypeface(null, Typeface.NORMAL)
+            }
+            CertificateExpiry.Level.SOON -> {
+                txtCertExpiry.text = "⚠ $line\n${getString(R.string.cert_expiry_soon_hint)}"
+                txtCertExpiry.setTextColor(WARNING_COLOR)
+                txtCertExpiry.setTypeface(null, Typeface.BOLD)
+            }
+            CertificateExpiry.Level.EXPIRED -> {
+                txtCertExpiry.text = "⚠ $line\n${getString(R.string.cert_expired_hint)}"
+                txtCertExpiry.setTextColor(EXPIRED_COLOR)
+                txtCertExpiry.setTypeface(null, Typeface.BOLD)
             }
         }
     }
@@ -188,6 +253,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderStatus(status: SessionStatus) {
         txtCertStatus.text = status.certificateLabel ?: getString(R.string.cert_not_imported)
+        renderCertificateExpiry(status)
         txtSessionState.text = status.sessionState
         txtHeadUnit.text = status.headUnit
         txtVideo.text = status.videoInfo
@@ -197,5 +263,10 @@ class MainActivity : AppCompatActivity() {
 
         btnStartDesk.isEnabled = !status.isRunning
         btnStop.isEnabled = status.isRunning
+    }
+
+    private companion object {
+        val WARNING_COLOR = Color.rgb(232, 113, 10)
+        val EXPIRED_COLOR = Color.rgb(217, 48, 37)
     }
 }

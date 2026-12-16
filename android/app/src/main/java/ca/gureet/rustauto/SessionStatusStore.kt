@@ -2,11 +2,14 @@ package ca.gureet.rustauto
 
 import android.os.Handler
 import android.os.Looper
+import java.time.Instant
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicReference
 
 data class SessionStatus(
     val certificateLabel: String? = null,
+    /** When the imported certificate expires; null if none is imported or it couldn't be read. */
+    val certificateNotAfter: Instant? = null,
     val sessionState: String = "Idle",
     val headUnit: String = "—",
     val videoInfo: String = "—",
@@ -49,8 +52,8 @@ object SessionStatusStore {
         }
     }
 
-    fun setCertificateLabel(label: String?) {
-        update { it.copy(certificateLabel = label) }
+    fun setCertificate(label: String?, notAfter: Instant?) {
+        update { it.copy(certificateLabel = label, certificateNotAfter = notAfter) }
     }
 
     fun setLastError(error: String?) {
