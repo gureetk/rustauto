@@ -1,9 +1,5 @@
 package dev.rustauto.app
 
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaFormat
@@ -11,22 +7,27 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Surface
+import dev.rustauto.app.compositor.Compositor
+import dev.rustauto.app.compositor.LayerStack
 import java.nio.ByteBuffer
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Hardware `MediaCodec` H.264 Baseline test-pattern video source paced by
- * [VideoPacer] before rendering into the encoder's input [Surface].
+ * Hardware `MediaCodec` H.264 Baseline video source. Each frame is composed
+ * from [layers] by a GL [Compositor] into the encoder's input [Surface],
+ * paced by [VideoPacer] before drawing.
  *
  * All `on*` methods are safe to call directly on the Rust JNI callback thread:
  * they perform only fast lock/atomic updates and hand off MediaCodec creation,
- * drawing, keyframe requests, and teardown to the dedicated `"rustauto-video-draw"`
- * and `"rustauto-video-drain"` threads.
+ * composing, keyframe requests, and teardown to the dedicated
+ * `"rustauto-video-draw"` (which owns the GL context) and
+ * `"rustauto-video-drain"` threads.
  */
-class TestPatternEncoder(
+class VideoEncoder(
     private val sessionHandle: SessionHandle,
+    /** What to draw. Any thread may change it; see [LayerStack]. */
+    val layers: LayerStack,
     private val onFrameSubmitted: (Long) -> Unit,
     private val onEncoderError: (String) -> Unit,
 ) {
@@ -40,6 +41,7 @@ class TestPatternEncoder(
     private class ActiveCodec(
         val codec: MediaCodec,
         val inputSurface: Surface,
+        val target: Compositor.Target,
         val config: StartConfig,
         val stopFlag: AtomicBoolean,
         val drainThread: Thread,
@@ -104,37 +106,23 @@ class TestPatternEncoder(
     }
 
     private fun runControlAndDrawLoop() {
+        var compositor: Compositor? = null
         var active: ActiveCodec? = null
-        var frameNumber = 0L
-        var streamStartNanos = System.nanoTime()
         var nextFrameDueNanos = 0L
-
-        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val boxPaint = Paint().apply {
-            color = Color.argb(190, 0, 0, 0)
-            style = Paint.Style.FILL
-        }
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            typeface = Typeface.MONOSPACE
-            textAlign = Paint.Align.CENTER
-        }
-        val progressPaint = Paint().apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
-        }
 
         try {
             while (!pacer.isClosed()) {
                 val startReq = pendingStart.getAndSet(null)
                 if (startReq != null) {
-                    teardownActive(active)
+                    teardownActive(compositor, active)
                     active = null
                     nextFrameDueNanos = 0L
-                    frameNumber = 0L
-                    streamStartNanos = System.nanoTime()
 
-                    active = createActiveEncoder(startReq)
+                    // The GL context lives as long as this thread, so layers
+                    // stay attached across encoder restarts.
+                    val comp = compositor ?: createCompositor()
+                    compositor = comp
+                    active = comp?.let { createActiveEncoder(it, startReq) }
                     if (active == null) {
                         pacer.onVideoPaused()
                         continue
@@ -145,7 +133,8 @@ class TestPatternEncoder(
                 }
 
                 val current = active
-                if (current == null || !pacer.isStreaming()) {
+                val comp = compositor
+                if (current == null || comp == null || !pacer.isStreaming()) {
                     nextFrameDueNanos = 0L
                     pacer.awaitDrawOrWake(
                         timeoutNanos = 100_000_000L,
@@ -191,27 +180,14 @@ class TestPatternEncoder(
                 }
 
                 val drawTimeNanos = System.nanoTime()
-                val elapsedSecs = (drawTimeNanos - streamStartNanos) / 1_000_000_000.0
-                val drawn = drawTestPatternFrame(
-                    surface = current.inputSurface,
-                    width = current.config.width,
-                    height = current.config.height,
-                    fps = current.config.fps,
-                    elapsedSecs = elapsedSecs,
-                    frameNumber = frameNumber,
-                    barPaint = barPaint,
-                    boxPaint = boxPaint,
-                    textPaint = textPaint,
-                    progressPaint = progressPaint,
-                )
-                if (!drawn) {
+                if (!comp.render(current.target, drawTimeNanos)) {
+                    onEncoderError("Compositor could not post a frame to the encoder")
                     pacer.releaseUnusedDraw()
-                    teardownActive(active)
+                    teardownActive(comp, active)
                     active = null
                     continue
                 }
 
-                frameNumber += 1L
                 val frameIntervalNanos = 1_000_000_000L / current.config.fps.coerceAtLeast(1)
                 nextFrameDueNanos = if (
                     nextFrameDueNanos > 0L &&
@@ -223,13 +199,23 @@ class TestPatternEncoder(
                 }
             }
         } finally {
-            teardownActive(active)
+            teardownActive(compositor, active)
+            compositor?.release()
         }
     }
 
-    private fun createActiveEncoder(config: StartConfig): ActiveCodec? {
+    private fun createCompositor(): Compositor? = try {
+        Compositor(layers).also { Log.i(TAG, "GL compositor ready") }
+    } catch (err: Throwable) {
+        Log.e(TAG, "Failed to set up the GL compositor", err)
+        onEncoderError("GL compositor failed: ${err.message}")
+        null
+    }
+
+    private fun createActiveEncoder(compositor: Compositor, config: StartConfig): ActiveCodec? {
         var codec: MediaCodec? = null
         var surface: Surface? = null
+        var target: Compositor.Target? = null
         try {
             val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             codec = encoder
@@ -237,6 +223,8 @@ class TestPatternEncoder(
             configureEncoder(encoder, config)
             val inputSurface = encoder.createInputSurface()
             surface = inputSurface
+            val glTarget = compositor.createTarget(inputSurface, config.width, config.height)
+            target = glTarget
             encoder.start()
 
             val stopFlag = AtomicBoolean(false)
@@ -250,10 +238,11 @@ class TestPatternEncoder(
                 TAG,
                 "MediaCodec H.264 encoder started: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
             )
-            return ActiveCodec(encoder, inputSurface, config, stopFlag, drainThread)
+            return ActiveCodec(encoder, inputSurface, glTarget, config, stopFlag, drainThread)
         } catch (err: Throwable) {
             Log.e(TAG, "Failed to start MediaCodec H.264 encoder", err)
             onEncoderError("Encoder start failed: ${err.message}")
+            try { target?.let { compositor.destroyTarget(it) } } catch (_: Throwable) {}
             try { surface?.release() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
             return null
@@ -325,95 +314,6 @@ class TestPatternEncoder(
         }.onFailure { err ->
             Log.w(TAG, "Failed to request H.264 sync frame", err)
         }
-    }
-
-    private fun drawTestPatternFrame(
-        surface: Surface,
-        width: Int,
-        height: Int,
-        fps: Int,
-        elapsedSecs: Double,
-        frameNumber: Long,
-        barPaint: Paint,
-        boxPaint: Paint,
-        textPaint: Paint,
-        progressPaint: Paint,
-    ): Boolean {
-        val canvas: Canvas = try {
-            surface.lockHardwareCanvas()
-        } catch (err: Throwable) {
-            Log.e(TAG, "lockHardwareCanvas failed", err)
-            onEncoderError("Canvas draw failed: ${err.message}")
-            return false
-        }
-
-        try {
-            val w = canvas.width.toFloat()
-            val h = canvas.height.toFloat()
-            val barWidth = w / COLOUR_BARS.size
-            for (i in COLOUR_BARS.indices) {
-                barPaint.color = COLOUR_BARS[i]
-                val left = i * barWidth
-                val right = if (i == COLOUR_BARS.lastIndex) w else (i + 1) * barWidth
-                canvas.drawRect(left, 0f, right, h, barPaint)
-            }
-
-            // Dark translucent center banner so the timer and frame count stay legible.
-            val boxLeft = w * 0.12f
-            val boxRight = w * 0.88f
-            val boxTop = h * 0.22f
-            val boxBottom = h * 0.78f
-            canvas.drawRect(boxLeft, boxTop, boxRight, boxBottom, boxPaint)
-
-            val centerX = w * 0.5f
-            textPaint.textSize = (h * 0.075f).coerceAtLeast(18f)
-            canvas.drawText(
-                "rustauto  ${width}x${height} @ ${fps}fps",
-                centerX,
-                h * 0.36f,
-                textPaint,
-            )
-
-            textPaint.textSize = (h * 0.18f).coerceAtLeast(36f)
-            canvas.drawText(
-                String.format(Locale.US, "%.2f s", elapsedSecs),
-                centerX,
-                h * 0.57f,
-                textPaint,
-            )
-
-            textPaint.textSize = (h * 0.09f).coerceAtLeast(22f)
-            canvas.drawText(
-                String.format(Locale.US, "Frame #%06d", frameNumber),
-                centerX,
-                h * 0.71f,
-                textPaint,
-            )
-
-            // Moving sweep bar along the bottom edge makes dropped frames easy to spot.
-            val stripHeight = (h * 0.04f).coerceAtLeast(8f)
-            val markerWidth = (w * 0.08f).coerceAtLeast(24f)
-            val travel = (w - markerWidth).coerceAtLeast(1f)
-            val phase = ((frameNumber % (fps.coerceAtLeast(1) * 2L)).toFloat()) /
-                (fps.coerceAtLeast(1) * 2L).toFloat()
-            val markerLeft = phase * travel
-            canvas.drawRect(
-                markerLeft,
-                h - stripHeight,
-                markerLeft + markerWidth,
-                h,
-                progressPaint,
-            )
-        } finally {
-            try {
-                surface.unlockCanvasAndPost(canvas)
-            } catch (err: Throwable) {
-                Log.e(TAG, "unlockCanvasAndPost failed", err)
-                onEncoderError("Canvas post failed: ${err.message}")
-                return false
-            }
-        }
-        return true
     }
 
     private fun runDrainLoop(codec: MediaCodec, stopFlag: AtomicBoolean) {
@@ -524,7 +424,7 @@ class TestPatternEncoder(
         return out
     }
 
-    private fun teardownActive(active: ActiveCodec?) {
+    private fun teardownActive(compositor: Compositor?, active: ActiveCodec?) {
         if (active == null) return
         active.stopFlag.set(true)
         pacer.signalWake()
@@ -533,6 +433,7 @@ class TestPatternEncoder(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+        try { compositor?.destroyTarget(active.target) } catch (_: Throwable) {}
         try { active.codec.stop() } catch (_: Throwable) {}
         try { active.codec.release() } catch (_: Throwable) {}
         try { active.inputSurface.release() } catch (_: Throwable) {}
@@ -544,16 +445,5 @@ class TestPatternEncoder(
         private const val TARGET_BITRATE_BPS = 4_000_000
         private const val KEY_I_FRAME_INTERVAL_SECS = 1
         private const val DEQUEUE_TIMEOUT_US = 10_000L
-
-        private val COLOUR_BARS = intArrayOf(
-            Color.rgb(235, 235, 235), // White
-            Color.rgb(235, 235, 16),  // Yellow
-            Color.rgb(16, 235, 235),  // Cyan
-            Color.rgb(16, 235, 16),   // Green
-            Color.rgb(235, 16, 235),  // Magenta
-            Color.rgb(235, 16, 16),   // Red
-            Color.rgb(16, 16, 235),   // Blue
-            Color.rgb(16, 16, 16),    // Black
-        )
     }
 }

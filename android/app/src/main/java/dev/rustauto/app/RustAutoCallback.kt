@@ -9,7 +9,20 @@ package dev.rustauto.app
 interface RustAutoCallback {
     fun onStateChanged(state: String)
     fun onHeadUnitInfo(name: String, model: String)
-    fun onVideoStarted(width: Int, height: Int, fps: Int, maxUnacked: Int)
+    /**
+     * Video focus was granted. [marginWidth] and [marginHeight] are the
+     * pixels the head unit crops (half on each side); [dpi] is its screen
+     * density, or 0 if it didn't say.
+     */
+    fun onVideoStarted(
+        width: Int,
+        height: Int,
+        fps: Int,
+        maxUnacked: Int,
+        marginWidth: Int,
+        marginHeight: Int,
+        dpi: Int,
+    )
     fun onKeyframeNeeded()
     fun onVideoPaused()
     fun onVideoWindow(available: Int)

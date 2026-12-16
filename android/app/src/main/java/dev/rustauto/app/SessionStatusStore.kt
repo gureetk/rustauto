@@ -10,6 +10,8 @@ data class SessionStatus(
     val sessionState: String = "Idle",
     val headUnit: String = "—",
     val videoInfo: String = "—",
+    /** What the car screen is showing: the car app and how it's doing, or the test pattern. */
+    val carApp: String = "—",
     val framesSent: Long = 0L,
     val lastError: String? = null,
     val isRunning: Boolean = false,

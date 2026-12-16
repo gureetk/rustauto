@@ -16,21 +16,38 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import dev.rustauto.app.carhost.HostSettings
+import dev.rustauto.app.carhost.VideoSourceChoice
+import dev.rustauto.app.compositor.LayerStack
+import dev.rustauto.app.compositor.VideoGeometry
+import dev.rustauto.app.projection.Scene
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground service (`foregroundServiceType="connectedDevice"`) owning at most
- * one active AAP session (TCP desk mode or USB accessory fd) plus its
- * [TestPatternEncoder].
+ * one active AAP session (TCP desk mode or USB accessory fd), its
+ * [VideoEncoder], and the [Scene] that decides what the car screen shows (the
+ * chosen car app, or the test pattern).
  */
 class RustAutoService : Service() {
     private class ActiveSession(
         val id: Long,
         val handle: SessionHandle,
-        val encoder: TestPatternEncoder,
+        val encoder: VideoEncoder,
+        val source: VideoSourceChoice,
+        val scene: Scene,
         val released: AtomicBoolean = AtomicBoolean(false),
-    )
+    ) {
+        /** What the phone UI says the car screen shows before video starts. */
+        val initialCarAppStatus: String
+            get() = when (source) {
+                VideoSourceChoice.TestPattern -> "Test pattern"
+                is VideoSourceChoice.CarApp -> "${source.label}: waiting for the head unit"
+            }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val nextSessionId = AtomicLong(1L)
@@ -123,6 +140,7 @@ class RustAutoService : Service() {
                 sessionState = stateText,
                 headUnit = "—",
                 videoInfo = "—",
+                carApp = session.initialCarAppStatus,
                 framesSent = 0L,
                 lastError = null,
             )
@@ -177,6 +195,7 @@ class RustAutoService : Service() {
                 sessionState = stateText,
                 headUnit = "—",
                 videoInfo = "—",
+                carApp = session.initialCarAppStatus,
                 framesSent = 0L,
                 lastError = null,
             )
@@ -187,14 +206,26 @@ class RustAutoService : Service() {
     private fun newSession(): ActiveSession {
         val sessionId = nextSessionId.getAndIncrement()
         val handle = SessionHandle()
-        return ActiveSession(sessionId, handle, createEncoder(sessionId, handle))
+        val encoder = createEncoder(sessionId, handle)
+        val source = HostSettings.load(this)
+        Log.i(TAG, "Car screen source: $source")
+        val scene = Scene.create(this, source, encoder.layers) { text ->
+            if (activeSession?.id == sessionId) {
+                SessionStatusStore.update { it.copy(carApp = text) }
+            }
+        }
+        return ActiveSession(sessionId, handle, encoder, source, scene)
     }
 
     /** Cleans up a session whose native start failed (no handle to release). */
     private fun failStart(session: ActiveSession, msg: String) {
         session.released.set(true)
         session.encoder.onClosed()
-        Thread({ session.encoder.closeAndJoin(1_500L) }, "rustauto-teardown").start()
+        session.scene.stop {}
+        Thread({
+            session.encoder.closeAndJoin(1_500L)
+            session.scene.release()
+        }, "rustauto-teardown").start()
         SessionStatusStore.update {
             it.copy(
                 isRunning = false,
@@ -205,9 +236,10 @@ class RustAutoService : Service() {
         stopServiceCleanly()
     }
 
-    private fun createEncoder(sessionId: Long, handle: SessionHandle): TestPatternEncoder {
-        return TestPatternEncoder(
+    private fun createEncoder(sessionId: Long, handle: SessionHandle): VideoEncoder {
+        return VideoEncoder(
             sessionHandle = handle,
+            layers = LayerStack(),
             onFrameSubmitted = { total ->
                 val now = SystemClock.uptimeMillis()
                 if (total == 1L || now - lastFrameUiUpdateMs >= FRAME_UI_THROTTLE_MS) {
@@ -252,11 +284,23 @@ class RustAutoService : Service() {
             }
         }
 
-        override fun onVideoStarted(width: Int, height: Int, fps: Int, maxUnacked: Int) {
+        override fun onVideoStarted(
+            width: Int,
+            height: Int,
+            fps: Int,
+            maxUnacked: Int,
+            marginWidth: Int,
+            marginHeight: Int,
+            dpi: Int,
+        ) {
             session.encoder.onVideoStarted(width, height, fps, maxUnacked)
-            val info = "${width}x${height} @ ${fps} fps (window=$maxUnacked)"
+            val geometry = VideoGeometry.fromHeadUnit(width, height, marginWidth, marginHeight, dpi)
+            val content = geometry.content
+            val info = "${width}x${height} @ ${fps} fps, ${geometry.dpi} dpi, " +
+                "visible ${content.width}x${content.height} (window=$maxUnacked)"
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
+                    session.scene.onVideoStarted(geometry, fps.coerceAtLeast(1))
                     SessionStatusStore.update { it.copy(videoInfo = info) }
                     updateNotification("Streaming ${width}x${height} @ ${fps}fps")
                 }
@@ -350,10 +394,21 @@ class RustAutoService : Service() {
         }
         session.encoder.onClosed()
         session.handle.stop()
-        // Release MediaCodec off the main thread, then free the Rust handle once
-        // the encoder drain thread can no longer call nativeSubmitVideo.
+        // Tell the car app its surface is going away before the surface is
+        // freed, so it isn't drawing into a dead surface.
+        val sceneStopped = CountDownLatch(1)
+        session.scene.stop { sceneStopped.countDown() }
+        // Release MediaCodec and GL off the main thread, then free the Rust
+        // handle once the encoder drain thread can no longer call
+        // nativeSubmitVideo.
         Thread({
+            try {
+                sceneStopped.await(SCENE_STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
             session.encoder.closeAndJoin(1_500L)
+            session.scene.release()
             session.handle.release()
         }, "rustauto-teardown").start()
     }
@@ -444,6 +499,9 @@ class RustAutoService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val FRAME_UI_THROTTLE_MS = 200L
         private const val STOP_FALLBACK_TIMEOUT_MS = 3_000L
+
+        /** Upper bound on waiting for the car app to let go of its surface. */
+        private const val SCENE_STOP_TIMEOUT_MS = 1_000L
 
         const val DEFAULT_DESK_PORT = 5277
         const val ACTION_START_TCP = "dev.rustauto.app.action.START_TCP"
