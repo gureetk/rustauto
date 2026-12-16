@@ -1,0 +1,449 @@
+package ca.gureet.rustauto
+
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.view.Surface
+import ca.gureet.rustauto.compositor.Compositor
+import ca.gureet.rustauto.compositor.LayerStack
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Hardware `MediaCodec` H.264 Baseline video source. Each frame is composed
+ * from [layers] by a GL [Compositor] into the encoder's input [Surface],
+ * paced by [VideoPacer] before drawing.
+ *
+ * All `on*` methods are safe to call directly on the Rust JNI callback thread:
+ * they perform only fast lock/atomic updates and hand off MediaCodec creation,
+ * composing, keyframe requests, and teardown to the dedicated
+ * `"rustauto-video-draw"` (which owns the GL context) and
+ * `"rustauto-video-drain"` threads.
+ */
+class VideoEncoder(
+    private val sessionHandle: SessionHandle,
+    /** What to draw. Any thread may change it; see [LayerStack]. */
+    val layers: LayerStack,
+    private val onFrameSubmitted: (Long) -> Unit,
+    private val onEncoderError: (String) -> Unit,
+) {
+    private data class StartConfig(
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val maxUnacked: Int,
+    )
+
+    private class ActiveCodec(
+        val codec: MediaCodec,
+        val inputSurface: Surface,
+        val target: Compositor.Target,
+        val config: StartConfig,
+        val stopFlag: AtomicBoolean,
+        val drainThread: Thread,
+    )
+
+    private val pacer = VideoPacer()
+    private val pendingStart = AtomicReference<StartConfig?>(null)
+    private val pendingSyncFrame = AtomicBoolean(false)
+    private val totalFramesSubmitted = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private val controlThread: Thread = Thread(
+        { runControlAndDrawLoop() },
+        "rustauto-video-draw",
+    ).apply { start() }
+
+    /** Called on Rust event thread: schedules encoder creation on worker thread. */
+    fun onVideoStarted(width: Int, height: Int, fps: Int, maxUnacked: Int) {
+        val safeWidth = width.coerceAtLeast(16)
+        val safeHeight = height.coerceAtLeast(16)
+        val safeFps = fps.coerceAtLeast(1)
+        val safeMaxUnacked = maxUnacked.coerceAtLeast(1)
+        pendingStart.set(StartConfig(safeWidth, safeHeight, safeFps, safeMaxUnacked))
+        pacer.onVideoStarted(safeMaxUnacked, safeFps)
+    }
+
+    /** Called on Rust event thread: requests an H.264 IDR sync frame. */
+    fun onKeyframeNeeded() {
+        pendingSyncFrame.set(true)
+        pacer.signalWake()
+    }
+
+    /** Called on Rust event thread: stops drawing immediately. */
+    fun onVideoPaused() {
+        pacer.onVideoPaused()
+    }
+
+    /** Called on Rust event thread: updates head-unit available credit count. */
+    fun onVideoWindow(available: Int) {
+        pacer.onVideoWindow(available)
+    }
+
+    /** Called on Rust event thread: reconciles a rejected frame credit. */
+    fun onFrameRejected() {
+        pacer.onFrameRejected()
+    }
+
+    /** Called on Rust event thread or service stop: triggers async encoder release. */
+    fun onClosed() {
+        pacer.onClosed()
+    }
+
+    /** Signals close and waits briefly for encoder threads to release resources. */
+    fun closeAndJoin(timeoutMs: Long = 1_500L) {
+        pacer.onClosed()
+        if (Thread.currentThread() !== controlThread) {
+            try {
+                controlThread.join(timeoutMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private fun runControlAndDrawLoop() {
+        var compositor: Compositor? = null
+        var active: ActiveCodec? = null
+        var nextFrameDueNanos = 0L
+
+        try {
+            while (!pacer.isClosed()) {
+                val startReq = pendingStart.getAndSet(null)
+                if (startReq != null) {
+                    teardownActive(compositor, active)
+                    active = null
+                    nextFrameDueNanos = 0L
+
+                    // The GL context lives as long as this thread, so layers
+                    // stay attached across encoder restarts.
+                    val comp = compositor ?: createCompositor()
+                    compositor = comp
+                    active = comp?.let { createActiveEncoder(it, startReq) }
+                    if (active == null) {
+                        pacer.onVideoPaused()
+                        continue
+                    }
+                    // Fresh MediaCodec always starts with SPS/PPS + IDR; still clear any
+                    // paired initial KeyframeNeeded flag to avoid a redundant sync request.
+                    pendingSyncFrame.set(false)
+                }
+
+                val current = active
+                val comp = compositor
+                if (current == null || comp == null || !pacer.isStreaming()) {
+                    nextFrameDueNanos = 0L
+                    pacer.awaitDrawOrWake(
+                        timeoutNanos = 100_000_000L,
+                        wakeCondition = { pendingStart.get() != null },
+                    )
+                    continue
+                }
+
+                if (pendingSyncFrame.getAndSet(false)) {
+                    requestSyncFrame(current.codec)
+                }
+
+                // Wait until head unit's credit window has room BEFORE drawing
+                // (or the pacer's encoder-stall allowance applies).
+                if (!pacer.canDraw()) {
+                    pacer.awaitDrawOrWake(
+                        timeoutNanos = 50_000_000L,
+                        wakeCondition = {
+                            pendingStart.get() != null || pendingSyncFrame.get()
+                        },
+                    )
+                    continue
+                }
+
+                // Pace to the negotiated FPS without busy-looping.
+                val nowNanos = System.nanoTime()
+                if (nextFrameDueNanos > 0L && nowNanos < nextFrameDueNanos) {
+                    pacer.sleepPacing(
+                        waitNanos = nextFrameDueNanos - nowNanos,
+                        wakeCondition = {
+                            pendingStart.get() != null || pendingSyncFrame.get()
+                        },
+                    )
+                    continue
+                }
+
+                if (!pacer.tryReserveDraw()) {
+                    continue
+                }
+
+                if (pendingSyncFrame.getAndSet(false)) {
+                    requestSyncFrame(current.codec)
+                }
+
+                val drawTimeNanos = System.nanoTime()
+                if (!comp.render(current.target, drawTimeNanos)) {
+                    onEncoderError("Compositor could not post a frame to the encoder")
+                    pacer.releaseUnusedDraw()
+                    teardownActive(comp, active)
+                    active = null
+                    continue
+                }
+
+                val frameIntervalNanos = 1_000_000_000L / current.config.fps.coerceAtLeast(1)
+                nextFrameDueNanos = if (
+                    nextFrameDueNanos > 0L &&
+                    (drawTimeNanos - nextFrameDueNanos) <= frameIntervalNanos
+                ) {
+                    nextFrameDueNanos + frameIntervalNanos
+                } else {
+                    drawTimeNanos + frameIntervalNanos
+                }
+            }
+        } finally {
+            teardownActive(compositor, active)
+            compositor?.release()
+        }
+    }
+
+    private fun createCompositor(): Compositor? = try {
+        Compositor(layers).also { Log.i(TAG, "GL compositor ready") }
+    } catch (err: Throwable) {
+        Log.e(TAG, "Failed to set up the GL compositor", err)
+        onEncoderError("GL compositor failed: ${err.message}")
+        null
+    }
+
+    private fun createActiveEncoder(compositor: Compositor, config: StartConfig): ActiveCodec? {
+        var codec: MediaCodec? = null
+        var surface: Surface? = null
+        var target: Compositor.Target? = null
+        try {
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            codec = encoder
+
+            configureEncoder(encoder, config)
+            val inputSurface = encoder.createInputSurface()
+            surface = inputSurface
+            val glTarget = compositor.createTarget(inputSurface, config.width, config.height)
+            target = glTarget
+            encoder.start()
+
+            val stopFlag = AtomicBoolean(false)
+            val drainThread = Thread(
+                { runDrainLoop(encoder, stopFlag) },
+                "rustauto-video-drain",
+            )
+            drainThread.start()
+
+            Log.i(
+                TAG,
+                "MediaCodec H.264 encoder started: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
+            )
+            return ActiveCodec(encoder, inputSurface, glTarget, config, stopFlag, drainThread)
+        } catch (err: Throwable) {
+            Log.e(TAG, "Failed to start MediaCodec H.264 encoder", err)
+            onEncoderError("Encoder start failed: ${err.message}")
+            try { target?.let { compositor.destroyTarget(it) } } catch (_: Throwable) {}
+            try { surface?.release() } catch (_: Throwable) {}
+            try { codec?.release() } catch (_: Throwable) {}
+            return null
+        }
+    }
+
+    private fun configureEncoder(encoder: MediaCodec, config: StartConfig) {
+        val primary = buildVideoFormat(config, includeProfile = true, includeLatency = true)
+        try {
+            encoder.configure(primary, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            return
+        } catch (err: Throwable) {
+            Log.w(TAG, "Primary MediaCodec Baseline/latency config rejected; retrying fallback", err)
+        }
+
+        // Fallback if a device HAL rejects KEY_LATENCY or explicit profile/level hints.
+        val fallback = buildVideoFormat(config, includeProfile = false, includeLatency = false)
+        encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+    }
+
+    private fun buildVideoFormat(
+        config: StartConfig,
+        includeProfile: Boolean,
+        includeLatency: Boolean,
+    ): MediaFormat {
+        return MediaFormat.createVideoFormat(
+            MediaFormat.MIMETYPE_VIDEO_AVC,
+            config.width,
+            config.height,
+        ).apply {
+            setInteger(
+                MediaFormat.KEY_COLOR_FORMAT,
+                MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+            )
+            setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE_BPS)
+            setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_I_FRAME_INTERVAL_SECS)
+            // Baseline has no B-frames; also set KEY_MAX_B_FRAMES = 0 explicitly (API 29+).
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            if (includeProfile) {
+                setInteger(
+                    MediaFormat.KEY_PROFILE,
+                    MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
+                )
+                setInteger(MediaFormat.KEY_LEVEL, chooseAvcLevel(config.width, config.height, config.fps))
+            }
+            if (includeLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setInteger(MediaFormat.KEY_LATENCY, 1)
+            }
+        }
+    }
+
+    private fun chooseAvcLevel(width: Int, height: Int, fps: Int): Int {
+        val pixels = width.toLong() * height.toLong()
+        return when {
+            pixels <= 1280L * 720L && fps <= 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel31
+            pixels <= 1920L * 1080L && fps <= 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
+            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+        }
+    }
+
+    private fun requestSyncFrame(codec: MediaCodec) {
+        val params = Bundle().apply {
+            putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+        }
+        runCatching {
+            codec.setParameters(params)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to request H.264 sync frame", err)
+        }
+    }
+
+    private fun runDrainLoop(codec: MediaCodec, stopFlag: AtomicBoolean) {
+        val info = MediaCodec.BufferInfo()
+        // Last SPS/PPS from this encoder, re-sent in-band before each IDR that
+        // lacks them. The DHU needs the parameter sets in the stream with the
+        // IDR; a separate codec-config message alone left it unable to decode.
+        var lastCodecConfig: ByteArray? = null
+        while (!stopFlag.get() && !pacer.isClosed()) {
+            val outIndex = try {
+                codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
+            } catch (err: Throwable) {
+                if (!stopFlag.get() && !pacer.isClosed()) {
+                    Log.e(TAG, "MediaCodec dequeueOutputBuffer failed", err)
+                    onEncoderError("Encoder drain failed: ${err.message}")
+                }
+                break
+            }
+
+            if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                continue
+            }
+            if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                Log.i(TAG, "MediaCodec output format: ${codec.outputFormat}")
+                continue
+            }
+            if (outIndex < 0) {
+                continue
+            }
+            pacer.onEncoderOutput()
+
+            try {
+                if (info.size <= 0) {
+                    continue
+                }
+                val buffer = codec.getOutputBuffer(outIndex) ?: continue
+                val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                val ptsUs = if (isCodecConfig) 0L else info.presentationTimeUs.coerceAtLeast(0L)
+
+                // Never drop an encoded buffer while streaming: wait until the head
+                // unit's credit window has room before submitting to Rust.
+                var permitted = false
+                while (!stopFlag.get() && !pacer.isClosed()) {
+                    when (pacer.awaitSubmitPermit(isCodecConfig, 50L) { stopFlag.get() }) {
+                        VideoPacer.SubmitPermit.READY -> {
+                            permitted = true
+                            break
+                        }
+                        VideoPacer.SubmitPermit.RETRY -> continue
+                        VideoPacer.SubmitPermit.STOPPED -> break
+                    }
+                }
+                if (!permitted) {
+                    continue
+                }
+
+                val isKeyFrame = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                if (isCodecConfig) {
+                    lastCodecConfig = copyBytes(buffer, info.offset, info.size)
+                }
+                val csd = lastCodecConfig
+                val rc = if (!isCodecConfig && isKeyFrame && csd != null &&
+                    H264.firstNalType(buffer, info.offset, info.size) != H264.NAL_TYPE_SPS
+                ) {
+                    val merged = ByteBuffer.allocateDirect(csd.size + info.size)
+                    merged.put(csd)
+                    val src = buffer.duplicate()
+                    src.limit(info.offset + info.size)
+                    src.position(info.offset)
+                    merged.put(src)
+                    sessionHandle.submitVideo(
+                        buffer = merged,
+                        offset = 0,
+                        size = merged.capacity(),
+                        ptsUs = ptsUs,
+                        codecConfig = false,
+                    )
+                } else {
+                    sessionHandle.submitVideo(
+                        buffer = buffer,
+                        offset = info.offset,
+                        size = info.size,
+                        ptsUs = ptsUs,
+                        codecConfig = isCodecConfig,
+                    )
+                }
+                if (rc != 0) {
+                    Log.i(TAG, "nativeSubmitVideo returned $rc; stopping drain thread")
+                    pacer.onClosed()
+                    break
+                }
+                if (!isCodecConfig) {
+                    val sent = totalFramesSubmitted.incrementAndGet()
+                    onFrameSubmitted(sent)
+                }
+            } finally {
+                try { codec.releaseOutputBuffer(outIndex, false) } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private fun copyBytes(buffer: ByteBuffer, offset: Int, size: Int): ByteArray {
+        val src = buffer.duplicate()
+        src.limit(offset + size)
+        src.position(offset)
+        val out = ByteArray(size)
+        src.get(out)
+        return out
+    }
+
+    private fun teardownActive(compositor: Compositor?, active: ActiveCodec?) {
+        if (active == null) return
+        active.stopFlag.set(true)
+        pacer.signalWake()
+        try {
+            active.drainThread.join(1_000L)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        try { compositor?.destroyTarget(active.target) } catch (_: Throwable) {}
+        try { active.codec.stop() } catch (_: Throwable) {}
+        try { active.codec.release() } catch (_: Throwable) {}
+        try { active.inputSurface.release() } catch (_: Throwable) {}
+        Log.i(TAG, "MediaCodec H.264 encoder released")
+    }
+
+    companion object {
+        private const val TAG = "rustauto"
+        private const val TARGET_BITRATE_BPS = 4_000_000
+        private const val KEY_I_FRAME_INTERVAL_SECS = 1
+        private const val DEQUEUE_TIMEOUT_US = 10_000L
+    }
+}

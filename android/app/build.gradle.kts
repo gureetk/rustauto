@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "dev.rustauto.app"
+    namespace = "ca.gureet.rustauto"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.rustauto.app"
+        applicationId = "ca.gureet.rustauto"
         minSdk = 29
         targetSdk = 36
         versionCode = 1
