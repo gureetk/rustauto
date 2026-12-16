@@ -14,13 +14,13 @@ class LayerStackTest {
     @Test
     fun drawsBottomToTopByZ() {
         val stack = LayerStack()
-        val status = FakeLayer("status")
+        val dashboard = FakeLayer("dashboard")
         val map = FakeLayer("map")
-        val overlay = FakeLayer("overlay")
-        stack.add(status, LayerStack.Z_STATUS)
+        val status = FakeLayer("status")
+        stack.add(dashboard, LayerStack.Z_DASHBOARD)
         stack.add(map, LayerStack.Z_BASE)
-        stack.add(overlay, LayerStack.Z_OVERLAY)
-        assertEquals(listOf(map, overlay, status), stack.snapshot())
+        stack.add(status, LayerStack.Z_STATUS)
+        assertEquals(listOf(map, status, dashboard), stack.snapshot())
     }
 
     @Test

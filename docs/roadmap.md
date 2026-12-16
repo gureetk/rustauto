@@ -79,8 +79,32 @@ Works on the DHU (2026-12-16); in-car test pending. See
 - [x] Confirmed on the DHU with Vela navigating (2026-12-16).
 - [ ] Confirmed in the car.
 
+## Milestone 4: split-screen dashboard with media
+
+Built; DHU test pending. See
+[`car-app-host.md`](car-app-host.md#how-milestone-4-lays-out-the-car-screen).
+
+- [x] Driver-side rail (clock, navigation app, music, split/full toggle,
+      exit to the car's screen): down the left of a landscape screen, along
+      the bottom of a portrait or near-square one.
+- [x] Split screen: map about 65%, Now Playing panel about 35% (240 to 300
+      dp), so wider screens give the extra room to the map. Full screen: the
+      map with a floating mini player. Portrait: the map with the mini player.
+- [x] Now Playing from the phone's active media session
+      (`MediaSessionManager`, with notification access granted in the app's
+      settings): app, art, title, artist, progress, Play/Pause and Next.
+- [x] Setting for the player: Right, Left or Hidden (for cars with their own
+      media screen; the map takes the space).
+- [x] Input channel: head unit touches reach the app; rustauto handles taps
+      on its own buttons only. The steering wheel's media keys keep working
+      over Bluetooth, because rustauto binds no keys.
+- [x] The map area nothing covers is reported to the car app, so the vehicle
+      stays in view when the layout changes.
+- [ ] Confirmed on the DHU.
+- [ ] Confirmed in the car.
+
 ## Later
 
-- Split-screen with a media card; host-owned touch for its buttons.
-- Forwarding car touch to the app (`onClick`, `onScroll`, `onScale`).
+- Forwarding car touch to the app's map (`onClick`, `onScroll`, `onScale`).
+- An app launcher behind the rail's apps button.
 - Wireless projection.

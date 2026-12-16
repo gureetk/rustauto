@@ -140,8 +140,8 @@ streams the map it draws to the head unit. Background in
 
 1. Install Vela Maps (`app.vela`) and open it once on the phone so it has its
    permissions and map data.
-2. In rustauto, tap **Choose navigation app** and pick it (Vela Maps is the
-   default when it's installed). **Test pattern** brings back the colour bars.
+2. In rustauto, tap **Car screen settings** and pick it under **Navigation
+   app** (Vela Maps is the default when it's installed). **Test pattern** brings back the colour bars.
    The choice applies from the next session.
 3. Start desk mode and the DHU as above. **Car screen** shows the app's
    progress; the DHU shows a status card until the app's first frame, then
@@ -176,6 +176,35 @@ cards leave clear. Background in
    Look for `app called navigationStarted`, `turn card: maneuver …` and
    `visible area …, stable area …`.
 
+## Split-screen dashboard (Milestone 4)
+
+The car screen shows a rail on the driver's side (clock, navigation app,
+music, split/full toggle, exit to the car's screen), the map with the turn
+card in its corner, and a music player: a panel beside the map in split
+screen, or a floating mini player over the map in full screen and on
+portrait screens. Background in
+[`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-4-lays-out-the-car-screen).
+
+1. In rustauto, tap **Car screen settings**:
+   - **Music player**: Right (default), Left or Hidden. Hidden suits a car
+     with its own media screen; the map takes the space.
+   - **Media access**: tap **Allow media access** and turn rustauto on. On
+     Android 13 and later a sideloaded app may show "Restricted setting":
+     open App info for rustauto, tap ⋮, choose **Allow restricted settings**,
+     then try again.
+2. Play something in a music app on the phone, then start desk mode and the
+   DHU as above.
+3. Tap the rail and the player's buttons in the DHU window: the toggle
+   switches split and full screen (and is remembered), the arrow button
+   goes full screen, the note goes back to split, Play/Pause and Next control
+   the music app, and the exit button shows the head unit's own screen.
+4. Logs:
+   ```sh
+   adb logcat -s rustauto rustauto-carhost
+   ```
+   Look for `dashboard: …`, `touch: head unit …`, `car screen tap: …`,
+   `media session: …` and `visible area …, stable area …`.
+
 ## Architecture notes
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`
@@ -193,11 +222,13 @@ cards leave clear. Background in
   into the encoder's input surface, on the encoder's draw thread. Layers are
   `SurfaceTexture`s created detached from GL, so a car app's surface exists
   before the GL thread attaches it and stays valid until the app lets go.
-  Z slots: base (the map), overlay (Milestone 3 turn cards), status.
+  Z slots: base (the map), status, dashboard.
 - `projection/`: one `Scene` per session decides the layers. `CarAppScene`
-  hosts the chosen app with the turn-card overlay above it and a status card
-  until its first frame; `TestPatternScene` draws the Milestone 1 pattern as
-  a layer.
+  hosts the chosen app with the dashboard (rail, player, turn card) above it
+  and a status card over the map until its first frame, and handles taps on
+  the dashboard; `TestPatternScene` draws the Milestone 1 pattern as a layer.
+- `dashboard/`: layout, painting and tap handling for the car screen.
+  `media/`: the phone's media session for the player.
 - `overlay/`: the turn cards. `OverlayLayout` places them in dp for the head
   unit's dpi and works out the clear area; `TurnCardPainter` draws them;
   `NavFormat` formats distances and times.

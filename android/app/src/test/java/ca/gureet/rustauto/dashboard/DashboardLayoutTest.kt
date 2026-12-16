@@ -1,0 +1,257 @@
+package ca.gureet.rustauto.dashboard
+
+import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.overlay.OverlayParts
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DashboardLayoutTest {
+    private val navigating = OverlayParts(guidance = true, next = true, eta = true)
+    private val idle = OverlayParts(guidance = false)
+
+    private fun layout(
+        width: Int = 800,
+        height: Int = 480,
+        dpi: Int = 160,
+        mode: DashboardMode = DashboardMode.SPLIT,
+        player: PlayerPosition = PlayerPosition.RIGHT,
+        parts: OverlayParts = navigating,
+        hasMedia: Boolean = true,
+    ) = DashboardLayout.compute(width, height, dpi, mode, player, parts, hasMedia)
+
+    private fun controls(l: DashboardLayout) = l.railButtons.map { it.control }
+
+    private fun assertInside(outer: PixelRect, inner: PixelRect) {
+        assertTrue("$inner inside $outer", inner.left >= outer.left && inner.top >= outer.top &&
+            inner.right <= outer.right && inner.bottom <= outer.bottom)
+    }
+
+    private fun overlaps(a: PixelRect, b: PixelRect) =
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    @Test
+    fun dhuSplitScreenMatchesTheDesign() {
+        val l = layout()
+        assertFalse(l.portrait)
+        assertEquals(DashboardMode.SPLIT, l.mode)
+        assertEquals(PixelRect(0, 0, 76, 480), l.rail)
+        // 35% of the 724 px beside the rail is 253 px of panel, with 8 px either side.
+        assertEquals(PixelRect(531, 0, 269, 480), l.playerColumn)
+        assertEquals(PixelRect(76, 0, 455, 480), l.map)
+        val player = l.player!!
+        assertFalse(player.mini)
+        assertEquals(PixelRect(539, 8, 253, 464), player.frame)
+        assertNotNull(player.art)
+        assertInside(player.frame, player.playPause)
+        assertInside(player.frame, player.next)
+        assertInside(player.frame, player.art!!)
+        // Compact nav card in the map's corner; clear map under it.
+        assertEquals(PixelRect(84, 8, 231, 92), l.nav.turnCard)
+        assertEquals(PixelRect(76, 176, 455, 304), l.clear)
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.TOGGLE, Control.EXIT), controls(l))
+    }
+
+    @Test
+    fun playerOnTheLeftPutsTheMapOnTheRight() {
+        val l = layout(player = PlayerPosition.LEFT)
+        assertEquals(PixelRect(76, 0, 269, 480), l.playerColumn)
+        assertEquals(PixelRect(345, 0, 455, 480), l.map)
+        assertEquals(353, l.nav.turnCard!!.left)
+        assertInside(l.map, l.clear)
+    }
+
+    @Test
+    fun hiddenPlayerGivesTheMapEverythingAndDropsMusicButtons() {
+        val l = layout(player = PlayerPosition.HIDDEN)
+        assertEquals(DashboardMode.FULL, l.mode)
+        assertNull(l.player)
+        assertNull(l.playerColumn)
+        assertEquals(PixelRect(76, 0, 724, 480), l.map)
+        assertEquals(listOf(Control.MAPS, Control.EXIT), controls(l))
+        // A wide map gets the full-size card, and the clear area beside it.
+        assertEquals(272, l.nav.turnCard!!.width)
+        assertEquals(PixelRect(364, 0, 436, 480), l.clear)
+    }
+
+    @Test
+    fun fullScreenFloatsAMiniPlayerInTheCorner() {
+        val l = layout(mode = DashboardMode.FULL)
+        assertEquals(PixelRect(76, 0, 724, 480), l.map)
+        val mini = l.player!!
+        assertTrue(mini.mini)
+        assertEquals(PixelRect(456, 400, 336, 72), mini.frame)
+        assertInside(mini.frame, mini.playPause)
+        assertInside(mini.frame, mini.next)
+        assertFalse(overlaps(l.clear, mini.frame))
+        assertFalse(overlaps(l.clear, l.nav.bounds!!))
+    }
+
+    @Test
+    fun fullScreenWithNothingPlayingHasNoMiniPlayer() {
+        val l = layout(mode = DashboardMode.FULL, hasMedia = false)
+        assertNull(l.player)
+    }
+
+    @Test
+    fun miniPlayerOnTheLeftStaysClearOfTheNavCard() {
+        val l = layout(mode = DashboardMode.FULL, player = PlayerPosition.LEFT)
+        val mini = l.player!!.frame
+        assertEquals(84, mini.left)
+        val card = l.nav.bounds!!
+        assertTrue("card $card above mini player $mini", card.bottom <= mini.top - 8)
+    }
+
+    @Test
+    fun noNavigationLeavesTheWholeMapClear() {
+        val l = layout(parts = idle)
+        assertNull(l.nav.bounds)
+        assertEquals(l.map, l.clear)
+    }
+
+    @Test
+    fun wideScreensGrowTheMapNotThePlayer() {
+        // 1920x720 at 240 dpi is 1280x480 dp.
+        val l = layout(width = 1920, height = 720, dpi = 240)
+        assertFalse(l.portrait)
+        assertEquals(114, l.rail.width)
+        assertEquals(450, l.player!!.frame.width) // the 300 dp cap
+        assertEquals(1332, l.map.width)
+        assertEquals(408, l.nav.turnCard!!.width) // full-size card
+        // The clear area is beside the card on a map this wide.
+        assertEquals(l.nav.bounds!!.right + 12, l.clear.left)
+        assertEquals(720, l.clear.height)
+    }
+
+    @Test
+    fun volvoPortraitAreaPutsTheRailAlongTheBottom() {
+        // About 768x740 of the Volvo's 768x1024 screen.
+        val l = layout(width = 768, height = 740)
+        assertTrue(l.portrait)
+        assertEquals(PixelRect(0, 668, 768, 72), l.rail)
+        assertEquals(PixelRect(0, 0, 768, 668), l.map)
+        val mini = l.player!!
+        assertTrue(mini.mini)
+        assertEquals(PixelRect(424, 588, 336, 72), mini.frame)
+        // The map is wide enough for the full-size card.
+        assertEquals(272, l.nav.turnCard!!.width)
+        assertFalse(overlaps(l.clear, mini.frame))
+        assertFalse(overlaps(l.clear, l.nav.bounds!!))
+        assertInside(l.map, l.clear)
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.TOGGLE, Control.EXIT), controls(l))
+        l.railButtons.forEach { assertInside(l.rail, it.rect) }
+    }
+
+    @Test
+    fun portraitFullScreenHidesTheMiniPlayer() {
+        val l = layout(width = 768, height = 740, mode = DashboardMode.FULL)
+        assertNull(l.player)
+    }
+
+    @Test
+    fun railButtonsFitShortScreensByDroppingStartButtons() {
+        // 800x480 at 240 dpi is only 320 dp tall.
+        val l = layout(dpi = 240, mode = DashboardMode.FULL)
+        val buttons = l.railButtons
+        assertTrue(Control.EXIT in controls(l))
+        assertTrue(Control.TOGGLE in controls(l))
+        buttons.forEach { assertInside(l.rail, it.rect) }
+        for (a in buttons) for (b in buttons) if (a !== b) assertFalse(overlaps(a.rect, b.rect))
+        assertFalse(overlaps(l.clock, buttons.first().rect))
+    }
+
+    @Test
+    fun hitTestFindsButtonsWithSomeSlop() {
+        val l = layout()
+        val exit = l.railButtons.first { it.control == Control.EXIT }.rect
+        assertEquals(Control.EXIT, l.hitTest(exit.left + 5, exit.top + 5, withPlayer = true))
+        assertEquals(Control.EXIT, l.hitTest(exit.left - 6, exit.top + 5, withPlayer = true))
+        assertNull(l.hitTest(exit.left - 20, exit.top + 5, withPlayer = true))
+
+        val play = l.player!!.playPause
+        val centre = play.left + play.width / 2 to play.top + play.height / 2
+        assertEquals(Control.PLAY_PAUSE, l.hitTest(centre.first, centre.second, withPlayer = true))
+        assertNull(l.hitTest(centre.first, centre.second, withPlayer = false))
+        // The map itself isn't rustauto's to handle.
+        assertNull(l.hitTest(300, 300, withPlayer = true))
+    }
+
+    @Test
+    fun tinyScreensDoNotCrashOrProduceEmptyAreas() {
+        for ((w, h) in listOf(16 to 16, 100 to 60, 60 to 100)) {
+            for (mode in DashboardMode.entries) for (player in PlayerPosition.entries) {
+                val l = DashboardLayout.compute(w, h, 640, mode, player, navigating, hasMedia = true)
+                assertTrue(l.clear.width >= 1 && l.clear.height >= 1)
+            }
+        }
+    }
+}
+
+class ClearAreaTest {
+    @Test
+    fun picksTheBiggerOfBesideAndBelow() {
+        val map = PixelRect(0, 0, 800, 480)
+        // A tall card on the left: beside it wins.
+        assertEquals(PixelRect(308, 0, 492, 480), ClearArea.largest(map, listOf(PixelRect(8, 8, 292, 400)), 8))
+        // A wide short card on top: below it wins.
+        assertEquals(PixelRect(0, 108, 800, 372), ClearArea.largest(map, listOf(PixelRect(8, 8, 700, 92)), 8))
+    }
+
+    @Test
+    fun avoidsTwoCardsAtOnce() {
+        val map = PixelRect(0, 0, 724, 480)
+        val card = PixelRect(8, 8, 272, 188)
+        val mini = PixelRect(380, 400, 336, 72)
+        val clear = ClearArea.largest(map, listOf(card, mini), 8)
+        assertEquals(PixelRect(288, 0, 436, 392), clear)
+    }
+}
+
+class TouchMappingTest {
+    private val buttons = mapOf(Control.EXIT to PixelRect(10, 10, 50, 50))
+    private fun hit(x: Int, y: Int): Control? =
+        buttons.entries.firstOrNull { (_, r) -> x in r.left until r.right && y in r.top until r.bottom }?.key
+
+    @Test
+    fun pressAndReleaseOnTheSameButtonIsATap() {
+        val touch = TouchMapping()
+        assertNull(touch.onTouch(0, 20, 20, 800, 480, ::hit))
+        assertEquals(Control.EXIT, touch.pressed)
+        assertEquals(Control.EXIT, touch.onTouch(1, 25, 25, 800, 480, ::hit))
+        assertNull(touch.pressed)
+    }
+
+    @Test
+    fun slidingOffTheButtonCancelsTheTap() {
+        val touch = TouchMapping()
+        touch.onTouch(0, 20, 20, 800, 480, ::hit)
+        touch.onTouch(2, 300, 300, 800, 480, ::hit)
+        assertNull(touch.pressed)
+        assertNull(touch.onTouch(1, 20, 20, 800, 480, ::hit))
+    }
+
+    @Test
+    fun touchCoordinatesScaleToTheVisibleArea() {
+        val touch = TouchMapping().apply {
+            touchWidth = 1600
+            touchHeight = 960
+        }
+        // (40, 40) on a 1600x960 touch screen is (20, 20) on an 800x480 area.
+        touch.onTouch(0, 40, 40, 800, 480, ::hit)
+        assertEquals(Control.EXIT, touch.pressed)
+        assertEquals(400, TouchMapping.scale(800, 1600, 800))
+        assertEquals(123, TouchMapping.scale(123, 0, 800))
+    }
+
+    @Test
+    fun otherFingersAndUnknownActionsAreIgnored() {
+        val touch = TouchMapping()
+        assertNull(touch.onTouch(5, 20, 20, 800, 480, ::hit))
+        assertNull(touch.onTouch(6, 20, 20, 800, 480, ::hit))
+        assertNull(touch.pressed)
+        assertNull(touch.onTouch(1, 20, 20, 800, 480, ::hit))
+    }
+}
