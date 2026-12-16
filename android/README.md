@@ -197,7 +197,9 @@ screens. Background in
      open App info for rustauto, tap ⋮, choose **Allow restricted settings**,
      then try again.
 2. Play something in a music app on the phone, then start desk mode and the
-   DHU as above.
+   DHU as above. To try a portrait screen like a Volvo's, start the DHU with
+   [`dhu/portrait.ini`](dhu/portrait.ini): `desktop-head-unit -c
+   path/to/rustauto/android/dhu/portrait.ini`.
 3. Tap the rail and the player's buttons in the DHU window: the toggle
    switches split and full screen (and is remembered), the arrow button
    goes full screen, the note goes back to split, Previous, Play/Pause and
