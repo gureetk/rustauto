@@ -117,7 +117,7 @@ internal class TemplateReader(
                     actions = strip(template.actionStrip),
                     mapActions = strip(template.mapActionStrip),
                     list = list(template.itemList),
-                    buttons = listOfNotNull(action(template.navigateAction, primary = true)),
+                    buttons = listOfNotNull(action(template.navigateAction, primary = true)?.copy(navigate = true)),
                     loading = template.isLoading,
                 )
                 is MapWithContentTemplate -> mapWithContent(template, name, id)
@@ -316,6 +316,7 @@ internal class TemplateReader(
                 browsable = row.isBrowsable,
                 decoration = row.numericDecoration.takeIf { it >= 0 },
                 enabled = row.isEnabled,
+                route = content.route(listOf(row.title) + row.texts),
             )
         }
 

@@ -117,9 +117,10 @@ class TemplateLayoutTest {
         val card = assertNotNullAndGet(l.card)
         assertEquals(84, card.left)
         assertEquals(8, card.top)
-        // 42% of 724 px, between 280 and 400 dp.
+        // 42% of 724 px, between 250 and 400 dp.
         assertEquals(304, card.width)
-        assertEquals(480 - 8, card.bottom)
+        // As tall as its header and six rows of 66 px.
+        assertEquals(8 + 56 + 6 * 66, card.bottom)
         assertEquals(card, l.covered)
         val header = assertNotNullAndGet(l.header)
         assertEquals(56, header.rect.height)
@@ -130,10 +131,76 @@ class TemplateLayoutTest {
     }
 
     @Test
+    fun routeChoicesAreTheirTimeAndOneLine() {
+        val routes = (0 until 3).map { i ->
+            ScreenRow(
+                index = i,
+                title = "Route $i",
+                texts = listOf("${20 + i} min · 12 mi", "Tolls"),
+                route = RouteInfo("${20 + i} min", "12 mi", listOf("Route $i", "Tolls")),
+            )
+        }
+        val screen = CarScreen(
+            template = "RoutePreviewNavigationTemplate",
+            id = "preview",
+            kind = ScreenKind.MAP_WITH_CARD,
+            header = ScreenHeader("Coffee", start = ScreenAction(ActionKind.BACK)),
+            list = ScreenList(routes, selectable = true, selectHandle = 7),
+            buttons = listOf(ScreenAction(ActionKind.CUSTOM, 9, title = "Go", primary = true, navigate = true)),
+        )
+        val l = layout(screen)
+        // All three routes show, each 66 px whatever the number of texts.
+        assertEquals(3, l.rows.size)
+        assertTrue(l.rows.all { it.rect.height == 66 && it.tappable })
+        assertEquals(0, l.maxScroll)
+        // The same rows outside a route list keep both lines.
+        val plain = layout(screen.copy(list = ScreenList(routes)))
+        assertEquals(86, plain.rows.first().rect.height)
+    }
+
+    @Test
+    fun cardIsOnlyAsTallAsItsRows() {
+        val l = layout(placeList(2))
+        assertEquals(8 + 56 + 2 * 66, l.card?.bottom)
+        assertEquals(0, l.maxScroll)
+    }
+
+    @Test
+    fun splitScreenGetsASmallerCard() {
+        val l = layout(placeList(6), area = splitMap)
+        val card = assertNotNullAndGet(l.card)
+        // 455 px of map is under 640 dp, so the card's contents are drawn at 85%.
+        assertEquals(0.85f, l.contentScale, 0.001f)
+        // 42% of 455 px is under the 250 dp minimum, which is 213 px at 85%: under half the map.
+        assertEquals(213, card.width)
+        assertTrue(card.width < splitMap.width / 2)
+        // Header 48 px and six rows of 57 px: the map keeps its bottom 82 px too.
+        assertEquals(48, l.header?.rect?.height)
+        assertEquals(57, l.rows.first().rect.height)
+        assertEquals(8 + 48 + 6 * 57, card.bottom)
+        // The strips beside it stay full size.
+        assertTrue(l.strip.all { it.rect.height == 48 && it.rect.left >= card.right + 8 })
+        assertTrue(l.mapStrip.all { it.rect.height == 48 })
+    }
+
+    @Test
+    fun fullScreenTemplatesKeepTheirSizeInSplitScreen() {
+        val list = placeList(3).copy(kind = ScreenKind.FULL)
+        assertEquals(1f, layout(list, area = splitMap).contentScale, 0f)
+    }
+
+    @Test
+    fun loadingCardLeavesRoomForTheSpinner() {
+        val l = layout(placeList(0).copy(loading = true))
+        assertEquals(8 + 56 + 120, l.card?.bottom)
+    }
+
+    @Test
     fun cardStopsAboveAMiniPlayerOnItsSide() {
         val mini = PixelRect(84, 400, 336, 72)
-        val l = layout(placeList(3), obstacles = listOf(mini))
+        val l = layout(placeList(10), obstacles = listOf(mini))
         assertEquals(mini.top - 8, l.card?.bottom)
+        assertTrue(l.maxScroll > 0)
     }
 
     @Test
@@ -164,10 +231,11 @@ class TemplateLayoutTest {
         assertEquals(TemplateTarget.Button(search.action), l.hitTest(search.rect.left + 5, search.rect.top + 5))
         val row = l.rows[1]
         assertEquals(TemplateTarget.Row(row.row), l.hitTest(row.rect.left + 20, row.rect.top + 10))
-        // The card's empty space below the rows swallows touches; the map beside it doesn't.
+        // The card's header swallows touches; the map beside and below the card doesn't.
         val card = l.card!!
-        assertEquals(TemplateTarget.Surface, l.hitTest(card.left + 10, card.bottom - 5))
+        assertEquals(TemplateTarget.Surface, l.hitTest(card.left + 120, card.top + 20))
         assertNull(l.hitTest(card.right + 60, 240))
+        assertNull(l.hitTest(card.left + 10, card.bottom + 10))
         // A little slop around map buttons.
         val zoom = l.mapStrip.first().rect
         assertEquals(TemplateTarget.Button(l.mapStrip.first().action), l.hitTest(zoom.left - 4, zoom.top + 10))
@@ -279,6 +347,8 @@ class TemplateLayoutTest {
             obstacles = emptyList(), state = TemplateState(), measure = measure,
         )
         val header = big.header!!
+        // A big map isn't compact, whatever the UI scale.
+        assertEquals(1.26f, big.contentScale, 0.001f)
         assertEquals((56 * 1.5f * 1.26f).toInt(), header.rect.height, 1f)
         // 42% of 1806 = 758, capped at 400 dp.
         assertEquals((400 * 1.5f * 1.26f).toInt(), big.card!!.width, 1f)
