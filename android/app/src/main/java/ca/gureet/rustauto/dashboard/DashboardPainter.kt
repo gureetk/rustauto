@@ -11,6 +11,7 @@ import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
@@ -44,7 +45,13 @@ data class DashboardFrame(
  * Paints the Milestone 4 dashboard over the car app's surface: the rail with
  * the clock and buttons, the music player (panel or mini player), and the
  * navigation card. Everything else stays transparent, so the map shows
- * through. Painted on the compositor's GL thread, only when the frame changes.
+ * through.
+ *
+ * Painted on the compositor's GL thread, only when the frame changes: at
+ * most once a second while music plays (the progress bar and clock), and
+ * otherwise when something on it changes. The head unit only decodes the
+ * video, so none of this costs it anything. Paint times are logged once a
+ * minute or so to keep an eye on the phone's side.
  */
 class DashboardPainter : CanvasLayer.Painter {
     private val frame = AtomicReference<DashboardFrame?>(null)
@@ -64,6 +71,10 @@ class DashboardPainter : CanvasLayer.Painter {
     private val rect = RectF()
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
 
+    private var paints = 0
+    private var paintNanos = 0L
+    private var slowestNanos = 0L
+
     /** Sets what to paint next. Any thread. */
     fun show(next: DashboardFrame?) {
         frame.set(next)
@@ -73,6 +84,7 @@ class DashboardPainter : CanvasLayer.Painter {
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
+        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (current != null) {
             try {
@@ -83,7 +95,28 @@ class DashboardPainter : CanvasLayer.Painter {
             }
         }
         painted.set(current)
+        recordPaint(SystemClock.elapsedRealtimeNanos() - start, canvas)
     }
+
+    /** Logs the first paint, then a summary every [PAINTS_PER_LOG] paints. */
+    private fun recordPaint(nanos: Long, canvas: Canvas) {
+        paints++
+        paintNanos += nanos
+        slowestNanos = max(slowestNanos, nanos)
+        if (paints == 1) {
+            Log.i(TAG, "dashboard: first paint ${ms(nanos)} ms at ${canvas.width}x${canvas.height}")
+        } else if (paints % PAINTS_PER_LOG == 0) {
+            Log.i(
+                TAG,
+                "dashboard: $PAINTS_PER_LOG paints, average ${ms(paintNanos / PAINTS_PER_LOG)} ms, " +
+                    "slowest ${ms(slowestNanos)} ms",
+            )
+            paintNanos = 0L
+            slowestNanos = 0L
+        }
+    }
+
+    private fun ms(nanos: Long): String = "%.1f".format(nanos / 1_000_000f)
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
@@ -130,14 +163,14 @@ class DashboardPainter : CanvasLayer.Painter {
                 Control.MUSIC -> Icon.MUSIC
                 Control.TOGGLE -> if (layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                 Control.EXIT -> Icon.EXIT
-                Control.PLAY_PAUSE, Control.NEXT -> continue
+                Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT -> continue
             }
             val size = layout.px(if (icon == Icon.MAPS) 26f else 24f)
             drawIcon(canvas, icon, area.centerX(), area.centerY(), size, if (active) ICON_ACTIVE else ICON)
         }
     }
 
-    /** The split-screen panel: app name, art, title and artist, progress, buttons. */
+    /** The split-screen panel: app name, art, title and artist, progress, previous, play/pause, next. */
     private fun drawPanel(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots) {
         val layout = f.layout
         val media = f.media
@@ -195,6 +228,16 @@ class DashboardPainter : CanvasLayer.Painter {
         val enabled = media != null
         drawRoundButton(
             canvas,
+            slots.previous,
+            background = BUTTON,
+            icon = Icon.PREVIOUS,
+            iconSize = sp(28f),
+            iconColor = Color.WHITE,
+            enabled = enabled,
+            pressed = f.pressed == Control.PREVIOUS,
+        )
+        drawRoundButton(
+            canvas,
             slots.playPause,
             background = Color.WHITE,
             icon = if (media?.playing == true) Icon.PAUSE else Icon.PLAY,
@@ -208,14 +251,14 @@ class DashboardPainter : CanvasLayer.Painter {
             slots.next,
             background = BUTTON,
             icon = Icon.NEXT,
-            iconSize = sp(30f),
+            iconSize = sp(28f),
             iconColor = Color.WHITE,
             enabled = enabled,
             pressed = f.pressed == Control.NEXT,
         )
     }
 
-    /** The floating mini player: art, title and artist, play/pause and next. */
+    /** The floating mini player: art, title and artist, previous, play/pause and next. */
     private fun drawMini(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots, media: NowPlaying) {
         val layout = f.layout
         fun sp(dp: Float): Float = layout.px(dp) * slots.scale
@@ -243,6 +286,16 @@ class DashboardPainter : CanvasLayer.Painter {
             drawLine(canvas, media.artist, area.left.toFloat(), area.right.toFloat(), top + titleLine, artistLine, center = false)
         }
 
+        drawRoundButton(
+            canvas,
+            slots.previous,
+            background = BUTTON,
+            icon = Icon.PREVIOUS,
+            iconSize = sp(24f),
+            iconColor = Color.WHITE,
+            enabled = true,
+            pressed = f.pressed == Control.PREVIOUS,
+        )
         drawRoundButton(
             canvas,
             slots.playPause,
@@ -400,6 +453,7 @@ class DashboardPainter : CanvasLayer.Painter {
         PLAY("M8 5.5v13l11-6.5z", filled = true),
         PAUSE("M6 5h4v14H6zM14 5h4v14h-4z", filled = true),
         NEXT("M5.5 6v12l9-6zM16 6h2.5v12H16z", filled = true),
+        PREVIOUS("M18.5 6v12l-9-6zM5.5 6h2.5v12H5.5z", filled = true),
         ;
 
         val path: Path = PathParser.createPathFromPathData(data)
@@ -410,6 +464,7 @@ class DashboardPainter : CanvasLayer.Painter {
         const val ICON_UNITS = 24f
         const val ICON_STROKE = 2f
         const val DISABLED_ALPHA = 100
+        const val PAINTS_PER_LOG = 60
 
         val RAIL = Color.rgb(10, 11, 13)
         val RAIL_ACTIVE = Color.rgb(35, 50, 71)
