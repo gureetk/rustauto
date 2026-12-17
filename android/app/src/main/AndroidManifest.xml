@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- Needed for the localhost 127.0.0.1:5277 TCP socket in desk mode. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The rail's Wi-Fi or mobile signal; granted on install. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Runtime permission requested on Android 13+ so the foreground notification is shown. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 

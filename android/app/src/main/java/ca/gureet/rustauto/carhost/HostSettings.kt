@@ -34,6 +34,7 @@ object HostSettings {
     private const val KEY_PORTRAIT_PLAYER = "portrait_player_size"
     private const val KEY_MEDIA_APP = "media_app"
     private const val KEY_THEME = "car_theme"
+    private const val KEY_SEE_THROUGH = "see_through_turn_card"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -79,6 +80,13 @@ object HostSettings {
 
     fun saveThemeChoice(context: Context, choice: ThemeChoice) {
         prefs(context).edit().putString(KEY_THEME, choice.name).apply()
+    }
+
+    /** The turn card lets the map show through its background (off: solid). */
+    fun seeThroughTurnCard(context: Context): Boolean = prefs(context).getBoolean(KEY_SEE_THROUGH, false)
+
+    fun saveSeeThroughTurnCard(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SEE_THROUGH, on).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */

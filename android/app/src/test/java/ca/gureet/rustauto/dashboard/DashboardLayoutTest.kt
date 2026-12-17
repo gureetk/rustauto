@@ -83,10 +83,12 @@ class DashboardLayoutTest {
             }
             assertFalse(overlaps(l.clock, rects.first()))
         }
-        // Landscape: the clock, a gap, then the first button; the last button as far from the end as the sides.
+        // Landscape: the clock (with the phone's status under it), the apps centred between it and
+        // the end buttons (30 px either side), and the last button as far from the end as the sides.
         val l = layout()
-        assertEquals(PixelRect(12, 20, 72, 48), l.clock)
-        assertEquals(PixelRect(20, 76, 56, 56), l.railButtons.first().rect)
+        assertEquals(PixelRect(12, 20, 72, 60), l.clock)
+        assertEquals(PixelRect(20, 118, 56, 56), l.railButtons.first().rect)
+        assertEquals(l.railButtons[3].rect.top - 8 - 30, l.railButtons[2].rect.bottom)
         assertEquals(l.rail.bottom - 8, l.railButtons.last().rect.bottom)
     }
 

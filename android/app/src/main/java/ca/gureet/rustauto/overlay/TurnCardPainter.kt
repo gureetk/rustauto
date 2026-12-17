@@ -59,24 +59,31 @@ class TurnCardPainter {
     }
 
     /** Draws [display] laid out by [layout] in [theme] over whatever [canvas] holds. */
-    fun draw(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme) {
+    fun draw(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme, seeThrough: Boolean = false) {
         try {
-            paintCards(canvas, display, layout, theme)
+            paintCards(canvas, display, layout, theme, seeThrough)
         } catch (e: RuntimeException) {
             // A bad image or text from the app must not stop the video.
             Log.w(TAG, "turn card paint failed", e)
         }
     }
 
-    private fun paintCards(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme) {
+    private fun paintCards(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme, seeThrough: Boolean) {
         val frame = layout.frame ?: return
-        cards.draw(canvas, rectOf(frame), layout.px(OverlayLayout.CORNER_DP), theme, layout.px(1f))
+        if (seeThrough) {
+            // No shadow, and the backgrounds part transparent; the arrow and text stay solid.
+            fill.color = withAlpha(theme.surface, SEE_THROUGH_CARD)
+            val c = layout.px(OverlayLayout.CORNER_DP)
+            canvas.drawRoundRect(rectOf(frame), c, c, fill)
+        } else {
+            cards.draw(canvas, rectOf(frame), layout.px(OverlayLayout.CORNER_DP), theme, layout.px(1f))
+        }
         val corner = layout.px(OverlayLayout.BLOCK_CORNER_DP)
 
         val guidance = display.guidance
         val card = layout.turnCard
         if (card != null && guidance != null) {
-            fill.color = theme.turnCard
+            fill.color = if (seeThrough) withAlpha(theme.turnCard, SEE_THROUGH_BLOCK) else theme.turnCard
             canvas.drawRoundRect(rectOf(card), corner, corner, fill)
             when (guidance) {
                 is Guidance.Routing -> {
@@ -91,7 +98,7 @@ class TurnCardPainter {
         val etaRect = layout.eta
         val eta = display.eta
         if (etaRect != null && eta != null) {
-            fill.color = theme.surfaceTonal
+            fill.color = if (seeThrough) withAlpha(theme.surfaceTonal, SEE_THROUGH_CARD) else theme.surfaceTonal
             canvas.drawRoundRect(rectOf(etaRect), corner, corner, fill)
             val end = layout.end
             val textArea = if (end != null) PixelRect(etaRect.left, etaRect.top, end.left - etaRect.left + layout.px(8f).roundToInt(), etaRect.height) else etaRect
@@ -429,6 +436,12 @@ class TurnCardPainter {
     private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
 
     private companion object {
+        /** See-through opacities (of 255): the card, and the turn block that must still read in sunlight. */
+        const val SEE_THROUGH_CARD = 0x8C
+        const val SEE_THROUGH_BLOCK = 0xCC
+
+        fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha shl 24)
+
         const val TAG = "rustauto"
         const val MAX_IMAGE_PX = 2048
         const val MAX_CACHED_IMAGES = 6
