@@ -706,6 +706,13 @@ fn collect_session_events(
                             );
                         }
                     }
+                    SessionEvent::NightMode { night } => {
+                        tracing::info!(
+                            night,
+                            "car night mode: {}",
+                            if night { "night" } else { "day" }
+                        );
+                    }
                     SessionEvent::Closed(cause) => {
                         if let Some(ctrl) = video_control {
                             ctrl.on_closed();

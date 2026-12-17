@@ -39,6 +39,7 @@ enum RecordedEvent {
         touch: (u32, u32),
     },
     Touch(TouchInput),
+    NightMode(bool),
     VideoStarted(VideoStart),
     KeyframeNeeded,
     VideoPaused,
@@ -66,6 +67,10 @@ impl HostEvents for ChannelEvents {
 
     fn on_touch(&mut self, touch: &TouchInput) {
         let _ = self.tx.send(RecordedEvent::Touch(touch.clone()));
+    }
+
+    fn on_night_mode(&mut self, night: bool) {
+        let _ = self.tx.send(RecordedEvent::NightMode(night));
     }
 
     fn on_video_started(&mut self, video: &VideoStart) {
@@ -254,6 +259,23 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
                 y: 360,
             }],
         })
+    });
+
+    // The car's night mode reaches on_night_mode.
+    let mut night_payload = vec![0x80, 0x03];
+    wifi::SensorEventIndication {
+        night_mode: vec![wifi::NightMode { is_night: true }],
+        ..Default::default()
+    }
+    .encode(&mut night_payload)
+    .expect("encode night mode");
+    hu.send_raw(
+        CH_SENSOR,
+        MessageFlags::new(false, true),
+        Bytes::from(night_payload),
+    );
+    wait_for_event(&ev_rx, &mut seen, |ev| {
+        *ev == RecordedEvent::NightMode(true)
     });
 
     // The rail's exit button asks the head unit for native focus.

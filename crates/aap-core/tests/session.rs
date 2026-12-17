@@ -25,6 +25,7 @@ use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus,
 use aap_core::error::{Error, SessionError, TlsError};
 use aap_core::framing::{Message, MessageFlags};
 use aap_core::runner::{run_session, run_session_with_shutdown};
+use aap_core::sensor::SensorKind;
 use aap_core::session::{
     AudioStreamType, ChannelState, ChannelType, CloseCause, HeadUnitInfo, Session, SessionConfig,
     SessionEvent, SessionInput, SessionOutput, SessionState, VideoFps, VideoResolution,
@@ -2209,6 +2210,132 @@ fn unit_touches_become_events_and_bad_input_never_closes_the_session() {
             .handle(SessionInput::Message(input_msg(CH_INPUT, id, &body)), now)
             .expect("input never errors");
         assert!(out.is_empty(), "0x{id:04x} should be dropped: {out:?}");
+    }
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+/// Drives a session to `OpeningChannels` with `discovery` and answers OK for
+/// the sensor channel, returning what the session sent in reply.
+fn open_sensor_channel(
+    session: &mut Session,
+    discovery: wifi::ServiceDiscoveryResponse,
+    now: Instant,
+) -> Vec<SessionOutput> {
+    let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
+    for msg in [
+        ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+            status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+        }),
+        ControlMessage::ServiceDiscoveryResponse(Box::new(discovery)),
+    ] {
+        session
+            .handle(
+                SessionInput::Message(incoming_msg(CONTROL_CHANNEL_ID, false, true, &msg)),
+                now,
+            )
+            .expect("auth and discovery");
+    }
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_SENSOR,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            now,
+        )
+        .expect("sensor channel open")
+}
+
+#[test]
+fn unit_sensor_channel_open_asks_for_night_mode_when_advertised() {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let out = open_sensor_channel(&mut session, realistic_service_discovery_response(), now);
+    let sensors = session
+        .head_unit()
+        .and_then(|hu| hu.channels.iter().find(|ch| ch.id == CH_SENSOR))
+        .map(|ch| ch.sensors.clone());
+    assert_eq!(
+        sensors,
+        Some(vec![SensorKind::DrivingStatus, SensorKind::Night])
+    );
+    let sent = sent_messages(&out);
+    let [request] = sent.as_slice() else {
+        panic!("expected one SENSOR_START_REQUEST, got {sent:?}");
+    };
+    assert_eq!(request.channel, CH_SENSOR);
+    assert_eq!(request.priority, Priority::Input);
+    assert!(request.flags.encrypted && !request.flags.control);
+    assert_eq!(
+        request.payload.as_ref(),
+        aap_core::sensor::start_request(SensorKind::Night).as_ref()
+    );
+}
+
+#[test]
+fn unit_sensor_channel_without_night_mode_gets_no_request() {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let mut discovery = realistic_service_discovery_response();
+    for ch in &mut discovery.channels {
+        if let Some(sensor) = ch.sensor_channel.as_mut() {
+            sensor
+                .sensors
+                .retain(|s| s.r#type != wifi::sensor_type::Enum::NightData as i32);
+        }
+    }
+    let out = open_sensor_channel(&mut session, discovery, now);
+    assert!(sent_messages(&out).is_empty(), "no request: {out:?}");
+}
+
+#[test]
+fn unit_night_mode_changes_become_events_and_bad_sensor_data_never_closes_the_session() {
+    use prost::Message as _;
+    let night = |readings: &[bool]| {
+        wifi::SensorEventIndication {
+            night_mode: readings
+                .iter()
+                .map(|&is_night| wifi::NightMode { is_night })
+                .collect(),
+            ..Default::default()
+        }
+        .encode_to_vec()
+    };
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, now);
+
+    let mut send = |body: &[u8], id: u16| {
+        let out = session
+            .handle(SessionInput::Message(input_msg(CH_SENSOR, id, body)), now)
+            .expect("sensor messages never error");
+        events_only(&out)
+            .into_iter()
+            .filter_map(|e| match e {
+                SessionEvent::NightMode { night } => Some(*night),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(send(&night(&[true]), 0x8003), vec![true]);
+    assert_eq!(
+        send(&night(&[true]), 0x8003),
+        Vec::<bool>::new(),
+        "unchanged"
+    );
+    assert_eq!(send(&night(&[true, false]), 0x8003), vec![false]);
+    assert_eq!(send(&night(&[]), 0x8003), Vec::<bool>::new(), "no reading");
+    for (id, body) in [
+        (0x8002u16, vec![0x08, 0x00]),
+        (0x8002, vec![0x08, 0x01]),
+        (0x8009, vec![0x01]),
+        (0x8003, vec![0xff, 0xff, 0xff]),
+    ] {
+        assert!(send(&body, id).is_empty(), "0x{id:04x} should be dropped");
     }
     assert_eq!(session.state(), SessionState::Ready);
 }

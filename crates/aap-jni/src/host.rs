@@ -304,6 +304,9 @@ pub trait HostEvents: Send + 'static {
     fn on_frame_rejected(&mut self, reason: &str);
     /// A touch on the head unit's screen, in its touch screen's coordinates.
     fn on_touch(&mut self, touch: &TouchInput);
+    /// The car switched between day (`false`) and night (`true`), or
+    /// reported it for the first time.
+    fn on_night_mode(&mut self, night: bool);
     /// Session ended permanently with a human-readable cause.
     fn on_closed(&mut self, cause: &str);
 }
@@ -775,6 +778,9 @@ fn dispatch_session_event<E: HostEvents>(
                 "touch from head unit"
             );
             events.on_touch(&touch);
+        }
+        SessionEvent::NightMode { night } => {
+            events.on_night_mode(night);
         }
         SessionEvent::Closed(cause) => {
             if !*closed_sent {

@@ -8,6 +8,7 @@
 //! - [`av`]: AV channel messages (setup, focus, start/stop, media, ACKs).
 //! - [`video`]: sans-I/O video channel state machine and credit window.
 //! - [`input`]: input channel messages (touch events, key bindings).
+//! - [`sensor`]: sensor channel messages (night mode).
 //! - [`session`]: the session state machine. Pure, no I/O.
 //! - [`runner`]: blocking loop wiring a [`transport::Transport`] to a [`session::Session`].
 //! - [`writer`]: single writer with per-priority plaintext queues; encrypts at write time.
@@ -19,6 +20,7 @@ pub mod error;
 pub mod framing;
 pub mod input;
 pub mod runner;
+pub mod sensor;
 pub mod session;
 pub mod tls;
 pub mod transport;

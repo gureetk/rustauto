@@ -541,11 +541,12 @@ impl<S: Read + Write> FakeHeadUnit<S> {
     }
 
     /// Receives the next control message, skipping the phone's key
-    /// `BINDING_REQUEST` on the input channel.
+    /// `BINDING_REQUEST` on the input channel and its night mode
+    /// `SENSOR_START_REQUEST` on the sensor channel.
     pub fn recv_control(&mut self) -> (Message, ControlMessage) {
         loop {
             let msg = self.recv_message();
-            if msg.channel == CH_INPUT && !msg.flags.control {
+            if (msg.channel == CH_INPUT || msg.channel == CH_SENSOR) && !msg.flags.control {
                 continue;
             }
             let decoded = control::decode(&msg.payload).expect("HU decode control message");
@@ -559,8 +560,11 @@ impl<S: Read + Write> FakeHeadUnit<S> {
         loop {
             let (msg, frames) = self.recv_message_with_wire_frames();
             // The phone sends its key BINDING_REQUEST once the input channel
-            // opens; AV tests don't care about it.
-            if msg.channel == CH_INPUT && expected_channel != CH_INPUT {
+            // opens, and a night mode SENSOR_START_REQUEST once the sensor
+            // channel opens; AV tests don't care about them.
+            if (msg.channel == CH_INPUT || msg.channel == CH_SENSOR)
+                && expected_channel != msg.channel
+            {
                 continue;
             }
             if msg.channel == CONTROL_CHANNEL_ID {

@@ -59,6 +59,9 @@ interface Scene {
      */
     fun onTouch(action: Int, actionIndex: Int, pointers: IntArray, timeMs: Long) {}
 
+    /** The car reported day ([night] false) or night, from its light sensor or headlights. */
+    fun onCarNight(night: Boolean) {}
+
     /**
      * The session is ending. Tell whoever draws to stop; [onStopped] runs on
      * the main thread once it's safe to free the surfaces.
@@ -183,6 +186,8 @@ class CarAppScene(
     }
     private val playerPosition = HostSettings.playerPosition(context)
     private var mode = HostSettings.dashboardMode(context)
+    /** Day or night as the car last reported it; null until it does (or if it never will). */
+    private var carNight: Boolean? = null
     private var appLayer: SurfaceLayer? = null
     private var dashboardLayer: CanvasLayer? = null
     private var templateLayer: CanvasLayer? = null
@@ -310,6 +315,12 @@ class CarAppScene(
             relayout()
             bridge?.setSurface(surfaceLayer.surface, geometry)
         }
+    }
+
+    override fun onCarNight(night: Boolean) {
+        if (carNight == night) return
+        carNight = night
+        Log.i(TAG, "car reports ${if (night) "night" else "day"}")
     }
 
     override fun onTouchScreen(width: Int, height: Int) {
