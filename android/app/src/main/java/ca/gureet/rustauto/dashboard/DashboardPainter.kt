@@ -253,7 +253,7 @@ class DashboardPainter : CanvasLayer.Painter {
                     drawIcon(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
                 }
                 Control.EXIT -> drawIcon(canvas, Icon.EXIT, cx, cy, layout.px(26f), theme.onSurface)
-                Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER -> continue
+                Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER, Control.END_NAVIGATION -> continue
             }
             if (hit.control == Control.MESSAGES && f.unread > 0) drawBadge(canvas, layout, theme, area, f.unread)
         }

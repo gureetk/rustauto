@@ -55,7 +55,64 @@ class TemplateLayoutTest {
         state: TemplateState = TemplateState(),
         toast: String? = null,
         appName: String? = null,
-    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast, appName)
+        endInCard: Boolean = false,
+    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast, appName, endInCard)
+
+    /** Vela while navigating: volume and a red End on the strip; re-centre and overview on the map. */
+    private fun navigating(vararg extra: ScreenAction) = CarScreen(
+        template = "NavigationTemplate",
+        id = "nav",
+        kind = ScreenKind.MAP,
+        actions = extra.toList() + listOf(
+            custom(10),
+            ScreenAction(ActionKind.CUSTOM, 11, icon = image, background = 0xFFFF0000.toInt(), primary = true),
+        ),
+        mapActions = listOf(custom(12), custom(13)),
+    )
+
+    /** The turn card in the map's top-left corner. */
+    private val turnCard = PixelRect(88, 12, 300, 232)
+
+    @Test
+    fun mapButtonsAreOnePillInTheBottomRightWithRecentreAtTheBottom() {
+        val l = layout(landing)
+        val pill = assertNotNullAndGet(l.mapPill)
+        assertEquals(PixelRect(fullMap.right - 12 - 56, 480 - 12 - 3 * 56, 56, 3 * 56), pill)
+        // Zoom in, zoom out, then the app's first button (re-centre) nearest the corner, touching.
+        assertEquals(listOf(5, 6, 4), l.mapStrip.map { it.action.handle })
+        assertEquals(listOf(300, 356, 412), l.mapStrip.map { it.rect.top })
+        assertTrue(l.mapStrip.all { it.rect.left == pill.left && it.rect.width == 56 })
+    }
+
+    @Test
+    fun mapButtonsSitAboveACardUnderThemAndDropFromTheTop() {
+        val below = PixelRect(600, 330, 190, 72)
+        assertEquals(330 - 12, layout(landing, obstacles = listOf(below)).mapPill?.bottom)
+        // With a card above too, 318 - 212 = 106 px: room for re-centre alone.
+        val above = PixelRect(600, 0, 190, 200)
+        val l = layout(landing, obstacles = listOf(above, below))
+        assertEquals(listOf(4), l.mapStrip.map { it.action.handle })
+        assertEquals(PixelRect(fullMap.right - 12 - 56, 318 - 56, 56, 56), l.mapPill)
+    }
+
+    @Test
+    fun whileNavigatingVolumeJoinsTheMapButtonsAndEndGoesToTheTurnCard() {
+        val l = layout(navigating(), obstacles = listOf(turnCard), endInCard = true)
+        assertTrue(l.strip.isEmpty())
+        assertNull(l.stripPill)
+        // Volume on top, then overview, then re-centre in the corner.
+        assertEquals(listOf(10, 13, 12), l.mapStrip.map { it.action.handle })
+        assertEquals(PixelRect(fullMap.right - 12 - 56, 480 - 12 - 3 * 56, 56, 3 * 56), l.mapPill)
+    }
+
+    @Test
+    fun whileNavigatingEndStaysOnTheMapWithoutTheTurnCardsEtaAndTitlesStayInTheCorner() {
+        val l = layout(navigating(custom(9, "Faster -3 min", icon = false)), obstacles = listOf(turnCard))
+        assertEquals(listOf(9, 11), l.strip.map { it.action.handle })
+        assertTrue(l.strip.all { it.rect.top == 12 })
+        assertEquals(listOf(10, 13, 12), l.mapStrip.map { it.action.handle })
+    }
+
 
     @Test
     fun landingGetsASearchCardInTheTopLeft() {
@@ -92,56 +149,6 @@ class TemplateLayoutTest {
         assertNull(noSearch.searchAction)
         assertEquals(2, noSearch.strip.size)
         assertEquals(PixelRect(88, 12, 300, 8 + 48 + 8), noSearch.actionCard)
-    }
-
-    @Test
-    fun mapButtonsAreOnePillInTheTopRight() {
-        val l = layout(landing)
-        val pill = assertNotNullAndGet(l.mapPill)
-        assertEquals(PixelRect(fullMap.right - 12 - 56, 12, 56, 3 * 56), pill)
-        // In the app's order, top to bottom, touching.
-        assertEquals(listOf(4, 5, 6), l.mapStrip.map { it.action.handle })
-        assertEquals(listOf(12, 68, 124), l.mapStrip.map { it.rect.top })
-        assertTrue(l.mapStrip.all { it.rect.left == pill.left && it.rect.width == 56 })
-    }
-
-    @Test
-    fun mapButtonsStopAboveACardUnderThem() {
-        val card = PixelRect(600, 150, 190, 72)
-        val l = layout(landing, obstacles = listOf(card))
-        // 150 - 12 - 12 = 126 px: two buttons.
-        assertEquals(2, l.mapStrip.size)
-        assertEquals(2 * 56, l.mapPill?.height)
-    }
-
-    @Test
-    fun whileNavigatingTheStripStacksInAPillWhenTheTurnCardLeavesNoRoom() {
-        // Split screen with a compact turn card in the top left.
-        val card = PixelRect(84, 12, 231, 200)
-        val l = layout(landing, area = splitMap, obstacles = listOf(card))
-        assertNull(l.actionCard)
-        // 519 - (315 + 12) = 192 px: too narrow for four buttons in a row.
-        assertEquals(4, l.strip.size)
-        val xs = l.strip.map { it.rect.left }.toSet()
-        assertEquals(1, xs.size)
-        assertTrue(l.strip.none { it.showTitle })
-        assertEquals(PixelRect(531 - 12 - 56, 12, 56, 4 * 56), l.stripPill)
-        // The map buttons go below the stacked strip, as many as fit.
-        val stripBottom = l.strip.maxOf { it.rect.bottom }
-        assertEquals(stripBottom + 12, l.mapPill?.top)
-        assertEquals(3, l.mapStrip.size)
-    }
-
-    @Test
-    fun whileNavigatingTheStripIsARowWhenIconsFit() {
-        val card = PixelRect(84, 12, 231, 200)
-        val wide = PixelRect(76, 0, 520, 480)
-        val l = layout(landing, area = wide, obstacles = listOf(card))
-        // 584 - 327 = 257 px: four round buttons (4 x 56 + 3 x 8 = 248) fit; with "Search" titled (315) they don't.
-        assertEquals(setOf(12), l.strip.map { it.rect.top }.toSet())
-        assertTrue(l.strip.none { it.showTitle })
-        assertNull(l.stripPill)
-        assertEquals(12 + 56 + 12, l.mapPill?.top)
     }
 
     @Test

@@ -93,8 +93,22 @@ class TurnCardPainter {
         if (etaRect != null && eta != null) {
             fill.color = theme.surfaceTonal
             canvas.drawRoundRect(rectOf(etaRect), corner, corner, fill)
-            drawEta(canvas, eta, etaRect, layout, theme)
+            val end = layout.end
+            val textArea = if (end != null) PixelRect(etaRect.left, etaRect.top, end.left - etaRect.left + layout.px(8f).roundToInt(), etaRect.height) else etaRect
+            drawEta(canvas, eta, textArea, layout, theme)
+            end?.let { drawEnd(canvas, it, layout, theme) }
         }
+    }
+
+    /** The app's End navigation button: an X in the theme's error colour, as in the design. */
+    private fun drawEnd(canvas: Canvas, area: PixelRect, layout: OverlayLayout, theme: CarTheme) {
+        val cx = area.left + area.width / 2f
+        val cy = area.top + area.height / 2f
+        val half = layout.px(8f)
+        glyphStroke.color = theme.error
+        glyphStroke.strokeWidth = layout.px(2.5f)
+        canvas.drawLine(cx - half, cy - half, cx + half, cy + half, glyphStroke)
+        canvas.drawLine(cx - half, cy + half, cx + half, cy - half, glyphStroke)
     }
 
     /** The maneuver icon, then the distance in big type over the road. */

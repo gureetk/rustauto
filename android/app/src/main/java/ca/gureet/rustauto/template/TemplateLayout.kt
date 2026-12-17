@@ -63,10 +63,11 @@ sealed interface TemplateTarget {
  * - [ScreenKind.MAP]: with no turn card, the action strip becomes a card in
  *   the map's top-left corner (the design's search card): the app's Search
  *   action as a search box, and its other actions as chips under it. While
- *   navigating, the strip is a row of pills in the top-right corner (titles
- *   dropped, then stacked down the right side, if the turn card leaves no
- *   room). The map buttons are one vertical pill in the top-right corner,
- *   under the strip.
+ *   navigating, the strip's icons (Vela's volume) join the map buttons'
+ *   pill, its End button goes in the turn card's ETA row ([isEnd]), and any
+ *   titled actions are pills in the top-right corner. The map buttons are
+ *   one vertical pill in the bottom-right corner, the app's re-centre
+ *   nearest the corner.
  * - [ScreenKind.MAP_WITH_CARD]: a card on the left of the map with the app's
  *   header, its list and its buttons (a place list, a route preview), and
  *   the strip and map buttons beside it on the right. The card is reported
@@ -265,6 +266,14 @@ data class TemplateLayout(
         /** Whether a row leaves room for an image at its start. */
         fun hasImage(row: ScreenRow): Boolean = row.image != null || row.marker != null
 
+        /**
+         * The app's End navigation button: a primary icon on a coloured
+         * background (Vela's red X). The turn card draws it in its ETA row.
+         */
+        fun isEnd(action: ScreenAction): Boolean =
+            action.kind == ActionKind.CUSTOM && action.primary && action.background != null &&
+                action.title.isNullOrEmpty() && action.icon != null
+
         /** The action strip's search action, by its title: Vela's is "Search". */
         fun isSearch(action: ScreenAction): Boolean = action.title?.contains("search", ignoreCase = true) == true
 
@@ -298,12 +307,13 @@ data class TemplateLayout(
             measure: TextMeasure,
             toast: String? = null,
             appName: String? = null,
+            endInCard: Boolean = false,
         ): TemplateLayout {
             val d = density.coerceAtLeast(0.1f)
             val s = scale.coerceAtLeast(0.1f)
             // Full screens have the whole map; only a card beside the map shrinks.
             val content = if (screen.kind == ScreenKind.MAP_WITH_CARD) s * compactFactor(area, d) else s
-            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName)
+            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName, endInCard)
             when (screen.kind) {
                 ScreenKind.FULL -> b.full()
                 ScreenKind.MAP_WITH_CARD -> b.mapWithCard()
@@ -335,6 +345,8 @@ data class TemplateLayout(
         val state: TemplateState,
         val measure: TextMeasure,
         val appName: String?,
+        /** The turn card draws the app's End button ([isEnd]), so it's left out here. */
+        val endInCard: Boolean,
     ) {
         var panel: PixelRect? = null
         var card: PixelRect? = null
@@ -488,6 +500,8 @@ data class TemplateLayout(
                 mapButtons(area.top + margin)
                 return
             }
+            // Navigating: the strip's icon buttons (Vela's volume) join the map buttons' pill,
+            // and its titled ones (a faster route, Done) stay in the top-right corner.
             val leftLimit = inBand.maxOfOrNull { it.right + margin } ?: (area.left + margin)
             strips(leftLimit)
         }
@@ -638,7 +652,12 @@ data class TemplateLayout(
          * side instead. The map buttons go under it.
          */
         fun strips(leftLimit: Int) {
-            val actions = screen.actions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
+            val all = screen.actions
+                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && isEnd(it)) }
+                .take(MAX_STRIP_ACTIONS)
+            val joins = screen.kind == ScreenKind.MAP
+            val pillActions = if (joins) all.filter { it.title.isNullOrEmpty() && it.icon != null && !it.primary } else emptyList()
+            val actions = all - pillActions.toSet()
             val right = area.right - margin
             val top = area.top + margin
             var stripBottom = top
@@ -668,29 +687,37 @@ data class TemplateLayout(
                 stripBottom = strip.maxOf { it.rect.bottom }
             }
 
-            mapButtons(if (strip.isEmpty()) top else stripBottom + margin)
+            mapButtons(if (strip.isEmpty()) top else stripBottom + margin, pillActions)
         }
 
         /**
-         * The map buttons, one pill down the map's right edge from [top],
-         * as many as fit above the bottom (and any of rustauto's cards
-         * there).
+         * The map buttons, one pill in the map's bottom-right corner (above
+         * any of rustauto's cards there), no higher than [top]: the app's
+         * first map button (recentre) at the bottom, nearest the corner, and
+         * the rest above it in order (zoom in, then out), under [extra] (the
+         * strip's icons while navigating). The top ones go first when they
+         * don't all fit.
          */
-        fun mapButtons(top: Int) {
+        fun mapButtons(top: Int, extra: List<ScreenAction> = emptyList()) {
             val mapActions = screen.mapActions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
-            if (mapActions.isEmpty()) return
+            val stack = extra + mapActions.drop(1) + mapActions.take(1)
+            if (stack.isEmpty()) return
             val right = area.right - margin
             val column = PixelRect(right - button, area.top, button, area.height)
             var bottom = area.bottom - margin
+            var ceiling = top
+            val middle = area.top + area.height / 2
             for (o in obstacles) {
-                val overlaps = o.left < column.right && o.right > column.left
-                if (overlaps && o.top > top) bottom = min(bottom, o.top - margin)
+                if (o.left >= column.right || o.right <= column.left) continue
+                if (o.top > middle) bottom = min(bottom, o.top - margin) else ceiling = max(ceiling, o.bottom + margin)
             }
-            val count = ((bottom - top) / button).coerceIn(0, mapActions.size)
+            val count = ((bottom - ceiling) / button).coerceIn(0, stack.size)
             if (count == 0) return
-            mapPill = PixelRect(column.left, top, button, count * button)
-            var y = top
-            mapStrip = mapActions.take(count).map { action ->
+            val shown = stack.takeLast(count)
+            val pillTop = bottom - count * button
+            mapPill = PixelRect(column.left, pillTop, button, count * button)
+            var y = pillTop
+            mapStrip = shown.map { action ->
                 ButtonSlot(action, PixelRect(column.left, y, button, button), showTitle = false).also { y += button }
             }
         }

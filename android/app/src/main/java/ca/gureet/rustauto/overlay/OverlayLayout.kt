@@ -13,6 +13,8 @@ data class OverlayParts(
     val lanes: Boolean = false,
     /** Time, distance and arrival at the destination. */
     val eta: Boolean = false,
+    /** The app has an End navigation button, drawn as an X at the end of the ETA row. */
+    val end: Boolean = false,
 ) {
     val any: Boolean get() = guidance || eta
 }
@@ -42,6 +44,8 @@ data class OverlayLayout(
     val scale: Float = 1f,
     /** The widget card around them all, or null when nothing shows. */
     val frame: PixelRect? = null,
+    /** The app's End navigation button, a square at the end of [eta]. */
+    val end: PixelRect? = null,
 ) {
     /** [value] dp in pixels at this card's [scale]. */
     fun px(value: Float): Float = value * density * scale
@@ -142,7 +146,8 @@ data class OverlayLayout(
             val lanes = if (showLanes) next(lanesHeight) else null
             val eta = if (showEta) next(etaHeight) else null
             val frame = PixelRect(left, top, width, bottom() - top)
-            return OverlayLayout(density, turnCard, nextStrip, lanes, eta, scale, frame)
+            val end = eta?.takeIf { parts.end }?.let { PixelRect(it.right - it.height, it.top, it.height, it.height) }
+            return OverlayLayout(density, turnCard, nextStrip, lanes, eta, scale, frame, end)
         }
     }
 }
