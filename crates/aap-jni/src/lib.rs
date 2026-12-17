@@ -211,6 +211,18 @@ impl HostEvents for JniEvents {
         });
     }
 
+    fn on_night_mode(&mut self, night: bool) {
+        self.invoke("onNightMode", |env, cb| {
+            env.call_method(
+                cb,
+                jni_str!("onNightMode"),
+                jni_sig!((night: jboolean) -> void),
+                &[JValue::Bool(night)],
+            )?;
+            Ok(())
+        });
+    }
+
     fn on_video_started(&mut self, video: &VideoStart) {
         self.invoke("onVideoStarted", |env, cb| {
             env.call_method(

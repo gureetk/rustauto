@@ -184,6 +184,13 @@ the navigation card in the map's corner, and a music player. Code:
   screen size (from service discovery) to the visible area. A tap is a press
   and a release on the same button, with 8 dp of slop. Everything else was
   ignored until Milestone 5 (below) sent touches on the app's screen to it.
+- Day and night: when the head unit's sensor channel advertises `NIGHT_DATA`,
+  the phone sends a `SENSOR_START_REQUEST` for it as the channel opens. Night
+  mode readings (`SensorEventIndication.night_mode`, from the car's light
+  sensor or headlights) become `SessionEvent::NightMode` when the value
+  changes, then `RustAutoCallback.onNightMode()` and `Scene.onCarNight()`.
+  Log: `car night mode: night`. On the DHU, press N to toggle, Shift+N for day
+  and Ctrl+N for night (or type `day`, `night` or `daynight` in its console).
 - Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
   `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
   the session stays connected.

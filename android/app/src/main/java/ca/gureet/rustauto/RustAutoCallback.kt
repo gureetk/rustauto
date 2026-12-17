@@ -21,6 +21,13 @@ interface RustAutoCallback {
      * x, y.
      */
     fun onTouch(action: Int, actionIndex: Int, pointers: IntArray)
+
+    /**
+     * The car switched between day and night ([night] true), from its light
+     * sensor or headlights, or reported it for the first time. Head units
+     * that don't report night mode never call this.
+     */
+    fun onNightMode(night: Boolean)
     /**
      * Video focus was granted. [marginWidth] and [marginHeight] are the
      * pixels the head unit crops (half on each side); [dpi] is its screen

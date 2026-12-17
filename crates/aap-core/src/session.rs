@@ -23,6 +23,7 @@ use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, ms
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
 use crate::input::{self, InputMessage, TouchInput};
+use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
 use crate::video::{VideoChannel, VideoRejectReason};
@@ -289,6 +290,13 @@ pub enum SessionEvent {
     /// A touch on the head unit's screen, in its touch screen's coordinates
     /// ([`HeadUnitInfo::touch_screen`]).
     Touch(TouchInput),
+    /// The car switched between day and night (its light sensor or
+    /// headlights), or reported it for the first time. Sent only when the
+    /// value changes.
+    NightMode {
+        /// `true` at night.
+        night: bool,
+    },
     /// The session closed for the given [`CloseCause`].
     Closed(CloseCause),
 }
@@ -524,6 +532,8 @@ pub struct ChannelInfo {
     pub video_configs: Vec<VideoConfigInfo>,
     /// Touch screen size advertised on an input channel, if it has one.
     pub touch_screen: Option<TouchScreenSize>,
+    /// Sensors advertised on a sensor channel (empty for other channels).
+    pub sensors: Vec<SensorKind>,
 }
 
 /// Size of the head unit's touch screen coordinate space, from its input
@@ -631,6 +641,7 @@ pub struct Session {
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
     shutdown_deadline: Option<Instant>,
+    night: Option<bool>,
 }
 
 impl fmt::Debug for Session {
@@ -664,6 +675,7 @@ impl Session {
             next_ping_at: None,
             pending_ping: None,
             shutdown_deadline: None,
+            night: None,
         }
     }
 
@@ -754,6 +766,67 @@ impl Session {
         self.channels.get(&channel).is_some_and(|ch| {
             ch.state == ChannelState::Open && matches!(ch.kind, ChannelType::Input)
         })
+    }
+
+    /// Whether `channel` is an open sensor channel.
+    fn is_open_sensor(&self, channel: u8) -> bool {
+        self.channels.get(&channel).is_some_and(|ch| {
+            ch.state == ChannelState::Open && matches!(ch.kind, ChannelType::Sensor)
+        })
+    }
+
+    /// Whether the head unit advertised `kind` on sensor channel `channel`.
+    fn advertises_sensor(&self, channel: u8, kind: SensorKind) -> bool {
+        self.head_unit.as_ref().is_some_and(|hu| {
+            hu.channels
+                .iter()
+                .any(|ch| ch.id == channel && ch.sensors.contains(&kind))
+        })
+    }
+
+    /// Handles a message on an open sensor channel. Night mode readings
+    /// become [`SessionEvent::NightMode`] when the value changes; anything
+    /// else, including a bad message, is logged and dropped.
+    fn handle_sensor_message(&mut self, channel: u8, payload: &[u8]) -> Vec<SessionOutput> {
+        match sensor::decode(payload) {
+            Ok(SensorMessage::Event { night: Some(night) }) => {
+                if self.night == Some(night) {
+                    return Vec::new();
+                }
+                self.night = Some(night);
+                tracing::info!(
+                    channel,
+                    night,
+                    "car night mode: {}",
+                    if night { "night" } else { "day" }
+                );
+                vec![SessionOutput::Event(SessionEvent::NightMode { night })]
+            }
+            Ok(SensorMessage::Event { night: None }) => {
+                tracing::trace!(channel, "ignoring sensor readings without night mode");
+                Vec::new()
+            }
+            Ok(SensorMessage::StartResponse { status }) => {
+                if status == wifi::status::Enum::Ok as i32 {
+                    tracing::info!(channel, "sensor start accepted");
+                } else {
+                    tracing::warn!(channel, status, "head unit refused a sensor start request");
+                }
+                Vec::new()
+            }
+            Ok(SensorMessage::Unknown { id }) => {
+                tracing::debug!(
+                    channel,
+                    id = format_args!("0x{id:04x}"),
+                    "ignoring unknown sensor message"
+                );
+                Vec::new()
+            }
+            Err(err) => {
+                tracing::warn!(channel, error = %err, "dropping malformed sensor message");
+                Vec::new()
+            }
+        }
     }
 
     /// Handles a message on an open input channel. A bad touch from the head
@@ -1140,6 +1213,9 @@ impl Session {
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
             }
+            if self.is_open_sensor(msg.channel) {
+                return Ok(self.handle_sensor_message(msg.channel, &msg.payload));
+            }
             let id = peek_msg_id(&msg.payload)?;
             tracing::debug!(
                 channel = msg.channel,
@@ -1191,6 +1267,7 @@ impl Session {
                 let mut outputs = Vec::new();
                 let is_video = matches!(tracked.kind, ChannelType::Video);
                 let is_input = matches!(tracked.kind, ChannelType::Input);
+                let is_sensor = matches!(tracked.kind, ChannelType::Sensor);
                 if resp.status == wifi::status::Enum::Ok as i32 {
                     tracked.state = ChannelState::Open;
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelOpened {
@@ -1202,6 +1279,15 @@ impl Session {
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Input,
                             payload: input::binding_request(),
+                        }));
+                    }
+                    if is_sensor && self.advertises_sensor(msg.channel, SensorKind::Night) {
+                        tracing::info!(channel = msg.channel, "asking the car for night mode");
+                        outputs.push(SessionOutput::Send(OutgoingMessage {
+                            channel: msg.channel,
+                            flags: MessageFlags::new(false, true),
+                            priority: Priority::Input,
+                            payload: sensor::start_request(SensorKind::Night),
                         }));
                     }
                     if is_video && self.video.is_none() {
@@ -1288,6 +1374,9 @@ impl Session {
             }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
+            }
+            if self.is_open_sensor(msg.channel) {
+                return Ok(self.handle_sensor_message(msg.channel, &msg.payload));
             }
             let id = peek_msg_id(&msg.payload)?;
             tracing::debug!(
@@ -1615,6 +1704,16 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
             kind,
             video_configs,
             touch_screen,
+            sensors: desc
+                .sensor_channel
+                .as_ref()
+                .map(|ch| {
+                    ch.sensors
+                        .iter()
+                        .map(|s| SensorKind::from_wire(s.r#type))
+                        .collect()
+                })
+                .unwrap_or_default(),
         });
     }
 

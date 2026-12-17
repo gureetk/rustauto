@@ -103,6 +103,8 @@ Works on the DHU (2026-12-16); in-car test pending. See
 - [x] Input channel: head unit touches reach the app; rustauto handles taps
       on its own buttons only. The steering wheel's media keys keep working
       over Bluetooth, because rustauto binds no keys.
+- [x] Sensor channel: the car's day and night signal reaches the app
+      (`NIGHT_DATA`), for the car screen's day and night themes.
 - [x] The map area nothing covers is reported to the car app, so the vehicle
       stays in view when the layout changes.
 - [x] Confirmed on the DHU (2026-12-16).

@@ -304,6 +304,14 @@ class RustAutoService : Service() {
             }
         }
 
+        override fun onNightMode(night: Boolean) {
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    session.scene.onCarNight(night)
+                }
+            }
+        }
+
         override fun onVideoStarted(
             width: Int,
             height: Int,
