@@ -22,9 +22,19 @@ import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.media.PlaybackPosition
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.TurnCardPainter
+import ca.gureet.rustauto.theme.ArtBackdrop
+import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.WidgetCards
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
+
+/** The real apps' icons on the rail, as circles; null draws a plain icon instead. */
+data class RailIcons(
+    val maps: Bitmap? = null,
+    val music: Bitmap? = null,
+    val messages: Bitmap? = null,
+)
 
 /** Everything the dashboard shows at one moment. */
 data class DashboardFrame(
@@ -45,13 +55,16 @@ data class DashboardFrame(
     val unread: Int = 0,
     /** The message panel is open: the messages button is lit. */
     val messagesOpen: Boolean = false,
+    val theme: CarTheme = CarTheme.NIGHT,
+    val icons: RailIcons = RailIcons(),
 )
 
 /**
- * Paints the Milestone 4 dashboard over the car app's surface: the rail with
- * the clock and buttons, the music player (panel or mini player), and the
- * navigation card. Everything else stays transparent, so the map shows
- * through. While a media app is full screen (Milestone 7), only the rail.
+ * Paints the dashboard's widgets over the car app's map: the rail pill with
+ * the clock and buttons, the music player (card, strip or mini player) on
+ * its blurred album art, and the navigation card. Everything else stays
+ * transparent, so the map shows through. While a media app is full screen
+ * (Milestone 7), only the rail.
  *
  * Painted on the compositor's GL thread, only when the frame changes: at
  * most once a second while music plays (the progress bar and clock), and
@@ -64,6 +77,8 @@ class DashboardPainter : CanvasLayer.Painter {
     private val painted = AtomicReference<DashboardFrame?>(null)
 
     private val turnCards = TurnCardPainter()
+    private val cards = WidgetCards()
+    private val backdrop = ArtBackdrop()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val iconStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -72,10 +87,13 @@ class DashboardPainter : CanvasLayer.Painter {
         strokeJoin = Paint.Join.ROUND
     }
     private val iconFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
     private val rect = RectF()
+    private val regular = Typeface.create(Typeface.DEFAULT, 400, false)
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
+    private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
+    private val bold = Typeface.create(Typeface.DEFAULT, 700, false)
 
     private var paints = 0
     private var paintNanos = 0L
@@ -130,108 +148,123 @@ class DashboardPainter : CanvasLayer.Painter {
             drawRail(canvas, f)
             return
         }
-        f.navigation?.let { turnCards.draw(canvas, it, layout.nav) }
-        layout.playerColumn?.let { column ->
-            fill.color = COLUMN
-            canvas.drawRect(rectOf(column), fill)
-        }
+        f.navigation?.let { turnCards.draw(canvas, it, layout.nav, f.theme) }
         layout.player?.let { slots ->
-            if (slots.mini) {
-                if (f.media != null) drawMini(canvas, f, slots, f.media)
-            } else {
-                drawPanel(canvas, f, slots)
-            }
+            if (!slots.mini || f.media != null) drawPlayer(canvas, f, slots)
         }
         drawRail(canvas, f)
     }
 
+    /**
+     * The rail: a pill with the clock, then the navigation app, the music
+     * app and the messaging app as round icons, and the split/full toggle and
+     * exit at the far end. The lit button gets a round tonal highlight.
+     */
     private fun drawRail(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
-        fill.clearShadowLayer()
-        fill.color = RAIL
-        canvas.drawRect(rectOf(layout.rail), fill)
+        val theme = f.theme
+        val pill = rectOf(layout.rail)
+        val radius = min(pill.width(), pill.height()) / 2f
+        cards.draw(canvas, pill, radius, theme, layout.px(1f))
 
-        text.typeface = medium
-        text.textSize = layout.px(20f)
-        text.color = Color.WHITE
+        text.typeface = semibold
+        text.textSize = layout.px(19f)
+        text.color = theme.onSurface
+        text.fontFeatureSettings = "tnum"
         drawCentred(canvas, f.clock, layout.clock)
+        text.fontFeatureSettings = null
 
-        val corner = layout.px(16f)
         for (hit in layout.railButtons) {
             val area = rectOf(hit.rect)
+            val cx = area.centerX()
+            val cy = area.centerY()
+            val cell = min(area.width(), area.height()) / 2f
             val active = when {
                 f.messagesOpen -> hit.control == Control.MESSAGES
                 f.mediaOpen -> hit.control == Control.MUSIC
                 else -> hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
             }
             if (active) {
-                fill.color = RAIL_ACTIVE
-                canvas.drawRoundRect(area, corner, corner, fill)
+                fill.color = theme.surfaceTonal
+                canvas.drawCircle(cx, cy, cell, fill)
             }
             if (f.pressed == hit.control) {
-                fill.color = PRESSED_LIGHT
-                canvas.drawRoundRect(area, corner, corner, fill)
+                fill.color = theme.pressed
+                canvas.drawCircle(cx, cy, cell, fill)
             }
-            val icon = when (hit.control) {
-                Control.MAPS -> Icon.MAPS
-                Control.MUSIC -> Icon.MUSIC
-                Control.MESSAGES -> Icon.MESSAGES
+            val appIcon = layout.px(RAIL_APP_ICON_DP)
+            when (hit.control) {
+                Control.MAPS -> drawAppIcon(canvas, f.icons.maps, Icon.MAPS, cx, cy, appIcon, theme, active)
+                Control.MUSIC -> drawAppIcon(canvas, f.icons.music, Icon.MUSIC, cx, cy, appIcon, theme, active)
+                Control.MESSAGES -> drawAppIcon(canvas, f.icons.messages, Icon.MESSAGES, cx, cy, appIcon, theme, active)
                 // The music screen is full screen too, so the toggle leads back to split screen.
-                Control.TOGGLE -> if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
-                Control.EXIT -> Icon.EXIT
+                Control.TOGGLE -> {
+                    val icon = if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                    drawIcon(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
+                }
+                Control.EXIT -> drawIcon(canvas, Icon.EXIT, cx, cy, layout.px(26f), theme.onSurface)
                 Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER -> continue
             }
-            val size = layout.px(if (icon == Icon.MAPS) 26f else 24f)
-            drawIcon(canvas, icon, area.centerX(), area.centerY(), size, if (active) ICON_ACTIVE else ICON)
-            if (hit.control == Control.MESSAGES && f.unread > 0) drawBadge(canvas, layout, area, f.unread)
+            if (hit.control == Control.MESSAGES && f.unread > 0) drawBadge(canvas, layout, theme, area, f.unread)
         }
     }
 
-    /** The number of unread conversations in a small blue pill on the messages button's corner. */
-    private fun drawBadge(canvas: Canvas, layout: DashboardLayout, button: RectF, count: Int) {
+    /** An app's round icon, or [fallback] on a round tonal backing of the same size. */
+    private fun drawAppIcon(
+        canvas: Canvas,
+        bitmap: Bitmap?,
+        fallback: Icon,
+        cx: Float,
+        cy: Float,
+        size: Float,
+        theme: CarTheme,
+        active: Boolean,
+    ) {
+        if (bitmap != null && !bitmap.isRecycled) {
+            rect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+            canvas.drawBitmap(bitmap, null, rect, bitmapPaint)
+            return
+        }
+        fill.color = if (active) theme.surface else theme.surfaceTonal
+        canvas.drawCircle(cx, cy, size / 2f, fill)
+        drawIcon(canvas, fallback, cx, cy, size * 0.55f, theme.onSurface)
+    }
+
+    /** The number of unread conversations in a small pill on the messages button's corner. */
+    private fun drawBadge(canvas: Canvas, layout: DashboardLayout, theme: CarTheme, button: RectF, count: Int) {
         val label = if (count > 9) "9+" else count.toString()
-        text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = layout.px(12f)
+        text.typeface = bold
+        text.textSize = layout.px(13f)
         val height = layout.px(20f)
-        val width = max(height, text.measureText(label) + layout.px(12f))
-        rect.set(button.right - layout.px(4f) - width, button.top + layout.px(4f), button.right - layout.px(4f), button.top + layout.px(4f) + height)
-        fill.clearShadowLayer()
-        fill.color = ICON_ACTIVE
+        val width = max(height, text.measureText(label) + layout.px(10f))
+        val inset = layout.px(1f)
+        rect.set(button.right - inset - width, button.top + inset, button.right - inset, button.top + inset + height)
+        fill.color = theme.error
         canvas.drawRoundRect(rect, height / 2f, height / 2f, fill)
-        text.color = DARK_ICON
+        text.color = theme.onError
         drawLine(canvas, label, rect.left, rect.right, rect.top, height, center = true)
     }
 
     /**
-     * The split-screen player, as a panel beside the map (text centred) or a
-     * strip under it (text beside the art): app name, art, title and artist,
-     * progress, previous, play/pause, next.
+     * The music player on its blurred album art: the split-screen card or
+     * strip (app, art, title, artist, progress, buttons) or the mini player
+     * (art, title, artist, buttons).
      */
-    private fun drawPanel(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots) {
+    private fun drawPlayer(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots) {
         val layout = f.layout
         val media = f.media
         fun sp(dp: Float): Float = layout.px(dp) * slots.scale
-        val corner = sp(12f)
-        fill.clearShadowLayer()
-        fill.color = PANEL
-        canvas.drawRoundRect(rectOf(slots.frame), corner, corner, fill)
+        val frameRect = rectOf(slots.frame)
+        val corner = min(sp(slots.cornerDp), min(frameRect.width(), frameRect.height()) / 2f)
+        cards.shadow(canvas, frameRect, corner, f.theme, layout.px(1f))
+        backdrop.draw(canvas, media?.art, frameRect, corner)
         if (f.pressed == Control.OPEN_PLAYER) {
-            fill.color = PRESSED_LIGHT
-            canvas.drawRoundRect(rectOf(slots.frame), corner, corner, fill)
+            fill.color = CarTheme.MUSIC_PRESSED
+            canvas.drawRoundRect(frameRect, corner, corner, fill)
         }
 
-        slots.source?.let { source ->
-            val iconSize = sp(16f)
-            drawIcon(canvas, Icon.MUSIC, source.left + iconSize / 2f, source.top + source.height / 2f, iconSize, SECONDARY)
-            text.typeface = Typeface.DEFAULT
-            text.textSize = sp(14f)
-            text.color = SECONDARY
-            val label = media?.appLabel ?: "Music"
-            val left = source.left + iconSize + sp(8f)
-            drawLine(canvas, label, left, source.right.toFloat(), source.top.toFloat(), source.height.toFloat(), center = false)
-        }
-
-        slots.art?.let { drawArt(canvas, media?.art, it, sp(10f)) }
+        slots.source?.let { source -> drawSource(canvas, f, source, ::sp) }
+        slots.art?.let { drawArt(canvas, media?.art, it, if (slots.mini) it.width / 2f else sp(slots.artCornerDp), f.theme, layout) }
 
         val title: String
         val subtitle: String
@@ -242,27 +275,7 @@ class DashboardPainter : CanvasLayer.Painter {
             title = "Nothing playing"
             subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow notification access in rustauto's car screen settings"
         }
-        val textArea = slots.text
-        val centred = slots.style == PlayerStyle.PANEL
-        val titleLine = sp(slots.titleDp + 6f)
-        text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = sp(slots.titleDp)
-        text.color = Color.WHITE
-        drawLine(canvas, title, textArea.left.toFloat(), textArea.right.toFloat(), textArea.top.toFloat(), titleLine, centred)
-        if (subtitle.isNotEmpty()) {
-            text.typeface = Typeface.DEFAULT
-            text.textSize = sp(slots.artistDp)
-            text.color = SECONDARY
-            drawLine(
-                canvas,
-                subtitle,
-                textArea.left.toFloat(),
-                textArea.right.toFloat(),
-                textArea.top + titleLine,
-                sp(slots.artistDp + 4f),
-                centred,
-            )
-        }
+        drawTitle(canvas, slots, title, subtitle, ::sp)
 
         slots.progress?.let { progress ->
             drawProgress(canvas, ::sp, media, f.positionMs, progress, slots.progressTimes)
@@ -270,106 +283,67 @@ class DashboardPainter : CanvasLayer.Painter {
 
         val enabled = media != null
         if (slots.showPrevious) {
-            drawRoundButton(
-                canvas,
-                slots.previous,
-                background = BUTTON,
-                icon = Icon.PREVIOUS,
-                iconSize = sp(slots.skipIconDp),
-                iconColor = Color.WHITE,
-                enabled = enabled,
-                pressed = f.pressed == Control.PREVIOUS,
-            )
+            drawSkip(canvas, slots.previous, Icon.PREVIOUS, sp(slots.skipIconDp), enabled, f.pressed == Control.PREVIOUS)
         }
-        drawRoundButton(
-            canvas,
-            slots.playPause,
-            background = Color.WHITE,
-            icon = if (media?.playing == true) Icon.PAUSE else Icon.PLAY,
-            iconSize = sp(slots.playIconDp),
-            iconColor = DARK_ICON,
-            enabled = enabled,
-            pressed = f.pressed == Control.PLAY_PAUSE,
-        )
-        drawRoundButton(
-            canvas,
-            slots.next,
-            background = BUTTON,
-            icon = Icon.NEXT,
-            iconSize = sp(slots.skipIconDp),
-            iconColor = Color.WHITE,
-            enabled = enabled,
-            pressed = f.pressed == Control.NEXT,
-        )
+        drawPlay(canvas, slots.playPause, media?.playing == true, sp(slots.playIconDp), enabled, f.pressed == Control.PLAY_PAUSE)
+        drawSkip(canvas, slots.next, Icon.NEXT, sp(slots.skipIconDp), enabled, f.pressed == Control.NEXT)
     }
 
-    /** The floating mini player: art, title and artist, previous, play/pause and next. */
-    private fun drawMini(canvas: Canvas, f: DashboardFrame, slots: PlayerSlots, media: NowPlaying) {
-        val layout = f.layout
-        fun sp(dp: Float): Float = layout.px(dp) * slots.scale
-        val corner = sp(16f)
-        val frameRect = rectOf(slots.frame)
-        fill.color = CARD
-        fill.setShadowLayer(sp(4f), 0f, sp(1f), SHADOW)
-        canvas.drawRoundRect(frameRect, corner, corner, fill)
-        fill.clearShadowLayer()
-        if (f.pressed == Control.OPEN_PLAYER) {
-            fill.color = PRESSED_LIGHT
-            canvas.drawRoundRect(frameRect, corner, corner, fill)
+    /** The music app's round icon and name at the top of the card. */
+    private fun drawSource(canvas: Canvas, f: DashboardFrame, source: PixelRect, sp: (Float) -> Float) {
+        val size = sp(22f)
+        val cx = source.left + size / 2f
+        val cy = source.top + source.height / 2f
+        val icon = f.icons.music
+        if (icon != null && !icon.isRecycled) {
+            rect.set(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+            canvas.drawBitmap(icon, null, rect, bitmapPaint)
+        } else {
+            drawIcon(canvas, Icon.MUSIC, cx, cy, sp(16f), CarTheme.ON_MUSIC_VARIANT)
         }
+        text.typeface = medium
+        text.textSize = sp(15f)
+        text.color = CarTheme.ON_MUSIC_VARIANT
+        val label = f.media?.appLabel ?: "Music"
+        drawLine(canvas, label, source.left + size + sp(8f), source.right.toFloat(), source.top.toFloat(), source.height.toFloat(), center = false)
+    }
 
-        slots.art?.let { drawArt(canvas, media.art, it, sp(8f)) }
-
+    /** Title over artist, or "Title · Artist" on one line; centred as a block in the mini player. */
+    private fun drawTitle(canvas: Canvas, slots: PlayerSlots, title: String, subtitle: String, sp: (Float) -> Float) {
         val area = slots.text
-        val titleLine = sp(20f)
-        val artistLine = if (media.artist.isNotEmpty()) sp(18f) else 0f
-        val top = area.top + (area.height - titleLine - artistLine) / 2f
-        text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = sp(16f)
-        text.color = Color.WHITE
-        drawLine(canvas, media.title.ifEmpty { media.appLabel }, area.left.toFloat(), area.right.toFloat(), top, titleLine, center = false)
+        val left = area.left.toFloat()
+        val right = area.right.toFloat()
+        val titleLine = sp(slots.titleLineDp)
+        if (slots.oneLine) {
+            text.typeface = semibold
+            text.textSize = sp(slots.titleDp)
+            text.color = CarTheme.ON_MUSIC
+            val head = if (subtitle.isEmpty()) title else "$title · "
+            val shownHead = TextUtils.ellipsize(head, text, right - left, TextUtils.TruncateAt.END).toString()
+            drawLine(canvas, shownHead, left, right, area.top.toFloat(), titleLine, center = false)
+            val used = text.measureText(shownHead)
+            if (subtitle.isNotEmpty() && shownHead == head) {
+                text.typeface = regular
+                text.color = CarTheme.ON_MUSIC_VARIANT
+                drawLine(canvas, subtitle, left + used, right, area.top.toFloat(), titleLine, center = false)
+            }
+            return
+        }
+        val artistLine = if (subtitle.isNotEmpty()) sp(slots.artistLineDp) else 0f
+        val top = if (slots.mini) area.top + (area.height - titleLine - artistLine) / 2f else area.top.toFloat()
+        text.typeface = semibold
+        text.textSize = sp(slots.titleDp)
+        text.color = CarTheme.ON_MUSIC
+        drawLine(canvas, title, left, right, top, titleLine, center = false)
         if (artistLine > 0f) {
-            text.typeface = Typeface.DEFAULT
-            text.textSize = sp(14f)
-            text.color = SECONDARY
-            drawLine(canvas, media.artist, area.left.toFloat(), area.right.toFloat(), top + titleLine, artistLine, center = false)
+            text.typeface = regular
+            text.textSize = sp(slots.artistDp)
+            text.color = CarTheme.ON_MUSIC_VARIANT
+            drawLine(canvas, subtitle, left, right, top + titleLine, artistLine, center = false)
         }
-
-        if (slots.showPrevious) {
-            drawRoundButton(
-                canvas,
-                slots.previous,
-                background = BUTTON,
-                icon = Icon.PREVIOUS,
-                iconSize = sp(24f),
-                iconColor = Color.WHITE,
-                enabled = true,
-                pressed = f.pressed == Control.PREVIOUS,
-            )
-        }
-        drawRoundButton(
-            canvas,
-            slots.playPause,
-            background = Color.WHITE,
-            icon = if (media.playing) Icon.PAUSE else Icon.PLAY,
-            iconSize = sp(26f),
-            iconColor = DARK_ICON,
-            enabled = true,
-            pressed = f.pressed == Control.PLAY_PAUSE,
-        )
-        drawRoundButton(
-            canvas,
-            slots.next,
-            background = BUTTON,
-            icon = Icon.NEXT,
-            iconSize = sp(24f),
-            iconColor = Color.WHITE,
-            enabled = true,
-            pressed = f.pressed == Control.NEXT,
-        )
     }
 
-    /** A thin bar, with the elapsed time under its left end and the length under its right if [times]. */
+    /** A thin bar with a round thumb, and the elapsed and total times under its ends if [times]. */
     private fun drawProgress(
         canvas: Canvas,
         sp: (Float) -> Float,
@@ -381,7 +355,7 @@ class DashboardPainter : CanvasLayer.Painter {
         val barHeight = sp(4f)
         val radius = barHeight / 2f
         rect.set(area.left.toFloat(), area.top.toFloat(), area.right.toFloat(), area.top + barHeight)
-        fill.color = TRACK
+        fill.color = CarTheme.MUSIC_TRACK
         canvas.drawRoundRect(rect, radius, radius, fill)
         if (media == null) return
 
@@ -389,15 +363,17 @@ class DashboardPainter : CanvasLayer.Painter {
         if (duration > 0) {
             val fraction = (positionMs.toFloat() / duration).coerceIn(0f, 1f)
             rect.right = rect.left + rect.width() * fraction
-            fill.color = Color.WHITE
+            fill.color = CarTheme.ON_MUSIC
             canvas.drawRoundRect(rect, radius, radius, fill)
+            canvas.drawCircle(rect.right, rect.centerY(), sp(6f), fill)
         }
         if (!times) return
 
-        text.typeface = Typeface.DEFAULT
-        text.textSize = sp(13f)
-        text.color = SECONDARY
-        val lineTop = area.top + barHeight + sp(6f)
+        text.typeface = medium
+        text.textSize = sp(14f)
+        text.color = CarTheme.ON_MUSIC_VARIANT
+        text.fontFeatureSettings = "tnum"
+        val lineTop = area.top + sp(12f)
         val line = sp(16f)
         val half = area.width / 2f
         drawLine(canvas, PlaybackPosition.format(positionMs), area.left.toFloat(), area.left + half, lineTop, line, center = false)
@@ -406,11 +382,13 @@ class DashboardPainter : CanvasLayer.Painter {
             val width = text.measureText(value)
             drawLine(canvas, value, area.right - min(width, half), area.right.toFloat(), lineTop, line, center = false)
         }
+        text.fontFeatureSettings = null
     }
 
-    /** Album art cropped to a rounded square, or a note on a grey square without any. */
-    private fun drawArt(canvas: Canvas, art: Bitmap?, area: PixelRect, corner: Float) {
+    /** Album art cropped to a rounded square (a circle on the mini player), or a note without any. */
+    private fun drawArt(canvas: Canvas, art: Bitmap?, area: PixelRect, corner: Float, theme: CarTheme, layout: DashboardLayout) {
         val target = rectOf(area)
+        cards.shadow(canvas, target, corner, theme, layout.px(0.6f))
         if (art != null && !art.isRecycled && art.width > 0 && art.height > 0) {
             val scale = max(target.width() / art.width, target.height() / art.height)
             matrix.setScale(scale, scale)
@@ -420,39 +398,41 @@ class DashboardPainter : CanvasLayer.Painter {
             )
             val shader = BitmapShader(art, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
             shader.setLocalMatrix(matrix)
-            artPaint.shader = shader
-            canvas.drawRoundRect(target, corner, corner, artPaint)
-            artPaint.shader = null
+            bitmapPaint.shader = shader
+            canvas.drawRoundRect(target, corner, corner, bitmapPaint)
+            bitmapPaint.shader = null
             return
         }
-        fill.color = BUTTON
+        fill.color = ART_PLACEHOLDER
         canvas.drawRoundRect(target, corner, corner, fill)
-        drawIcon(canvas, Icon.MUSIC, target.centerX(), target.centerY(), target.width() * 0.4f, PLACEHOLDER_ICON)
+        drawIcon(canvas, Icon.MUSIC, target.centerX(), target.centerY(), target.width() * 0.4f, CarTheme.ON_MUSIC_VARIANT)
     }
 
-    private fun drawRoundButton(
-        canvas: Canvas,
-        area: PixelRect,
-        background: Int,
-        icon: Icon,
-        iconSize: Float,
-        iconColor: Int,
-        enabled: Boolean,
-        pressed: Boolean,
-    ) {
+    /** Previous or next: a white icon on no background, with a light circle while pressed. */
+    private fun drawSkip(canvas: Canvas, area: PixelRect, icon: Icon, iconSize: Float, enabled: Boolean, pressed: Boolean) {
+        val cx = area.left + area.width / 2f
+        val cy = area.top + area.height / 2f
+        if (pressed) {
+            fill.color = CarTheme.MUSIC_PRESSED
+            canvas.drawCircle(cx, cy, min(area.width, area.height) / 2f, fill)
+        }
+        drawIcon(canvas, icon, cx, cy, iconSize, CarTheme.ON_MUSIC, if (enabled) 255 else DISABLED_ALPHA)
+    }
+
+    /** Play/Pause: the accent circle, the same on every theme because it sits on the art. */
+    private fun drawPlay(canvas: Canvas, area: PixelRect, playing: Boolean, iconSize: Float, enabled: Boolean, pressed: Boolean) {
         val cx = area.left + area.width / 2f
         val cy = area.top + area.height / 2f
         val radius = min(area.width, area.height) / 2f
         val alpha = if (enabled) 255 else DISABLED_ALPHA
-        fill.color = background
+        fill.color = CarTheme.MUSIC_PLAY
         fill.alpha = alpha
         canvas.drawCircle(cx, cy, radius, fill)
         if (pressed) {
-            fill.color = PRESSED_DARK
+            fill.color = PRESSED_ON_ACCENT
             canvas.drawCircle(cx, cy, radius, fill)
         }
-        fill.alpha = 255
-        drawIcon(canvas, icon, cx, cy, iconSize, iconColor, alpha)
+        drawIcon(canvas, if (playing) Icon.PAUSE else Icon.PLAY, cx, cy, iconSize, CarTheme.ON_MUSIC_PLAY, alpha)
     }
 
     /** Draws a 24-unit [icon] centred on ([cx], [cy]) at [size] pixels. */
@@ -499,7 +479,7 @@ class DashboardPainter : CanvasLayer.Painter {
 
     /** The dashboard's icons, as 24x24 vector paths (the same shapes as the design mockups). */
     private enum class Icon(data: String, val filled: Boolean) {
-        MAPS("M12 3l7 18-7-4-7 4z", filled = true),
+        MAPS("M12 3.5l7 17-7-4.2-7 4.2z", filled = true),
         MUSIC(
             "M9 18V6l10-2v12" +
                 "M4 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0" +
@@ -509,14 +489,11 @@ class DashboardPainter : CanvasLayer.Painter {
         EXPAND("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", filled = false),
         SPLIT("M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM15 5v14", filled = false),
         EXIT("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9", filled = false),
-        MESSAGES(
-            "M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9.5a1.5 1.5 0 0 1 -1.5 1.5H10l-5 4v-4H5a1.5 1.5 0 0 1 -1.5 -1.5V6A1.5 1.5 0 0 1 5 4.5z",
-            filled = false,
-        ),
+        MESSAGES("M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-8.5L5 21v-3.5a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z", filled = true),
         PLAY("M8 5.5v13l11-6.5z", filled = true),
-        PAUSE("M6 5h4v14H6zM14 5h4v14h-4z", filled = true),
-        NEXT("M5.5 6v12l9-6zM16 6h2.5v12H16z", filled = true),
-        PREVIOUS("M18.5 6v12l-9-6zM5.5 6h2.5v12H5.5z", filled = true),
+        PAUSE("M7 5h4v14H7zM13 5h4v14h-4z", filled = true),
+        NEXT("M6 5l9 7-9 7zM17 5h2v14h-2z", filled = true),
+        PREVIOUS("M18 5l-9 7 9 7zM5 5h2v14H5z", filled = true),
         ;
 
         val path: Path = PathParser.createPathFromPathData(data)
@@ -528,21 +505,10 @@ class DashboardPainter : CanvasLayer.Painter {
         const val ICON_STROKE = 2f
         const val DISABLED_ALPHA = 100
         const val PAINTS_PER_LOG = 60
+        /** The apps' round icons on the rail. */
+        const val RAIL_APP_ICON_DP = 40f
 
-        val RAIL = Color.rgb(10, 11, 13)
-        val RAIL_ACTIVE = Color.rgb(35, 50, 71)
-        val COLUMN = Color.rgb(16, 18, 21)
-        val PANEL = Color.rgb(28, 30, 34)
-        val CARD = Color.rgb(32, 33, 36)
-        val BUTTON = Color.rgb(44, 47, 53)
-        val TRACK = Color.rgb(60, 64, 67)
-        val ICON = Color.rgb(232, 234, 237)
-        val ICON_ACTIVE = Color.rgb(138, 180, 248)
-        val SECONDARY = Color.rgb(189, 193, 198)
-        val DARK_ICON = Color.rgb(32, 33, 36)
-        val PLACEHOLDER_ICON = Color.rgb(95, 99, 104)
-        val SHADOW = Color.argb(110, 0, 0, 0)
-        val PRESSED_LIGHT = Color.argb(48, 255, 255, 255)
-        val PRESSED_DARK = Color.argb(56, 0, 0, 0)
+        const val ART_PLACEHOLDER = 0x33FFFFFF
+        const val PRESSED_ON_ACCENT = 0x24000000
     }
 }

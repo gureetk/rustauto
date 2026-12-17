@@ -111,6 +111,9 @@ class CarAppBridge(
     private var surface: Surface? = null
     private var geometry: VideoGeometry? = null
 
+    /** Day or night for the app's map and screens; null follows the phone's theme. */
+    private var night: Boolean? = null
+
     // Surface coordinates; null means the whole surface.
     private var visibleArea: PixelRect? = null
     private var stableArea: PixelRect? = null
@@ -254,6 +257,24 @@ class CarAppBridge(
             }
         }
         sendSurfaceIfReady(conn)
+    }
+
+    /**
+     * Tells the app it's day or night on the car screen (`CarContext.isDarkMode()`
+     * reads it from the configuration's night bits), so its map and screens
+     * match rustauto's theme. Sent as a configuration change once the app
+     * is created; before that it goes in `onAppCreate`.
+     */
+    fun setNight(night: Boolean) {
+        if (stopped || this.night == night) return
+        this.night = night
+        log("car screen is ${if (night) "night" else "day"}")
+        val conn = connection ?: return
+        val geom = geometry ?: return
+        if (!conn.created) return
+        guarded("onConfigurationChanged") {
+            conn.app.onConfigurationChanged(carConfiguration(geom), done(conn, "onConfigurationChanged"))
+        }
     }
 
     /**
@@ -629,6 +650,10 @@ class CarAppBridge(
             screenWidthDp = geometry.contentWidthDp
             screenHeightDp = geometry.contentHeightDp
             smallestScreenWidthDp = min(screenWidthDp, screenHeightDp)
+            night?.let { dark ->
+                val mode = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+            }
             orientation = if (geometry.content.width >= geometry.content.height) {
                 Configuration.ORIENTATION_LANDSCAPE
             } else {

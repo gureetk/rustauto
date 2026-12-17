@@ -39,25 +39,55 @@ class DashboardLayoutTest {
         val l = layout()
         assertFalse(l.portrait)
         assertEquals(DashboardMode.SPLIT, l.mode)
-        assertEquals(PixelRect(0, 0, 76, 480), l.rail)
-        // 35% of the 724 px beside the rail is 253 px of panel, with 8 px either side.
-        assertEquals(PixelRect(531, 0, 269, 480), l.playerColumn)
-        assertEquals(PixelRect(76, 0, 455, 480), l.map)
+        // Widgets float 12 dp from the edges and from each other.
+        assertEquals(PixelRect(12, 12, 72, 456), l.rail)
+        assertEquals(PixelRect(84, 0, 440, 480), l.map)
         val player = l.player!!
         assertFalse(player.mini)
-        assertEquals(PixelRect(539, 8, 253, 464), player.frame)
-        assertNotNull(player.art)
-        assertInside(player.frame, player.previous)
-        assertInside(player.frame, player.playPause)
-        assertInside(player.frame, player.next)
-        assertInside(player.frame, player.art!!)
-        // Previous, play/pause and next in a row, with room between them.
-        assertTrue(player.previous.right < player.playPause.left)
-        assertTrue(player.playPause.right < player.next.left)
-        // Compact nav card in the map's corner; clear map under it.
-        assertEquals(PixelRect(84, 8, 231, 92), l.nav.turnCard)
-        assertEquals(PixelRect(76, 176, 455, 304), l.clear)
+        // A third of the screen's width.
+        assertEquals(PixelRect(524, 12, 264, 456), player.frame)
+        assertEquals(PixelRect(540, 28, 232, 24), player.source)
+        assertEquals(PixelRect(572, 62, 167, 167), player.art)
+        // Previous, play/pause and next along the bottom, 12 dp apart.
+        assertEquals(PixelRect(552, 388, 56, 56), player.previous)
+        assertEquals(PixelRect(620, 380, 72, 72), player.playPause)
+        assertEquals(PixelRect(704, 388, 56, 56), player.next)
+        listOfNotNull(player.source, player.art, player.text, player.progress).forEach { assertInside(player.frame, it) }
+        assertTrue(player.progress!!.bottom <= player.playPause.top)
+        // The navigation card in the map's corner; the clear map under it.
+        assertEquals(PixelRect(96, 12, 280, 240), l.nav.bounds)
+        assertEquals(PixelRect(104, 20, 264, 108), l.nav.turnCard)
+        assertEquals(PixelRect(84, 264, 440, 216), l.clear)
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+    }
+
+    @Test
+    fun railButtonsAreEvenlySpacedAndCentred() {
+        for (l in listOf(layout(), layout(width = 768, height = 740), layout(width = 1920, height = 720, dpi = 240))) {
+            val rects = l.railButtons.map { it.rect }
+            rects.forEach { assertInside(l.rail, it) }
+            // Every button the same size, centred across the pill.
+            assertEquals(1, rects.map { it.width to it.height }.toSet().size)
+            if (l.portrait) {
+                rects.forEach { assertEquals(l.rail.top + (l.rail.height - it.height) / 2, it.top) }
+            } else {
+                rects.forEach { assertEquals(l.rail.left + (l.rail.width - it.width) / 2, it.left) }
+            }
+            // The same gap inside each group: maps, music, messages; toggle, exit.
+            val gap = (DashboardLayout.RAIL_GAP_DP * l.density).toInt()
+            for (group in listOf(rects.take(3), rects.drop(3))) {
+                group.zipWithNext().forEach { (a, b) ->
+                    val between = if (l.portrait) b.left - a.right else b.top - a.bottom
+                    assertEquals(gap, between)
+                }
+            }
+            assertFalse(overlaps(l.clock, rects.first()))
+        }
+        // Landscape: the clock, a gap, then the first button; the last button as far from the end as the sides.
+        val l = layout()
+        assertEquals(PixelRect(12, 20, 72, 48), l.clock)
+        assertEquals(PixelRect(20, 76, 56, 56), l.railButtons.first().rect)
+        assertEquals(l.rail.bottom - 8, l.railButtons.last().rect.bottom)
     }
 
     @Test
@@ -66,7 +96,6 @@ class DashboardLayoutTest {
         for (player in listOf(PlayerPosition.LEFT, PlayerPosition.HIDDEN)) {
             val l = layout(player = player)
             assertEquals(DashboardMode.SPLIT, l.mode)
-            assertEquals(right.playerColumn, l.playerColumn)
             assertEquals(right.player, l.player)
             assertEquals(right.map, l.map)
             assertEquals(right.clear, l.clear)
@@ -78,22 +107,22 @@ class DashboardLayoutTest {
         val l = layout(mode = DashboardMode.FULL, player = PlayerPosition.HIDDEN)
         assertEquals(DashboardMode.FULL, l.mode)
         assertNull(l.player)
-        assertNull(l.playerColumn)
-        assertEquals(PixelRect(76, 0, 724, 480), l.map)
+        assertEquals(PixelRect(84, 0, 716, 480), l.map)
         // The rail keeps every button, so split screen is one tap away.
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
-        // A wide map gets the full-size card, and the clear area beside it.
-        assertEquals(272, l.nav.turnCard!!.width)
-        assertEquals(PixelRect(364, 0, 436, 480), l.clear)
+        // A wide map gets the wider card, and the clear area beside it.
+        assertEquals(PixelRect(96, 12, 300, 240), l.nav.bounds)
+        assertEquals(PixelRect(408, 0, 392, 480), l.clear)
     }
 
     @Test
     fun fullScreenFloatsAMiniPlayerInTheCorner() {
         val l = layout(mode = DashboardMode.FULL)
-        assertEquals(PixelRect(76, 0, 724, 480), l.map)
+        assertEquals(PixelRect(84, 0, 716, 480), l.map)
         val mini = l.player!!
         assertTrue(mini.mini)
-        assertEquals(PixelRect(392, 400, 400, 72), mini.frame)
+        assertEquals(PixelRect(388, 396, 400, 72), mini.frame)
+        assertEquals(PixelRect(396, 404, 56, 56), mini.art)
         assertInside(mini.frame, mini.previous)
         assertInside(mini.frame, mini.playPause)
         assertInside(mini.frame, mini.next)
@@ -113,9 +142,9 @@ class DashboardLayoutTest {
     fun miniPlayerOnTheLeftStaysClearOfTheNavCard() {
         val l = layout(mode = DashboardMode.FULL, player = PlayerPosition.LEFT)
         val mini = l.player!!.frame
-        assertEquals(84, mini.left)
+        assertEquals(96, mini.left)
         val card = l.nav.bounds!!
-        assertTrue("card $card above mini player $mini", card.bottom <= mini.top - 8)
+        assertTrue("card $card above mini player $mini", card.bottom <= mini.top - 12)
     }
 
     @Test
@@ -141,12 +170,12 @@ class DashboardLayoutTest {
         // 1920x720 at 240 dpi is 1280x480 dp: UI scale 1.26.
         val l = layout(width = 1920, height = 720, dpi = 240)
         assertFalse(l.portrait)
-        assertEquals(114, l.rail.width) // the rail doesn't grow
+        assertEquals(PixelRect(18, 18, 108, 684), l.rail) // the rail doesn't grow
         assertEquals(569, l.player!!.frame.width) // the 300 dp cap, times 1.26
-        assertEquals(1213, l.map.width)
-        assertEquals(516, l.nav.turnCard!!.width) // 272 dp, times 1.26
+        assertEquals(PixelRect(126, 0, 1207, 720), l.map)
+        assertEquals(569, l.nav.bounds!!.width) // 300 dp, times 1.26
         // The clear area is beside the card on a map this wide.
-        assertEquals(l.nav.bounds!!.right + 12, l.clear.left)
+        assertEquals(l.nav.bounds!!.right + 18, l.clear.left)
         assertEquals(720, l.clear.height)
 
         val full = layout(width = 1920, height = 720, dpi = 240, mode = DashboardMode.FULL)
@@ -165,58 +194,68 @@ class DashboardLayoutTest {
         // About 768x740 of the Volvo's 768x1024 screen.
         val l = layout(width = 768, height = 740)
         assertTrue(l.portrait)
-        assertEquals(PixelRect(0, 668, 768, 72), l.rail)
-        // Split screen: the standard 112 px music strip above the rail, the map above it.
-        assertEquals(PixelRect(0, 540, 768, 128), l.playerColumn)
-        assertEquals(PixelRect(0, 0, 768, 540), l.map)
+        assertEquals(PixelRect(12, 656, 744, 72), l.rail)
+        // Split screen: the standard 112 dp music strip 12 dp above the rail, the map above it.
+        assertEquals(PixelRect(0, 0, 768, 532), l.map)
         val strip = l.player!!
         assertEquals(PlayerStyle.STRIP, strip.style)
-        assertEquals(PixelRect(8, 548, 752, 112), strip.frame)
-        assertEquals(PixelRect(20, 560, 88, 88), strip.art)
+        assertEquals(PixelRect(12, 532, 744, 112), strip.frame)
+        assertEquals(PixelRect(24, 544, 88, 88), strip.art)
         assertNull(strip.source)
         assertTrue(strip.progressTimes)
-        // Previous, play/pause and next on the right: 48, 64, 48 px.
-        assertEquals(PixelRect(564, 580, 48, 48), strip.previous)
-        assertEquals(PixelRect(624, 572, 64, 64), strip.playPause)
-        assertEquals(PixelRect(700, 580, 48, 48), strip.next)
+        // Previous, play/pause and next on the right: 52, 64, 52 dp, 8 dp apart.
+        assertEquals(PixelRect(556, 562, 52, 52), strip.previous)
+        assertEquals(PixelRect(616, 556, 64, 64), strip.playPause)
+        assertEquals(PixelRect(688, 562, 52, 52), strip.next)
         assertStripFits(strip)
-        // The map is wide enough for the full-size card.
-        assertEquals(331, l.nav.turnCard!!.width)
+        // The map is wide enough for the wider card.
+        assertEquals(365, l.nav.bounds!!.width)
         assertInside(l.map, l.nav.bounds!!)
         assertInside(l.map, l.clear)
         assertFalse(overlaps(l.clear, l.nav.bounds!!))
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
-        l.railButtons.forEach { assertInside(l.rail, it.rect) }
+        // The clock on the left, the apps centred, toggle and exit on the right.
+        assertEquals(PixelRect(20, 656, 64, 72), l.clock)
+        assertEquals(PixelRect(292, 664, 56, 56), l.railButtons.first().rect)
+        assertEquals(l.rail.right - 8, l.railButtons.last().rect.right)
     }
 
     private fun assertStripFits(strip: PlayerSlots) {
         val parts = listOfNotNull(strip.source, strip.art, strip.text, strip.progress, strip.previous, strip.playPause, strip.next)
         parts.forEach { assertInside(strip.frame, it) }
         assertTrue(strip.art!!.right <= strip.text.left)
-        assertTrue(strip.text.right <= strip.previous.left)
         assertTrue(strip.previous.right <= strip.playPause.left)
         assertTrue(strip.playPause.right <= strip.next.left)
+        if (strip.previous.top >= strip.progress!!.bottom) {
+            // Buttons under the text (the large strip).
+            assertTrue(strip.art!!.right <= strip.previous.left)
+        } else {
+            assertTrue(strip.text.right <= strip.previous.left)
+        }
     }
 
     @Test
     fun portraitPlayerSizeSetsHowTallTheStripIs() {
         val compact = layout(width = 768, height = 740, portraitPlayer = PortraitPlayerSize.COMPACT)
-        assertEquals(PixelRect(0, 0, 768, 572), compact.map)
+        assertEquals(PixelRect(0, 0, 768, 564), compact.map)
         val thin = compact.player!!
-        assertEquals(PixelRect(8, 580, 752, 80), thin.frame)
-        assertEquals(64, thin.art!!.width)
+        assertEquals(PixelRect(12, 564, 744, 80), thin.frame)
+        assertEquals(PixelRect(20, 572, 64, 64), thin.art)
         assertEquals(56, thin.playPause.width)
-        // Too thin for the times under the bar.
+        // Title and artist on one line, and no times under the bar.
+        assertTrue(thin.oneLine)
         assertFalse(thin.progressTimes)
+        assertEquals(40f, thin.cornerDp)
         assertStripFits(thin)
 
         val large = layout(width = 768, height = 740, portraitPlayer = PortraitPlayerSize.LARGE)
-        assertEquals(PixelRect(0, 0, 768, 444), large.map)
+        assertEquals(PixelRect(0, 0, 768, 436), large.map)
         val tall = large.player!!
-        assertEquals(PixelRect(8, 452, 752, 208), tall.frame)
-        assertEquals(176, tall.art!!.width)
-        assertEquals(76, tall.playPause.width)
-        assertNotNull(tall.source)
+        assertEquals(PixelRect(12, 436, 744, 208), tall.frame)
+        assertEquals(PixelRect(28, 452, 176, 176), tall.art)
+        // The buttons go under the text, centred.
+        assertEquals(PixelRect(441, 560, 76, 76), tall.playPause)
+        assertEquals(28f, tall.titleDp)
         assertTrue(tall.progressTimes)
         assertStripFits(tall)
     }
@@ -235,18 +274,17 @@ class DashboardLayoutTest {
     fun portraitStripShowsEvenWithNothingPlaying() {
         val l = layout(width = 768, height = 740, hasMedia = false)
         assertEquals(PlayerStyle.STRIP, l.player!!.style)
-        assertEquals(PixelRect(0, 0, 768, 540), l.map)
+        assertEquals(PixelRect(0, 0, 768, 532), l.map)
     }
 
     @Test
     fun portraitFullScreenFloatsTheMiniPlayer() {
         val l = layout(width = 768, height = 740, mode = DashboardMode.FULL)
-        assertNull(l.playerColumn)
-        assertEquals(PixelRect(0, 0, 768, 668), l.map)
+        assertEquals(PixelRect(0, 0, 768, 656), l.map)
         val mini = l.player!!
         assertTrue(mini.mini)
         // 768x740 dp is a bit bigger than the design screen: UI scale 1.22.
-        assertEquals(PixelRect(273, 572, 487, 88), mini.frame)
+        assertEquals(PixelRect(269, 556, 487, 88), mini.frame)
         assertFalse(overlaps(l.clear, mini.frame))
 
         assertNull(layout(width = 768, height = 740, mode = DashboardMode.FULL, hasMedia = false).player)
@@ -255,12 +293,12 @@ class DashboardLayoutTest {
     @Test
     fun portraitMiniPlayerFollowsTheSetting() {
         val left = layout(width = 768, height = 740, mode = DashboardMode.FULL, player = PlayerPosition.LEFT).player!!.frame
-        assertEquals(8, left.left)
+        assertEquals(12, left.left)
         assertNull(layout(width = 768, height = 740, mode = DashboardMode.FULL, player = PlayerPosition.HIDDEN).player)
         // The setting doesn't move or hide the split-screen strip.
         val hidden = layout(width = 768, height = 740, player = PlayerPosition.HIDDEN).player!!
         assertEquals(PlayerStyle.STRIP, hidden.style)
-        assertEquals(PixelRect(8, 548, 752, 112), hidden.frame)
+        assertEquals(PixelRect(12, 532, 744, 112), hidden.frame)
     }
 
     @Test

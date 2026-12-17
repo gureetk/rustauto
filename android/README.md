@@ -199,7 +199,10 @@ screens. Background in
 2. Play something in a music app on the phone, then start desk mode and the
    DHU as above. To try a portrait screen like a Volvo's, start the DHU with
    [`dhu/portrait.ini`](dhu/portrait.ini): `desktop-head-unit -c
-   path/to/rustauto/android/dhu/portrait.ini`.
+   path/to/rustauto/android/dhu/portrait.ini`. For a long 1920x720 screen,
+   use [`dhu/wide.ini`](dhu/wide.ini) the same way. Press N in the DHU
+   window to switch between day and night (with the car screen theme on
+   Automatic, the widgets and the map follow).
 3. Tap the rail and the player's buttons in the DHU window: the toggle
    switches split and full screen (and is remembered), the arrow button
    goes full screen, Previous, Play/Pause and Next control the music app,

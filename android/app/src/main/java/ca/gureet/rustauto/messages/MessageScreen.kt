@@ -123,6 +123,16 @@ class MessageScreen(
     /** Unread conversations, for the rail's badge. */
     val unreadCount: Int get() = inbox.unread.size
 
+    /**
+     * The messaging app for the rail's messages button: the one with the
+     * newest unread message, else the newest message, else the only
+     * messaging app seen so far. Null draws the generic icon.
+     */
+    val railApp: String?
+        get() = inbox.unread.firstOrNull()?.packageName
+            ?: inbox.latest?.packageName
+            ?: MessageSettings.seenApps(context).singleOrNull()
+
     /** What the panel takes from the map (for the car app's visible area), or null while it's closed. */
     val covered: PixelRect? get() = panelLayout?.covered
 

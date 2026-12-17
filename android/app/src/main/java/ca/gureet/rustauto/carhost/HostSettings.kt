@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
+import ca.gureet.rustauto.theme.ThemeChoice
 
 /** What the car screen shows during a session. */
 sealed interface VideoSourceChoice {
@@ -19,8 +20,8 @@ sealed interface VideoSourceChoice {
 /**
  * The car screen's settings, kept in shared preferences: the navigation app,
  * where the full-screen mini player goes, how big the music strip is on a
- * portrait screen, whether the map was last full screen, and the media app
- * last opened full screen.
+ * portrait screen, day or night, whether the map was last full screen, and
+ * the media app last opened full screen.
  *
  * With no navigation app saved, the first installed one is used (Vela Maps if
  * it's there), and the test pattern if there are none.
@@ -32,6 +33,7 @@ object HostSettings {
     private const val KEY_MODE = "dashboard_mode"
     private const val KEY_PORTRAIT_PLAYER = "portrait_player_size"
     private const val KEY_MEDIA_APP = "media_app"
+    private const val KEY_THEME = "car_theme"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -69,6 +71,14 @@ object HostSettings {
 
     fun savePortraitPlayerSize(context: Context, size: PortraitPlayerSize) {
         prefs(context).edit().putString(KEY_PORTRAIT_PLAYER, size.name).apply()
+    }
+
+    /** Day or night on the car screen; automatic (the car's light sensor) unless the user picked otherwise. */
+    fun themeChoice(context: Context): ThemeChoice =
+        enumOrNull<ThemeChoice>(prefs(context).getString(KEY_THEME, null)) ?: ThemeChoice.AUTOMATIC
+
+    fun saveThemeChoice(context: Context, choice: ThemeChoice) {
+        prefs(context).edit().putString(KEY_THEME, choice.name).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */
