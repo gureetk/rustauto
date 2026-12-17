@@ -362,9 +362,12 @@ listener in `media/MediaWatcher.kt`.
   if the app keeps its notification up.
 - The banner (`BannerPlacement`, the design's option B, side by side): in
   the music player's place, so the map stays clear.
-  - Landscape split screen: a card on top of the Now Playing panel, with the
-    art and app name hidden; the song, progress and buttons stay under it. A
-    panel too short for both is covered whole.
+  - Landscape split screen: two cards in the player's place, 12 dp apart.
+    The banner on top (avatar with the app's badge, name and "Molly · now",
+    two lines of the message, a tonal Read pill and the accent Reply button),
+    and the music under it as a smaller card: 80 dp art beside the title,
+    the progress bar without times, and Previous, Play/Pause and Next along
+    its bottom. A place too short for both is covered whole by the banner.
   - Portrait split screen: the strip splits. The message on the left, the
     music on the right shrunk to its art, Play/Pause and Next.
   - Full screen: beside the mini player, which shrinks the same way, in its
@@ -372,14 +375,15 @@ listener in `media/MediaWatcher.kt`.
     corner the mini player setting names.
   - Over the full-screen music app: a row at the top right, over the app's
     header rather than the playback buttons.
-  It lasts 8 seconds (a blue line counts down, moved every video frame from
-  the clock rather than in steps), not counting while it's touched or
+  It lasts 8 seconds (a line along the card's top edge counts down, moved
+  every video frame from the clock rather than in steps), not counting while it's touched or
   reading. A tap on it opens the conversation and reads it
   aloud; its buttons read it aloud without opening, and reply. The dashboard
   is laid out with the shrunken player while it shows, so its buttons take
   the right taps, but the app's visible area is worked out without the
   banner: the map doesn't shift for a few seconds' message.
-- The panel (`MessageLayout`): where the Now Playing panel goes, wider (52%
+- The panel (`MessageLayout`): a widget card (28 dp corners, the theme's
+  surface) where the Now Playing panel goes, wider (52%
   of the space beside the rail, 340 to 520 dp) on a landscape screen, rising
   from the bottom over the strip (55%, 320 to 460 dp) on a portrait one, and
   floating over the map in full screen. It never covers the rail, and the
@@ -387,8 +391,8 @@ listener in `media/MediaWatcher.kt`.
   open, so the map centres beside it.
   - A conversation: back, picture with the app's badge, title, and "Reading
     aloud · Signal" while it reads; the newest messages that fit, three lines
-    each, the one being read outlined in blue; Read aloud (Stop while
-    reading), Reply, and Mark read when the app allows it.
+    each, the one being read outlined; Read aloud (Stop while reading),
+    Reply in the accent, and Mark read when the app allows it.
   - Replies: the phone's suggestions as chips, then the driver's quick
     replies (two columns on a wide panel). A tap shows the reply as sent
     with a three-second Undo; then it goes through the app's reply action
@@ -396,7 +400,7 @@ listener in `media/MediaWatcher.kt`.
     conversation is marked read, "Sent" shows, and the panel closes (back to
     the list when it was opened from there). Leaving the panel during the
     three seconds still sends it: only Undo stops it.
-  - The list, from the rail's messages button (with a blue unread count):
+  - The list, from the rail's messages button (with the unread badge):
     each unread conversation with its picture, count, newest message and
     time, and Mark all read.
 - Reading aloud (`MessageSpeaker`): the phone's text-to-speech with
