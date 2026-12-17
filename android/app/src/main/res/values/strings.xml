@@ -45,7 +45,8 @@
     <string name="host_settings_theme_automatic">Automatic\nFollows the car\'s headlights or light sensor, or this phone\'s dark theme if the car doesn\'t say</string>
     <string name="host_settings_theme_light">Light</string>
     <string name="host_settings_theme_dark">Dark</string>
-    <string name="host_settings_see_through">See-through turn card\nThe map shows through the turn card\'s background; the arrow and text stay solid</string>
+    <string name="host_settings_turn_opacity">Turn card opacity: %1$d%%\nBelow 100%% the map shows through the card; the arrow and text stay solid</string>
+    <string name="host_settings_player_opacity">Split-screen music player opacity: %1$d%%\nBelow 100%% the map shows through the card; the text and buttons stay solid</string>
     <string name="host_settings_player_heading">Mini player in full screen</string>
     <string name="host_settings_player_hint">Where the small music player floats over the map when the map is full screen. Choose Hidden for a car with its own media screen. Split screen always shows the music player (on the right, or along the bottom of a portrait screen).</string>
     <string name="host_settings_player_right">Right</string>

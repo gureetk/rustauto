@@ -70,8 +70,10 @@ data class DashboardFrame(
     val unread: Int = 0,
     /** The message panel is open: the messages button is lit. */
     val messagesOpen: Boolean = false,
-    /** The turn card's backgrounds are part transparent (a setting). */
-    val seeThroughTurnCard: Boolean = false,
+    /** How opaque the turn card's backgrounds are, 0 to 1 (a setting); the arrow and text always are. */
+    val turnCardOpacity: Float = 1f,
+    /** How opaque the split-screen player's background is, 0 to 1 (a setting); its text and buttons always are. */
+    val playerOpacity: Float = 1f,
     /** The phone's battery and signal, or null before they're read. */
     val status: PhoneStatus? = null,
     /** A message banner has the player's place: the player resizes in step with it coming and going. */
@@ -214,7 +216,7 @@ class DashboardPainter : CanvasLayer.Painter {
             drawRail(canvas, f)
             return
         }
-        f.navigation?.let { turnCards.draw(canvas, it, layout.nav, f.theme, f.seeThroughTurnCard) }
+        f.navigation?.let { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
         player(f, layout.player, SystemClock.uptimeMillis())?.let { slots ->
             if (!slots.mini || f.media != null) drawPlayer(canvas, f, slots)
         }
@@ -332,8 +334,11 @@ class DashboardPainter : CanvasLayer.Painter {
         fun sp(dp: Float): Float = layout.px(dp) * slots.scale
         val frameRect = rectOf(slots.frame)
         val corner = min(sp(slots.cornerDp), min(frameRect.width(), frameRect.height()) / 2f)
-        cards.shadow(canvas, frameRect, corner, f.theme, layout.px(1f))
-        backdrop.draw(canvas, media?.art, frameRect, corner)
+        // The split-screen card lets the map show through; the mini player stays solid.
+        val opacity = if (slots.mini) 1f else f.playerOpacity
+        // A see-through card has no shadow: it would show through as a dark smear.
+        if (opacity >= 1f) cards.shadow(canvas, frameRect, corner, f.theme, layout.px(1f))
+        backdrop.draw(canvas, media?.art, frameRect, corner, opacity)
         if (f.pressed == Control.OPEN_PLAYER) {
             fill.color = CarTheme.MUSIC_PRESSED
             canvas.drawRoundRect(frameRect, corner, corner, fill)

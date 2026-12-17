@@ -35,6 +35,12 @@ object HostSettings {
     private const val KEY_MEDIA_APP = "media_app"
     private const val KEY_THEME = "car_theme"
     private const val KEY_SEE_THROUGH = "see_through_turn_card"
+    private const val KEY_TURN_OPACITY = "turn_card_opacity"
+    private const val KEY_PLAYER_OPACITY = "player_opacity"
+    /** What the old see-through switch meant: about 55% opaque. */
+    private const val LEGACY_SEE_THROUGH_PERCENT = 55
+    const val MIN_OPACITY_PERCENT = 30
+    const val MAX_OPACITY_PERCENT = 100
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -82,12 +88,29 @@ object HostSettings {
         prefs(context).edit().putString(KEY_THEME, choice.name).apply()
     }
 
-    /** The turn card lets the map show through its background (off: solid). */
-    fun seeThroughTurnCard(context: Context): Boolean = prefs(context).getBoolean(KEY_SEE_THROUGH, false)
-
-    fun saveSeeThroughTurnCard(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean(KEY_SEE_THROUGH, on).apply()
+    /**
+     * How opaque the turn card's background is, in percent (100: solid, the
+     * map doesn't show through). Carries over the old see-through switch.
+     */
+    fun turnCardOpacity(context: Context): Int {
+        val prefs = prefs(context)
+        val legacy = if (prefs.getBoolean(KEY_SEE_THROUGH, false)) LEGACY_SEE_THROUGH_PERCENT else MAX_OPACITY_PERCENT
+        return clampOpacity(prefs.getInt(KEY_TURN_OPACITY, legacy))
     }
+
+    fun saveTurnCardOpacity(context: Context, percent: Int) {
+        prefs(context).edit().putInt(KEY_TURN_OPACITY, clampOpacity(percent)).apply()
+    }
+
+    /** How opaque the split-screen music player's background is, in percent. */
+    fun playerOpacity(context: Context): Int =
+        clampOpacity(prefs(context).getInt(KEY_PLAYER_OPACITY, MAX_OPACITY_PERCENT))
+
+    fun savePlayerOpacity(context: Context, percent: Int) {
+        prefs(context).edit().putInt(KEY_PLAYER_OPACITY, clampOpacity(percent)).apply()
+    }
+
+    private fun clampOpacity(percent: Int) = percent.coerceIn(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT)
 
     /** Split or full screen, as the driver last left it on the car screen. */
     fun dashboardMode(context: Context): DashboardMode =

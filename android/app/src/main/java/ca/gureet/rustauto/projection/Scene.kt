@@ -212,7 +212,8 @@ class CarAppScene(
     /** Day or night as the car last reported it; null until it does (or if it never will). */
     private var carNight: Boolean? = null
     private val themeChoice = HostSettings.themeChoice(context)
-    private val seeThroughTurnCard = HostSettings.seeThroughTurnCard(context)
+    private val turnCardOpacity = HostSettings.turnCardOpacity(context) / 100f
+    private val playerOpacity = HostSettings.playerOpacity(context) / 100f
     private var theme = CarTheme.of(isNight())
 
     init {
@@ -643,7 +644,8 @@ class CarAppScene(
                 mediaAccess = mediaAccess,
                 clock = clock(),
                 status = phoneStatus,
-                seeThroughTurnCard = seeThroughTurnCard,
+                turnCardOpacity = turnCardOpacity,
+                playerOpacity = playerOpacity,
                 pressed = touch.pressed,
                 mediaOpen = mediaScreen.isOpen,
                 unread = messages.unreadCount,

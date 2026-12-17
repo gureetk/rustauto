@@ -16,6 +16,7 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -143,9 +144,16 @@ class HostSettingsActivity : AppCompatActivity() {
                 HostSettings.saveThemeChoice(this, choice)
             })
         }
-        content.addView(switch(R.string.host_settings_see_through, HostSettings.seeThroughTurnCard(this)) {
-            HostSettings.saveSeeThroughTurnCard(this, it)
-        })
+        content.addView(
+            opacitySlider(R.string.host_settings_turn_opacity, HostSettings.turnCardOpacity(this)) {
+                HostSettings.saveTurnCardOpacity(this, it)
+            },
+        )
+        content.addView(
+            opacitySlider(R.string.host_settings_player_opacity, HostSettings.playerOpacity(this)) {
+                HostSettings.savePlayerOpacity(this, it)
+            },
+        )
     }
 
     private fun addPlayerSection(content: LinearLayout) {
@@ -370,6 +378,37 @@ class HostSettingsActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, nowChecked -> if (nowChecked) onChosen() }
         }
 
+    /** A label with the percentage, over a slider in steps of five from the lowest opacity to solid. */
+    private fun opacitySlider(res: Int, percent: Int, onChanged: (Int) -> Unit): LinearLayout {
+        val min = HostSettings.MIN_OPACITY_PERCENT
+        val label = TextView(this).apply { textSize = 16f }
+        fun show(value: Int) {
+            label.text = getString(res, value)
+        }
+        show(percent)
+        val bar = SeekBar(this).apply {
+            max = (HostSettings.MAX_OPACITY_PERCENT - min) / OPACITY_STEP
+            progress = (percent - min) / OPACITY_STEP
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar, progress: Int, fromUser: Boolean) {
+                    show(min + progress * OPACITY_STEP)
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar) = Unit
+
+                override fun onStopTrackingTouch(bar: SeekBar) {
+                    onChanged(min + bar.progress * OPACITY_STEP)
+                }
+            })
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad / 2, pad / 2, 0, pad / 2)
+            addView(label)
+            addView(bar)
+        }
+    }
+
     private fun switch(res: Int, checked: Boolean, onChanged: (Boolean) -> Unit): SwitchCompat =
         switch(getString(res), checked, onChanged)
 
@@ -404,5 +443,6 @@ class HostSettingsActivity : AppCompatActivity() {
     private companion object {
         /** Quick replies are short; this keeps one to a line or two on the car screen. */
         const val MAX_REPLY_LENGTH = 80
+        const val OPACITY_STEP = 5
     }
 }
