@@ -54,78 +54,112 @@ class TemplateLayoutTest {
         obstacles: List<PixelRect> = emptyList(),
         state: TemplateState = TemplateState(),
         toast: String? = null,
-    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast)
+        appName: String? = null,
+    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast, appName)
 
     @Test
-    fun landingStripFitsWithTitlesInTheTopRight() {
-        val l = layout(landing)
-        assertEquals(4, l.strip.size)
-        assertTrue(l.strip.first().showTitle)
-        assertTrue(l.strip.drop(1).none { it.showTitle })
-        // Right-aligned with the map's margin, all on one row.
-        assertEquals(fullMap.right - 8, l.strip.last().rect.right)
-        assertTrue(l.strip.all { it.rect.top == 8 && it.rect.height == 48 })
+    fun landingGetsASearchCardInTheTopLeft() {
+        val l = layout(landing, appName = "Vela Maps")
+        val card = assertNotNullAndGet(l.actionCard)
+        // 12 dp from the map's edges, 300 dp wide: padding, the search box, then the chips.
+        assertEquals(PixelRect(88, 12, 300, 8 + 56 + 8 + 48 + 8), card)
+        val search = assertNotNullAndGet(l.searchAction)
+        assertEquals(0, search.action.handle)
+        assertEquals(PixelRect(96, 20, 284, 56), search.rect)
+        assertEquals("Search Vela Maps", l.searchHint)
+        // Vela's other three actions are icons, so round chips in a row under the box.
+        assertEquals(listOf(1, 2, 3), l.strip.map { it.action.handle })
+        assertEquals(listOf(96, 152, 208), l.strip.map { it.rect.left })
+        assertTrue(l.strip.all { it.rect.top == 84 && it.rect.width == 48 && it.rect.height == 48 && !it.showTitle })
+        // It covers the map like a card, and its parts take taps.
+        assertEquals(card, l.covered)
+        assertEquals(TemplateTarget.Button(search.action), l.hitTest(search.rect.left + 30, search.rect.top + 10))
+        assertEquals(TemplateTarget.Surface, l.hitTest(card.right - 10, card.bottom - 10))
         assertNull(l.card)
         assertNull(l.panel)
     }
 
     @Test
-    fun mapButtonsStackAtTheBottomRight() {
+    fun searchCardChipsShowTheirTitlesWhenTheyFit() {
+        val screen = landing.copy(actions = listOf(custom(0, "Search"), custom(1, "Saved"), custom(2, "Settings")))
+        val l = layout(screen)
+        // Without the app's name, the box says what the action says.
+        assertEquals("Search", l.searchHint)
+        assertTrue(l.strip.all { it.showTitle })
+        assertTrue(l.strip.all { it.rect.right <= l.actionCard!!.right - 8 })
+        // Without a search action, every action is a chip.
+        val noSearch = layout(landing.copy(actions = listOf(custom(1, "Saved"), custom(2))))
+        assertNull(noSearch.searchAction)
+        assertEquals(2, noSearch.strip.size)
+        assertEquals(PixelRect(88, 12, 300, 8 + 48 + 8), noSearch.actionCard)
+    }
+
+    @Test
+    fun mapButtonsAreOnePillInTheTopRight() {
         val l = layout(landing)
-        assertEquals(3, l.mapStrip.size)
-        assertEquals(480 - 8, l.mapStrip.last().rect.bottom)
-        assertTrue(l.mapStrip.all { it.rect.right == fullMap.right - 8 })
-        // In the app's order, top to bottom.
+        val pill = assertNotNullAndGet(l.mapPill)
+        assertEquals(PixelRect(fullMap.right - 12 - 56, 12, 56, 3 * 56), pill)
+        // In the app's order, top to bottom, touching.
         assertEquals(listOf(4, 5, 6), l.mapStrip.map { it.action.handle })
+        assertEquals(listOf(12, 68, 124), l.mapStrip.map { it.rect.top })
+        assertTrue(l.mapStrip.all { it.rect.left == pill.left && it.rect.width == 56 })
     }
 
     @Test
-    fun mapButtonsStayAboveAMiniPlayerInTheirCorner() {
-        val mini = PixelRect(456, 400, 336, 72)
-        val l = layout(landing, obstacles = listOf(mini))
-        assertEquals(mini.top - 8, l.mapStrip.last().rect.bottom)
+    fun mapButtonsStopAboveACardUnderThem() {
+        val card = PixelRect(600, 150, 190, 72)
+        val l = layout(landing, obstacles = listOf(card))
+        // 150 - 12 - 12 = 126 px: two buttons.
+        assertEquals(2, l.mapStrip.size)
+        assertEquals(2 * 56, l.mapPill?.height)
     }
 
     @Test
-    fun stripDropsTitlesThenStacksWhenTheTurnCardLeavesNoRoom() {
+    fun whileNavigatingTheStripStacksInAPillWhenTheTurnCardLeavesNoRoom() {
         // Split screen with a compact turn card in the top left.
-        val card = PixelRect(84, 8, 231, 200)
+        val card = PixelRect(84, 12, 231, 200)
         val l = layout(landing, area = splitMap, obstacles = listOf(card))
-        // 531 - 8 - (315 + 8) = 200 px: too narrow for four buttons in a row.
+        assertNull(l.actionCard)
+        // 519 - (315 + 12) = 192 px: too narrow for four buttons in a row.
         assertEquals(4, l.strip.size)
         val xs = l.strip.map { it.rect.left }.toSet()
         assertEquals(1, xs.size)
         assertTrue(l.strip.none { it.showTitle })
+        assertEquals(PixelRect(531 - 12 - 56, 12, 56, 4 * 56), l.stripPill)
         // The map buttons go below the stacked strip, as many as fit.
         val stripBottom = l.strip.maxOf { it.rect.bottom }
-        assertTrue(l.mapStrip.all { it.rect.top >= stripBottom })
+        assertEquals(stripBottom + 12, l.mapPill?.top)
+        assertEquals(3, l.mapStrip.size)
     }
 
     @Test
-    fun stripWithoutTitlesWhenOnlyIconsFit() {
-        val card = PixelRect(84, 8, 231, 200)
+    fun whileNavigatingTheStripIsARowWhenIconsFit() {
+        val card = PixelRect(84, 12, 231, 200)
         val wide = PixelRect(76, 0, 520, 480)
         val l = layout(landing, area = wide, obstacles = listOf(card))
-        // 596 - 8 - 323 = 265 px: four round buttons (4 x 48 + 3 x 8 = 216) fit; with "Search" titled (291) they don't.
-        assertEquals(setOf(8), l.strip.map { it.rect.top }.toSet())
+        // 584 - 327 = 257 px: four round buttons (4 x 56 + 3 x 8 = 248) fit; with "Search" titled (315) they don't.
+        assertEquals(setOf(12), l.strip.map { it.rect.top }.toSet())
         assertTrue(l.strip.none { it.showTitle })
+        assertNull(l.stripPill)
+        assertEquals(12 + 56 + 12, l.mapPill?.top)
     }
 
     @Test
     fun placeListGetsACardOnTheLeftAndStripsBesideIt() {
         val l = layout(placeList(6))
         val card = assertNotNullAndGet(l.card)
-        assertEquals(84, card.left)
-        assertEquals(8, card.top)
+        assertEquals(88, card.left)
+        assertEquals(12, card.top)
         // 42% of 724 px, between 250 and 400 dp.
         assertEquals(304, card.width)
         // As tall as its header and six rows of 66 px.
-        assertEquals(8 + 56 + 6 * 66, card.bottom)
+        assertEquals(12 + 56 + 6 * 66, card.bottom)
         assertEquals(card, l.covered)
         val header = assertNotNullAndGet(l.header)
         assertEquals(56, header.rect.height)
         assertEquals(ActionKind.APP_ICON, header.start?.action?.kind)
-        assertTrue(l.strip.all { it.rect.left >= card.right + 8 })
+        assertTrue(l.strip.all { it.rect.left >= card.right + 12 })
+        assertNull(l.actionCard)
         assertEquals(6, l.rows.size)
         assertTrue(l.rows.all { it.rect.left == card.left && it.rect.width == card.width })
     }
@@ -161,7 +195,7 @@ class TemplateLayoutTest {
     @Test
     fun cardIsOnlyAsTallAsItsRows() {
         val l = layout(placeList(2))
-        assertEquals(8 + 56 + 2 * 66, l.card?.bottom)
+        assertEquals(12 + 56 + 2 * 66, l.card?.bottom)
         assertEquals(0, l.maxScroll)
     }
 
@@ -177,10 +211,10 @@ class TemplateLayoutTest {
         // Header 48 px and six rows of 57 px: the map keeps its bottom 82 px too.
         assertEquals(48, l.header?.rect?.height)
         assertEquals(57, l.rows.first().rect.height)
-        assertEquals(8 + 48 + 6 * 57, card.bottom)
+        assertEquals(12 + 48 + 6 * 57, card.bottom)
         // The strips beside it stay full size.
-        assertTrue(l.strip.all { it.rect.height == 48 && it.rect.left >= card.right + 8 })
-        assertTrue(l.mapStrip.all { it.rect.height == 48 })
+        assertTrue(l.strip.all { it.rect.height == 56 && it.rect.left >= card.right + 12 })
+        assertTrue(l.mapStrip.all { it.rect.height == 56 })
     }
 
     @Test
@@ -192,14 +226,14 @@ class TemplateLayoutTest {
     @Test
     fun loadingCardLeavesRoomForTheSpinner() {
         val l = layout(placeList(0).copy(loading = true))
-        assertEquals(8 + 56 + 120, l.card?.bottom)
+        assertEquals(12 + 56 + 120, l.card?.bottom)
     }
 
     @Test
     fun cardStopsAboveAMiniPlayerOnItsSide() {
         val mini = PixelRect(84, 400, 336, 72)
         val l = layout(placeList(10), obstacles = listOf(mini))
-        assertEquals(mini.top - 8, l.card?.bottom)
+        assertEquals(mini.top - 12, l.card?.bottom)
         assertTrue(l.maxScroll > 0)
     }
 
@@ -264,7 +298,7 @@ class TemplateLayoutTest {
         val l = layout(screen, state = TemplateState(selected = 2))
         val button = l.buttons.single()
         val card = l.card!!
-        assertEquals(card.bottom - 8, button.rect.bottom)
+        assertEquals(card.bottom - 12, button.rect.bottom)
         assertTrue(l.content!!.bottom <= button.rect.top)
         assertEquals(2, l.selected)
     }
@@ -279,7 +313,8 @@ class TemplateLayoutTest {
             list = ScreenList(rows(6, texts = 0)),
         )
         val l = layout(screen)
-        assertEquals(fullMap, l.panel)
+        // A widget card 12 dp inside the map.
+        assertEquals(PixelRect(88, 12, 700, 456), l.panel)
         assertNull(l.covered)
         val header = l.header!!
         assertEquals(64, header.rect.height)
@@ -324,7 +359,9 @@ class TemplateLayoutTest {
 
         val open = layout(screen, state = TemplateState(keyboard = true))
         val kb = open.keyboard!!
-        assertEquals(480, kb.bottom)
+        // Inside the panel card, 12 dp from its edges.
+        assertEquals(480 - 12 - 12, kb.bottom)
+        assertEquals(open.panel!!.left + 12, kb.left)
         assertTrue(kb.height <= (480 * Keyboard.MAX_HEIGHT_FRACTION).toInt() + 1)
         assertEquals(open.content!!.bottom, kb.top)
         val q = open.keys.first { it.key == Key.Text("q") }

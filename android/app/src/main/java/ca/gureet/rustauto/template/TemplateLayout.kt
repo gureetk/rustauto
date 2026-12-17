@@ -57,17 +57,22 @@ sealed interface TemplateTarget {
  * the visible area, inside [area]: the part of rustauto's dashboard that
  * shows the map.
  *
- * Follows Android Auto's layout for each kind of template:
+ * Follows Android Auto's layout for each kind of template, as floating
+ * widget cards 12 dp from the map's edges and from rustauto's own cards:
  *
- * - [ScreenKind.MAP]: the action strip in the map's top-right corner (titles
+ * - [ScreenKind.MAP]: with no turn card, the action strip becomes a card in
+ *   the map's top-left corner (the design's search card): the app's Search
+ *   action as a search box, and its other actions as chips under it. While
+ *   navigating, the strip is a row of pills in the top-right corner (titles
  *   dropped, then stacked down the right side, if the turn card leaves no
- *   room) and the map buttons stacked at the bottom right.
- * - [ScreenKind.MAP_WITH_CARD]: the same, plus a card on the left of the map
- *   with the app's header, its list and its buttons (a place list, a route
- *   preview). The card is reported to the app as covered, so the map centres
- *   beside it.
- * - [ScreenKind.FULL]: a panel over the whole map with the header (back,
- *   title, the action strip at its end), the list or message, and the
+ *   room). The map buttons are one vertical pill in the top-right corner,
+ *   under the strip.
+ * - [ScreenKind.MAP_WITH_CARD]: a card on the left of the map with the app's
+ *   header, its list and its buttons (a place list, a route preview), and
+ *   the strip and map buttons beside it on the right. The card is reported
+ *   to the app as covered, so the map centres beside it.
+ * - [ScreenKind.FULL]: a panel card over the whole map with the header
+ *   (back, title, the action strip at its end), the list or message, and the
  *   buttons. Search screens put a search box in the header and open
  *   rustauto's keyboard ([Keyboard]) at the bottom.
  *
@@ -91,10 +96,20 @@ data class TemplateLayout(
      */
     val contentScale: Float,
     val kind: ScreenKind,
-    /** The opaque panel behind a full-screen template. */
+    /** The opaque panel card behind a full-screen template. */
     val panel: PixelRect?,
     /** The card over the map's left side. */
     val card: PixelRect?,
+    /** The search card holding the action strip on a map screen with no turn card; [strip] is its chips. */
+    val actionCard: PixelRect? = null,
+    /** The app's Search action, drawn as a search box at the top of [actionCard]. */
+    val searchAction: ButtonSlot? = null,
+    /** The words in that search box ("Search Vela Maps"). */
+    val searchHint: String? = null,
+    /** The pill card holding the map buttons. */
+    val mapPill: PixelRect? = null,
+    /** The pill card holding the strip's icons when they're stacked down the right side. */
+    val stripPill: PixelRect? = null,
     val header: HeaderSlots?,
     val searchBox: PixelRect?,
     /** Where the rows, the message or the loading spinner go; rows are clipped to it. */
@@ -118,7 +133,7 @@ data class TemplateLayout(
     fun forContent(): TemplateLayout = if (contentScale == scale) this else copy(scale = contentScale)
 
     /** The part of the map this screen covers with content, for the app's visible area. */
-    val covered: PixelRect? get() = card
+    val covered: PixelRect? get() = card ?: actionCard
 
     /** The tappable thing under ([x], [y]), [TemplateTarget.Surface] for a card or panel, or null for the map. */
     fun hitTest(x: Int, y: Int): TemplateTarget? {
@@ -133,15 +148,16 @@ data class TemplateLayout(
         }
         nearest(buttons, x, y, 0)?.let { return TemplateTarget.Button(it.action) }
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        nearest(strip + mapStrip, x, y, slop)?.let { return TemplateTarget.Button(it.action) }
+        nearest(listOfNotNull(searchAction) + strip + mapStrip, x, y, slop)?.let { return TemplateTarget.Button(it.action) }
         val content = content
         if (content != null && contains(content, x, y, 0)) {
             rows.firstOrNull { contains(it.rect, x, y, 0) }?.let { slot ->
                 return if (slot.tappable) TemplateTarget.Row(slot.row) else TemplateTarget.Surface
             }
         }
-        if (panel != null && contains(panel, x, y, 0)) return TemplateTarget.Surface
-        if (card != null && contains(card, x, y, 0)) return TemplateTarget.Surface
+        for (surface in listOfNotNull(panel, card, actionCard, mapPill, stripPill)) {
+            if (contains(surface, x, y, 0)) return TemplateTarget.Surface
+        }
         return null
     }
 
@@ -160,10 +176,11 @@ data class TemplateLayout(
     }
 
     companion object {
-        const val MARGIN_DP = 8f
+        /** Between the widgets, and between them and the screen's edges. */
+        const val MARGIN_DP = 12f
         const val TOUCH_SLOP_DP = 8f
 
-        const val MAP_BUTTON_DP = 48f
+        const val MAP_BUTTON_DP = 56f
         const val STRIP_GAP_DP = 8f
         const val PILL_PADDING_DP = 16f
         const val PILL_ICON_DP = 24f
@@ -173,6 +190,16 @@ data class TemplateLayout(
 
         /** Android Auto shows at most four actions in a strip. */
         const val MAX_STRIP_ACTIONS = 4
+
+        /** The search card: its width, padding, search box and chips. */
+        const val SEARCH_CARD_DP = 300f
+        const val SEARCH_CARD_PADDING_DP = 8f
+        const val SEARCH_BOX_DP = 56f
+        const val CHIP_DP = 48f
+        const val CHIP_PADDING_DP = 12f
+        const val CHIP_ICON_DP = 20f
+        const val CHIP_ICON_GAP_DP = 6f
+        const val CHIP_TEXT_DP = 16f
 
         const val CARD_FRACTION = 0.42f
         const val CARD_MIN_DP = 250f
@@ -238,6 +265,9 @@ data class TemplateLayout(
         /** Whether a row leaves room for an image at its start. */
         fun hasImage(row: ScreenRow): Boolean = row.image != null || row.marker != null
 
+        /** The action strip's search action, by its title: Vela's is "Search". */
+        fun isSearch(action: ScreenAction): Boolean = action.title?.contains("search", ignoreCase = true) == true
+
         /**
          * How much smaller than the UI scale a card's contents are drawn on a
          * map [area] at [density] pixels per dp: 1 on a map of at least
@@ -256,6 +286,7 @@ data class TemplateLayout(
          * [scale]. [obstacles] are rustauto's own cards over the map (the
          * turn card, the mini player), which the strips and the card keep
          * clear of. [toast] is the app's toast text, if one is showing.
+         * [appName] goes in the search card's box ("Search Vela Maps").
          */
         fun compute(
             screen: CarScreen,
@@ -266,12 +297,13 @@ data class TemplateLayout(
             state: TemplateState,
             measure: TextMeasure,
             toast: String? = null,
+            appName: String? = null,
         ): TemplateLayout {
             val d = density.coerceAtLeast(0.1f)
             val s = scale.coerceAtLeast(0.1f)
             // Full screens have the whole map; only a card beside the map shrinks.
             val content = if (screen.kind == ScreenKind.MAP_WITH_CARD) s * compactFactor(area, d) else s
-            val b = Builder(screen, area, d, s, content, obstacles, state, measure)
+            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName)
             when (screen.kind) {
                 ScreenKind.FULL -> b.full()
                 ScreenKind.MAP_WITH_CARD -> b.mapWithCard()
@@ -302,9 +334,15 @@ data class TemplateLayout(
         val obstacles: List<PixelRect>,
         val state: TemplateState,
         val measure: TextMeasure,
+        val appName: String?,
     ) {
         var panel: PixelRect? = null
         var card: PixelRect? = null
+        var actionCard: PixelRect? = null
+        var searchAction: ButtonSlot? = null
+        var searchHint: String? = null
+        var mapPill: PixelRect? = null
+        var stripPill: PixelRect? = null
         var header: HeaderSlots? = null
         var searchBox: PixelRect? = null
         var content: PixelRect? = null
@@ -334,6 +372,11 @@ data class TemplateLayout(
             kind = screen.kind,
             panel = panel,
             card = card,
+            actionCard = actionCard,
+            searchAction = searchAction,
+            searchHint = searchHint,
+            mapPill = mapPill,
+            stripPill = stripPill,
             header = header,
             searchBox = searchBox,
             content = content,
@@ -351,10 +394,16 @@ data class TemplateLayout(
 
         /** Lists, search, messages: a panel over the whole map. */
         fun full() {
-            panel = area
-            val columnWidth = min(area.width, px(CONTENT_MAX_DP)).coerceAtLeast(1)
-            val column = PixelRect(area.left + (area.width - columnWidth) / 2, area.top, columnWidth, area.height)
-            val headerHeight = px(FULL_HEADER_DP).coerceAtMost(area.height / 3).coerceAtLeast(1)
+            val frame = PixelRect(
+                area.left + margin,
+                area.top + margin,
+                (area.width - 2 * margin).coerceAtLeast(1),
+                (area.height - 2 * margin).coerceAtLeast(1),
+            )
+            panel = frame
+            val columnWidth = min(frame.width, px(CONTENT_MAX_DP)).coerceAtLeast(1)
+            val column = PixelRect(frame.left + (frame.width - columnWidth) / 2, frame.top, columnWidth, frame.height)
+            val headerHeight = px(FULL_HEADER_DP).coerceAtMost(frame.height / 3).coerceAtLeast(1)
             val search = screen.search
             header = header(
                 PixelRect(column.left, column.top, column.width, headerHeight),
@@ -363,10 +412,11 @@ data class TemplateLayout(
                 search = search != null,
             )
 
-            var bottom = area.bottom
+            var bottom = frame.bottom
             if (search != null && state.keyboard) {
-                val height = Keyboard.height(area.height - headerHeight, density, scale)
-                val kb = PixelRect(area.left, area.bottom - height, area.width, height)
+                // Inset so the corner keys stay inside the panel's rounded corners.
+                val height = Keyboard.height(frame.height - headerHeight - margin, density, scale)
+                val kb = PixelRect(frame.left + margin, frame.bottom - margin - height, (frame.width - 2 * margin).coerceAtLeast(1), height)
                 keyboard = kb
                 keys = Keyboard.keys(kb, state.numbers, density, scale)
                 bottom = kb.top
@@ -426,13 +476,79 @@ data class TemplateLayout(
             }
         }
 
-        /** The navigation template: only strips over the map. */
+        /**
+         * The navigation template: the search card in the top-left corner
+         * when there's no turn card there, else the strip in the top right;
+         * the map buttons in the top right either way.
+         */
         fun map() {
             val band = PixelRect(area.left, area.top, area.width, margin + button + margin)
-            val leftLimit = obstacles
-                .filter { it.top < band.bottom && it.bottom > band.top }
-                .maxOfOrNull { it.right + margin } ?: (area.left + margin)
+            val inBand = obstacles.filter { it.top < band.bottom && it.bottom > band.top }
+            if (inBand.isEmpty() && searchCard()) {
+                mapButtons(area.top + margin)
+                return
+            }
+            val leftLimit = inBand.maxOfOrNull { it.right + margin } ?: (area.left + margin)
             strips(leftLimit)
+        }
+
+        /**
+         * The action strip as a card in the map's top-left corner: the
+         * Search action as a search box, the others as chips under it
+         * (titled if they all fit, else icons). False when there's nothing
+         * to put in it.
+         */
+        fun searchCard(): Boolean {
+            val actions = screen.actions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
+            if (actions.isEmpty()) return false
+            val search = actions.firstOrNull { isSearch(it) }
+            val chips = actions.filter { it !== search }
+            val left = area.left + margin
+            val top = area.top + margin
+            val width = px(SEARCH_CARD_DP)
+                .coerceAtMost(area.width - 3 * margin - button)
+                .coerceAtLeast(1)
+            val pad = px(SEARCH_CARD_PADDING_DP)
+            val inner = (width - 2 * pad).coerceAtLeast(1)
+            var y = top + pad
+            if (search != null) {
+                val box = PixelRect(left + pad, y, inner, px(SEARCH_BOX_DP))
+                searchAction = ButtonSlot(search, box, showTitle = true)
+                searchHint = if (appName.isNullOrBlank() || !search.title.equals("Search", ignoreCase = true)) {
+                    search.title
+                } else {
+                    "Search $appName"
+                }
+                y = box.bottom + px(STRIP_GAP_DP)
+            }
+            if (chips.isNotEmpty()) {
+                val height = px(CHIP_DP)
+                val titled = chips.map { chipWidth(it, withTitle = true) }
+                val icons = chips.map { chipWidth(it, withTitle = false) }
+                fun total(widths: List<Int>) = widths.sum() + (widths.size - 1) * gap
+                val withTitles = total(titled) <= inner
+                val widths = if (withTitles) titled else icons
+                var x = left + pad
+                strip = chips.mapIndexedNotNull { i, action ->
+                    if (x + widths[i] > left + pad + inner) return@mapIndexedNotNull null
+                    val showTitle = !action.title.isNullOrEmpty() && (withTitles || action.icon == null)
+                    ButtonSlot(action, PixelRect(x, y, widths[i], height), showTitle).also { x += widths[i] + gap }
+                }
+                y += height + px(STRIP_GAP_DP)
+            }
+            val bottom = y - px(STRIP_GAP_DP) + pad
+            actionCard = PixelRect(left, top, width, bottom - top)
+            return true
+        }
+
+        /** A chip's width: a pill with its icon and title, or a circle for the icon alone. */
+        fun chipWidth(action: ScreenAction, withTitle: Boolean): Int {
+            val round = px(CHIP_DP)
+            val title = action.title
+            if (title.isNullOrEmpty() || (!withTitle && action.icon != null)) return round
+            val icon = if (action.icon != null) px(CHIP_ICON_DP) + px(CHIP_ICON_GAP_DP) else 0
+            val text = measure.width(title, px(CHIP_TEXT_DP).toFloat()).roundToInt()
+            return (2 * px(CHIP_PADDING_DP) + icon + text).coerceIn(round, px(PILL_MAX_DP))
         }
 
         /**
@@ -518,9 +634,8 @@ data class TemplateLayout(
         /**
          * The action strip and the map buttons. The strip goes in the map's
          * top-right corner, right of [leftLimit]; if it doesn't fit there
-         * even without titles, it's stacked down the right side instead. The
-         * map buttons stack up from the bottom right, above any of rustauto's
-         * cards in that corner.
+         * even without titles, its icons are stacked in a pill down the right
+         * side instead. The map buttons go under it.
          */
         fun strips(leftLimit: Int) {
             val actions = screen.actions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
@@ -543,29 +658,40 @@ data class TemplateLayout(
                         ButtonSlot(action, PixelRect(x, top, widths[i], button), showTitle(action)).also { x += widths[i] + gap }
                     }
                 } else {
+                    // One pill like the map buttons'; a title-only action keeps its own pill to the left.
                     var y = top
                     actions.mapIndexed { i, action ->
                         ButtonSlot(action, PixelRect(right - widths[i], y, widths[i], button), showTitle(action))
-                            .also { y += button + gap }
-                    }
+                            .also { y += button }
+                    }.also { stripPill = PixelRect(right - button, top, button, y - top) }
                 }
                 stripBottom = strip.maxOf { it.rect.bottom }
             }
 
+            mapButtons(if (strip.isEmpty()) top else stripBottom + margin)
+        }
+
+        /**
+         * The map buttons, one pill down the map's right edge from [top],
+         * as many as fit above the bottom (and any of rustauto's cards
+         * there).
+         */
+        fun mapButtons(top: Int) {
             val mapActions = screen.mapActions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
             if (mapActions.isEmpty()) return
+            val right = area.right - margin
             val column = PixelRect(right - button, area.top, button, area.height)
             var bottom = area.bottom - margin
             for (o in obstacles) {
                 val overlaps = o.left < column.right && o.right > column.left
-                if (overlaps && o.top > area.top + area.height / 3) bottom = min(bottom, o.top - margin)
+                if (overlaps && o.top > top) bottom = min(bottom, o.top - margin)
             }
-            val topLimit = if (strip.isEmpty()) top else stripBottom + margin
-            var count = mapActions.size
-            while (count > 0 && bottom - count * button - (count - 1) * gap < topLimit) count--
-            var y = bottom - count * button - (count - 1).coerceAtLeast(0) * gap
+            val count = ((bottom - top) / button).coerceIn(0, mapActions.size)
+            if (count == 0) return
+            mapPill = PixelRect(column.left, top, button, count * button)
+            var y = top
             mapStrip = mapActions.take(count).map { action ->
-                ButtonSlot(action, PixelRect(column.left, y, button, button), showTitle = false).also { y += button + gap }
+                ButtonSlot(action, PixelRect(column.left, y, button, button), showTitle = false).also { y += button }
             }
         }
 
