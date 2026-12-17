@@ -35,6 +35,7 @@ object HostSettings {
     private const val KEY_MEDIA_APP = "media_app"
     private const val KEY_THEME = "car_theme"
     private const val KEY_SEE_THROUGH = "see_through_turn_card"
+    private const val KEY_VOICE = "voice_button"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -87,6 +88,13 @@ object HostSettings {
 
     fun saveSeeThroughTurnCard(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_SEE_THROUGH, on).apply()
+    }
+
+    /** The rail's voice assistant button; off unless the user turns it on. */
+    fun voiceButton(context: Context): Boolean = prefs(context).getBoolean(KEY_VOICE, false)
+
+    fun saveVoiceButton(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_VOICE, on).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */

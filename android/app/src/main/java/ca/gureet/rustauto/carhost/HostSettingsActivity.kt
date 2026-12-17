@@ -73,6 +73,7 @@ class HostSettingsActivity : AppCompatActivity() {
 
         addNavigationSection(content)
         addThemeSection(content)
+        addVoiceSection(content)
         addPlayerSection(content)
         addPortraitPlayerSection(content)
         addMessagesSection(content)
@@ -146,6 +147,15 @@ class HostSettingsActivity : AppCompatActivity() {
         content.addView(switch(R.string.host_settings_see_through, HostSettings.seeThroughTurnCard(this)) {
             HostSettings.saveSeeThroughTurnCard(this, it)
         })
+    }
+
+    private fun addVoiceSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_voice_heading))
+        val available = VoiceAssistant.available(this)
+        content.addView(hint(if (available) R.string.host_settings_voice_hint else R.string.host_settings_voice_unavailable))
+        content.addView(switch(R.string.host_settings_voice_button, available && HostSettings.voiceButton(this)) {
+            HostSettings.saveVoiceButton(this, it)
+        }.apply { isEnabled = available })
     }
 
     private fun addPlayerSection(content: LinearLayout) {

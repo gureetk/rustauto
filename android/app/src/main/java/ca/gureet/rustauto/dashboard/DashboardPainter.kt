@@ -278,6 +278,11 @@ class DashboardPainter : CanvasLayer.Painter {
                     val icon = if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                     drawIcon(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
                 }
+                Control.VOICE -> {
+                    fill.color = theme.surfaceTonal
+                    canvas.drawCircle(cx, cy, appIcon / 2f, fill)
+                    drawIcon(canvas, Icon.MIC, cx, cy, appIcon * 0.55f, theme.onSurface)
+                }
                 Control.EXIT -> drawIcon(canvas, Icon.EXIT, cx, cy, layout.px(26f), theme.onSurface)
                 Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER, Control.END_NAVIGATION -> continue
             }
@@ -623,6 +628,11 @@ class DashboardPainter : CanvasLayer.Painter {
         SPLIT("M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM15 5v14", filled = false),
         EXIT("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9", filled = false),
         MESSAGES("M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-8.5L5 21v-3.5a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z", filled = true),
+        MIC(
+            "M12 3a3 3 0 0 0 -3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0 -3 -3z" +
+                "M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6",
+            filled = false,
+        ),
         PLAY("M8 5.5v13l11-6.5z", filled = true),
         PAUSE("M7 5h4v14H7zM13 5h4v14h-4z", filled = true),
         NEXT("M6 5l9 7-9 7zM17 5h2v14h-2z", filled = true),
