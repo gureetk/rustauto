@@ -358,6 +358,9 @@ Background in
 
 1. In rustauto, tap **Car screen settings** and set **Car screen theme** to
    Automatic (follows the car, then the phone's dark theme), Light or Dark.
+   **See-through turn card** under it lets the map show through the turn
+   card's background (off by default). The rail shows the phone's battery
+   and Wi-Fi or mobile signal under the clock.
 2. Play music on the phone, start desk mode and the DHU as above, once with
    no config (800x480), once with [`dhu/portrait.ini`](dhu/portrait.ini) and
    once with [`dhu/wide.ini`](dhu/wide.ini):

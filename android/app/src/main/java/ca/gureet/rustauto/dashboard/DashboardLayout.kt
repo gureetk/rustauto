@@ -243,7 +243,8 @@ data class DashboardLayout(
         const val RAIL_GAP_DP = 8f
         /** From the pill's ends to the clock and the last button; (72 - 56) / 2, as on its sides. */
         const val RAIL_PADDING_DP = 8f
-        const val CLOCK_DP = 48f
+        /** The clock with the phone's signal and battery under it. */
+        const val CLOCK_DP = 60f
         const val CLOCK_WIDTH_PORTRAIT_DP = 64f
 
         /** From the screen's edges to the widgets, and between widgets. */
@@ -619,8 +620,9 @@ data class DashboardLayout(
          * The clock and buttons: the navigation app, music and messages after
          * the clock, the split/full toggle and exit at the far end, with the
          * same gap between every pair. On a rail too short for everything,
-         * the start buttons go first, last one first. A portrait rail centres
-         * the start buttons between the clock and the end buttons.
+         * the start buttons go first, last one first. The start buttons are
+         * centred: along a portrait rail, and between the clock and the end
+         * buttons on a landscape one.
          */
         private fun railButtons(
             rail: PixelRect,
@@ -639,12 +641,13 @@ data class DashboardLayout(
             fun groupLength(count: Int) = count * size + (count - 1).coerceAtLeast(0) * gap
             val startOfEnd = length - pad - groupLength(end.size)
             while (start.isNotEmpty() && minStart + groupLength(start.size) + gap > startOfEnd) start.removeAt(start.lastIndex)
+            // Centred along the rail (portrait), or between the clock and the end buttons (landscape).
             val startOffset = if (portrait) {
                 ((length - groupLength(start.size)) / 2)
                     .coerceAtMost(startOfEnd - gap - groupLength(start.size))
                     .coerceAtLeast(minStart)
             } else {
-                minStart
+                (minStart + (startOfEnd - gap - minStart - groupLength(start.size)) / 2).coerceAtLeast(minStart)
             }
 
             fun place(offset: Int): PixelRect = if (portrait) {

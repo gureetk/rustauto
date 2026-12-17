@@ -143,6 +143,9 @@ class HostSettingsActivity : AppCompatActivity() {
                 HostSettings.saveThemeChoice(this, choice)
             })
         }
+        content.addView(switch(R.string.host_settings_see_through, HostSettings.seeThroughTurnCard(this)) {
+            HostSettings.saveSeeThroughTurnCard(this, it)
+        })
     }
 
     private fun addPlayerSection(content: LinearLayout) {

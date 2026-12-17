@@ -22,6 +22,7 @@ import ca.gureet.rustauto.dashboard.DashboardFrame
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.DashboardPainter
+import ca.gureet.rustauto.dashboard.PhoneStatus
 import ca.gureet.rustauto.dashboard.RailIcons
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.media.MediaAccess
@@ -198,6 +199,8 @@ class CarAppScene(
             relayout()
         }
     }
+    private val statusReader = PhoneStatusReader(context)
+    private var phoneStatus: PhoneStatus? = null
     private val touch = TouchMapping()
     private var owner = TouchOwner.NONE
     private val mapGestures = MapGestures()
@@ -209,6 +212,7 @@ class CarAppScene(
     /** Day or night as the car last reported it; null until it does (or if it never will). */
     private var carNight: Boolean? = null
     private val themeChoice = HostSettings.themeChoice(context)
+    private val seeThroughTurnCard = HostSettings.seeThroughTurnCard(context)
     private var theme = CarTheme.of(isNight())
 
     init {
@@ -289,6 +293,7 @@ class CarAppScene(
             // So can its animation setting: off makes every transition a short fade.
             Motion.reduced = !ValueAnimator.areAnimatorsEnabled()
             mediaScreen.tick()
+            if (ticks % STATUS_TICKS == 1) phoneStatus = statusReader.read()
             render()
             val now = System.currentTimeMillis()
             main.postDelayed(this, (TICK_MS - now % TICK_MS).coerceAtLeast(MIN_TICK_MS))
@@ -637,6 +642,8 @@ class CarAppScene(
                 positionMs = position,
                 mediaAccess = mediaAccess,
                 clock = clock(),
+                status = phoneStatus,
+                seeThroughTurnCard = seeThroughTurnCard,
                 pressed = touch.pressed,
                 mediaOpen = mediaScreen.isOpen,
                 unread = messages.unreadCount,
@@ -746,6 +753,9 @@ class CarAppScene(
         const val TICK_MS = 1000L
         const val MIN_TICK_MS = 50L
         const val ACCESS_CHECK_TICKS = 5
+
+        /** How often the phone's battery and signal are read, in ticks. */
+        const val STATUS_TICKS = 10
         const val RAIL_ICON_DP = 40f
     }
 }
