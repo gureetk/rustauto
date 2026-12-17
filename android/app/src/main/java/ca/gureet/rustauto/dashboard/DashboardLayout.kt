@@ -113,6 +113,44 @@ data class PlayerSlots(
     val centreText: Boolean = false,
 ) {
     val mini: Boolean get() = style == PlayerStyle.MINI
+
+    /**
+     * Part way ([t], 0 to 1) from this player to [to]: every place and size
+     * in between, and the rest (style, buttons, one line) switching halfway.
+     * For the player growing and shrinking beside a message banner.
+     */
+    fun towards(to: PlayerSlots, t: Float): PlayerSlots {
+        if (t <= 0f) return this
+        if (t >= 1f) return to
+        fun f(a: Float, b: Float) = a + (b - a) * t
+        fun r(a: PixelRect, b: PixelRect) = PixelRect(
+            (a.left + (b.left - a.left) * t).roundToInt(),
+            (a.top + (b.top - a.top) * t).roundToInt(),
+            (a.width + (b.width - a.width) * t).roundToInt().coerceAtLeast(1),
+            (a.height + (b.height - a.height) * t).roundToInt().coerceAtLeast(1),
+        )
+        fun r(a: PixelRect?, b: PixelRect?) = if (a != null && b != null) r(a, b) else if (t < 0.5f) a else b
+        val late = if (t < 0.5f) this else to
+        return late.copy(
+            frame = r(frame, to.frame),
+            source = r(source, to.source),
+            art = r(art, to.art),
+            text = r(text, to.text),
+            progress = r(progress, to.progress),
+            previous = r(previous, to.previous),
+            playPause = r(playPause, to.playPause),
+            next = r(next, to.next),
+            scale = f(scale, to.scale),
+            titleDp = f(titleDp, to.titleDp),
+            artistDp = f(artistDp, to.artistDp),
+            titleLineDp = f(titleLineDp, to.titleLineDp),
+            artistLineDp = f(artistLineDp, to.artistLineDp),
+            skipIconDp = f(skipIconDp, to.skipIconDp),
+            playIconDp = f(playIconDp, to.playIconDp),
+            cornerDp = f(cornerDp, to.cornerDp),
+            artCornerDp = f(artCornerDp, to.artCornerDp),
+        )
+    }
 }
 
 /**

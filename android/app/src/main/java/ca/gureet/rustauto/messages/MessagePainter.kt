@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** One message as the car screen shows it. */
 data class BubbleItem(val sender: String?, val text: String, val time: String)
@@ -117,15 +118,24 @@ data class MessageFrame(
 }
 
 /**
- * Paints Milestone 6's message banner and panel in their own layer over the
- * dashboard, as the design's widget cards: [CarTheme.surface] cards with
- * 28 dp corners, tonal buttons, and the accent only on Reply. The banner's
- * countdown runs along its top edge. Nothing is drawn over the rail.
+ * Paints Milestone 6's message banner or panel ([part]) in its own layer
+ * over the dashboard, as the design's widget cards: [CarTheme.surface] cards
+ * with 28 dp corners, tonal buttons, and the accent only on Reply. The
+ * banner's countdown runs along its top edge. Nothing is drawn over the rail.
+ *
+ * The banner and the panel each have their own layer so they fade and slide
+ * in and out by moving the layer on the GPU ([motion]), with no painting
+ * while they move; they often move at once (a tap on the banner opens the
+ * panel). The layer shows itself while there's something to show
+ * ([lingering]), so its owner leaves it not [CanvasLayer.visible].
  *
  * Painted on the compositor's GL thread, only when the frame changes (every
- * frame while a countdown runs).
+ * frame while a countdown runs; then only the banner's countdown line).
  */
-class MessagePainter : CanvasLayer.Painter {
+class MessagePainter(private val part: Part) : CanvasLayer.Painter {
+    /** Which of the two this painter draws. */
+    enum class Part { BANNER, PANEL }
+
     private val frame = AtomicReference<MessageFrame?>(null)
     private val painted = AtomicReference<MessageFrame?>(null)
 
@@ -150,46 +160,76 @@ class MessagePainter : CanvasLayer.Painter {
     /** The colours of the frame being painted. */
     private var t: CarTheme = CarTheme.NIGHT
 
-    /** Sets what to paint next. Any thread. */
+    /** Sets what to paint next, keeping only this painter's [part]. Any thread. */
     fun show(next: MessageFrame?) {
-        frame.set(next)
+        frame.set(
+            when (part) {
+                Part.BANNER -> next?.takeIf { it.banner != null }?.copy(panel = null)
+                Part.PANEL -> next?.takeIf { it.panel != null }?.copy(banner = null)
+            },
+        )
     }
 
-    // The banner and the panel fade and slide in and out (the design's motion). The
-    // layer repaints every frame while the banner's countdown runs anyway, so they're
-    // drawn here rather than by moving the layer. GL thread only.
-    private val bannerIn = Appearance()
-    private val panelIn = Appearance()
+    // GL thread only from here on.
 
-    /** The last banner and panel shown, drawn while they go out. */
-    private var lastBanner: BannerFrame? = null
-    private var lastPanel: PanelFrame? = null
+    /** In (1) or out (0), with the design's motion. */
+    private val appearance = Appearance()
 
-    /** How far in the banner and panel were at the last paint. */
-    private var paintedBannerValue = 0f
-    private var paintedPanelValue = 0f
+    /** The last frame shown, kept on screen while it goes out. */
+    private var last: MessageFrame? = null
+
+    /** The layer's height at the last paint, for the side a banner slides from. */
+    private var height = 0
+
+    /** The frame [dirty] clipped the next paint for; that paint draws it, not a newer one. */
+    private var clipFor: MessageFrame? = null
+
+    private var paints = 0
+    private var paintNanos = 0L
+    private var slowestNanos = 0L
 
     private fun sync(next: MessageFrame?, nowMs: Long) {
-        next?.banner?.let { lastBanner = it }
-        next?.panel?.let { lastPanel = it }
-        bannerIn.set(next?.banner != null, nowMs)
-        panelIn.set(next?.panel != null, nowMs)
+        if (next != null) last = next
+        appearance.set(next != null, nowMs)
     }
-
-    /** The banner or panel is moving, or has moved since the last paint. */
-    private fun moving(nowMs: Long): Boolean =
-        bannerIn.value(nowMs) != paintedBannerValue || panelIn.value(nowMs) != paintedPanelValue
 
     override fun needsPaint(): Boolean {
         val next = frame.get()
-        val now = SystemClock.uptimeMillis()
-        sync(next, now)
-        return painted.get() != next || next?.animating == true || moving(now)
+        sync(next, SystemClock.uptimeMillis())
+        // Going out: the pixels stay as they are while the layer fades and slides.
+        if (next == null) return false
+        return painted.get() != next || next.animating
     }
 
     override fun lingering(nowMs: Long): Boolean {
+        val next = frame.get()
+        sync(next, nowMs)
+        return next != null || appearance.value(nowMs) > 0f
+    }
+
+    override fun motion(nowMs: Long): CanvasLayer.LayerMotion {
         sync(frame.get(), nowMs)
-        return moving(nowMs)
+        val value = appearance.value(nowMs)
+        val f = last ?: return CanvasLayer.LayerMotion(value)
+        if (!appearance.running(nowMs)) return CanvasLayer.LayerMotion(value)
+        return when (part) {
+            Part.BANNER -> {
+                val l = f.banner?.layout ?: return CanvasLayer.LayerMotion(value)
+                // From the nearer edge of the screen, top or bottom.
+                val sign = if (l.frame.top + l.frame.height / 2 < height / 2) -1 else 1
+                CanvasLayer.LayerMotion(value, dy = sign * (l.unit * appearance.slideDp(nowMs)).roundToInt())
+            }
+            Part.PANEL -> {
+                val l = f.panel?.layout ?: return CanvasLayer.LayerMotion(value)
+                val slide = (l.unit * appearance.slideDp(nowMs)).roundToInt()
+                // From the side it stands on: the right of a landscape screen, the bottom of a portrait one.
+                if (l.column != null && l.column.left == 0) {
+                    CanvasLayer.LayerMotion(value, dy = slide)
+                } else {
+                    CanvasLayer.LayerMotion(value, dx = slide)
+                }
+            }
+        }
     }
 
     /**
@@ -197,70 +237,57 @@ class MessagePainter : CanvasLayer.Painter {
      * card's top edge is painted; the rest of the buffer stays as it was.
      */
     override fun dirty(): Rect? {
+        clipFor = null
         val next = frame.get() ?: return null
-        if (painted.get() != next || next.panel != null) return null
-        if (paintedBannerValue != 1f || moving(SystemClock.uptimeMillis())) return null
+        if (painted.get() != next) return null
+        val now = SystemClock.uptimeMillis()
+        if (appearance.running(now) || appearance.value(now) < 1f) return null
         val b = next.banner?.takeIf { it.countdown.running } ?: return null
         val f = b.layout.frame
-        val height = ceil(BannerPlacement.COUNTDOWN_DP * b.layout.unit).toInt() + 1
-        return Rect(f.left, f.top, f.right, f.top + height)
+        val lineHeight = ceil(BannerPlacement.COUNTDOWN_DP * b.layout.unit).toInt() + 1
+        clipFor = next
+        return Rect(f.left, f.top, f.right, f.top + lineHeight)
     }
 
     override fun paint(canvas: Canvas) {
-        val current = frame.get()
+        // A frame that changed since dirty() (a press, a new message) waits for the next
+        // paint, which then draws it whole; drawn now it would only show inside the line.
+        val current = clipFor ?: frame.get()
+        clipFor = null
         val now = SystemClock.uptimeMillis()
-        sync(current, now)
+        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        current?.let { t = it.theme }
-        val bannerValue = bannerIn.value(now)
-        val panelValue = panelIn.value(now)
-        val panel = current?.panel ?: lastPanel?.takeIf { panelValue > 0f }
-        val banner = current?.banner ?: lastBanner?.takeIf { bannerValue > 0f }
-        val pressed = current?.pressed
-        try {
-            panel?.let { p ->
-                val l = p.layout
-                // From the side it stands on: the right of a landscape screen, the bottom of a portrait one.
-                val fromBelow = l.column != null && l.column.left == 0
-                val slide = l.unit * panelIn.slideDp(now)
-                moved(canvas, l.frame, panelValue, if (fromBelow) 0f else slide, if (fromBelow) slide else 0f, l.unit) {
-                    drawPanel(canvas, p, pressed, now)
-                }
+        height = canvas.height
+        if (current != null) {
+            t = current.theme
+            try {
+                current.panel?.let { drawPanel(canvas, it, current.pressed, now) }
+                current.banner?.let { drawBanner(canvas, it, current.pressed, now) }
+            } catch (e: RuntimeException) {
+                // Another app's words or pictures must not stop the video.
+                Log.w(TAG, "messages: paint failed", e)
             }
-            banner?.let { b ->
-                val l = b.layout
-                // From the nearer edge of the screen, top or bottom.
-                val sign = if (l.frame.top + l.frame.height / 2 < canvas.height / 2) -1f else 1f
-                moved(canvas, l.frame, bannerValue, 0f, sign * l.unit * bannerIn.slideDp(now), l.unit) {
-                    drawBanner(canvas, b, pressed, now)
-                }
-            }
-        } catch (e: RuntimeException) {
-            // Another app's words or pictures must not stop the video.
-            Log.w(TAG, "messages: paint failed", e)
         }
-        paintedBannerValue = bannerValue
-        paintedPanelValue = panelValue
-        if (bannerValue == 0f) lastBanner = null
-        if (panelValue == 0f) lastPanel = null
         painted.set(current)
+        recordPaint(SystemClock.elapsedRealtimeNanos() - start, canvas)
     }
 
-    /** Runs [draw] faded to [value] and moved by ([dx], [dy]) pixels; plainly when it's all the way in. */
-    private inline fun moved(canvas: Canvas, area: PixelRect, value: Float, dx: Float, dy: Float, u: Float, draw: () -> Unit) {
-        if (value >= 1f) {
-            draw()
-            return
+    /** Logs the first paint, then a summary every [PAINTS_PER_LOG] paints, like the dashboard. */
+    private fun recordPaint(nanos: Long, canvas: Canvas) {
+        paints++
+        paintNanos += nanos
+        slowestNanos = max(slowestNanos, nanos)
+        val name = part.name.lowercase()
+        if (paints == 1) {
+            Log.i(TAG, "messages $name: first paint ${ms(nanos)} ms at ${canvas.width}x${canvas.height}")
+        } else if (paints % PAINTS_PER_LOG == 0) {
+            Log.i(TAG, "messages $name: $PAINTS_PER_LOG paints, average ${ms(paintNanos / PAINTS_PER_LOG)} ms, slowest ${ms(slowestNanos)} ms")
+            paintNanos = 0L
+            slowestNanos = 0L
         }
-        if (value <= 0f) return
-        // Room for the card's shadow and the slide.
-        val margin = 16f * u + kotlin.math.abs(dx) + kotlin.math.abs(dy)
-        rect.set(area.left - margin, area.top - margin, area.right + margin, area.bottom + margin)
-        val saved = canvas.saveLayerAlpha(rect, (value * 255f).toInt().coerceIn(0, 255))
-        canvas.translate(dx, dy)
-        draw()
-        canvas.restoreToCount(saved)
     }
+
+    private fun ms(nanos: Long): String = "%.1f".format(nanos / 1_000_000f)
 
     // ------------------------------------------------------------------ banner
 
@@ -959,6 +986,7 @@ class MessagePainter : CanvasLayer.Painter {
 
     private companion object {
         const val TAG = "rustauto"
+        const val PAINTS_PER_LOG = 60
         const val ICON_UNITS = 24f
         const val ICON_STROKE = 2f
 
