@@ -328,7 +328,9 @@ class MediaLayoutTest {
         assertNotNull(l.searchBox)
         assertTrue(l.headerButtons.any { it.target == MediaTarget.Back })
         val board = l.keyboard!!
-        assertEquals(480, board.bottom)
+        // 12 dp inside the card's edges.
+        assertEquals(480 - 12, board.bottom)
+        assertEquals(l.area.left + 12, board.left)
         assertTrue(l.keys.isNotEmpty())
         assertEquals(board.top, l.content!!.bottom)
         val key = l.keys.first { it.key == Key.Text("a") }

@@ -597,6 +597,7 @@ class CarAppScene(
         )
         templates.theme = theme
         templates.render()
+        mediaScreen.theme = theme
         mediaScreen.render()
         messages.theme = theme
         messages.render()
@@ -617,11 +618,17 @@ class CarAppScene(
         )
     }
 
-    /** Where the media screen goes: everything beside the rail (above it on a portrait screen). */
-    private fun mediaArea(l: DashboardLayout): PixelRect = if (l.portrait) {
-        PixelRect(0, 0, l.width, l.rail.top.coerceAtLeast(1))
-    } else {
-        PixelRect(l.rail.right, 0, (l.width - l.rail.right).coerceAtLeast(1), l.height)
+    /**
+     * Where the media screen goes: a widget card over everything beside the
+     * rail (above it on a portrait screen), 12 dp from the edges.
+     */
+    private fun mediaArea(l: DashboardLayout): PixelRect {
+        val m = l.px(DashboardLayout.MARGIN_DP).roundToInt()
+        return if (l.portrait) {
+            PixelRect(m, m, (l.width - 2 * m).coerceAtLeast(1), (l.rail.top - 2 * m).coerceAtLeast(1))
+        } else {
+            PixelRect(l.rail.right + m, m, (l.width - l.rail.right - 2 * m).coerceAtLeast(1), (l.height - 2 * m).coerceAtLeast(1))
+        }
     }
 
     private fun clock(): String {

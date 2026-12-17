@@ -266,7 +266,8 @@ night themes that follow the car, and motion that's cheap to draw. See
 - [x] The app's own cards and map buttons in the same style: the search
       card with the app's Search action and chips, the map buttons in one
       pill, and lists, search and the keyboard in theme colours.
-- [ ] The media screen in the same style.
+- [x] The media screen in the same style: one widget card, browsing in
+      the theme's colours, Now Playing on the blurred album art.
 - [ ] Motion: Material easing, transform and fade only, redrawn per frame
       only while something moves, and a plain fade with reduced motion.
 - [ ] Confirmed on the DHU (landscape, portrait and wide).

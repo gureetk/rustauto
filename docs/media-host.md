@@ -117,15 +117,19 @@ to logcat as `media app check: …`.
   are several), or back and the folder's title; search and Now Playing in
   the browse view, browse and the queue in Now Playing.
 - Layout (`MediaLayout`) in dp scaled by the head unit's dpi and the
-  dashboard's UI scale. On the DHU (800x480, 160 dpi) the media screen is
-  724x480 beside the rail: a 64 px header, 72 px rows with 56 px art, grids
-  of four 164 px tiles, and Now Playing with 284 px art beside the text.
+  dashboard's UI scale. The media screen is one widget card 12 dp from the
+  rail and the screen's edges (692x456 at (96, 12) on the DHU, 800x480 at
+  160 dpi), with a 64 px header and 72 px rows with 56 px art.
   Lists stop at 960 dp wide on very wide screens; grids use the whole width.
 - Touch (`MediaTouch`): tap on release, drag past 8 dp to scroll, the
   progress bar seeks when the app supports it.
 - Painting (`MediaPainter`) is a software canvas on the compositor's
   thread, only when something changes: once a second while music plays,
-  and on taps, scrolling, new items and loaded art.
+  and on taps, scrolling, new items and loaded art. Browsing is drawn in the
+  day or night theme (the card's surface, tonal tabs, rows and tiles); Now
+  Playing sits on the track's blurred, dimmed art like the dashboard's
+  music widgets, with white words and the accent Play/Pause. The blurred art
+  is made once per track.
 
 ## Logs
 

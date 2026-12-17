@@ -237,6 +237,7 @@ data class MediaLayout(
     companion object {
         const val HEADER_DP = 64f
         const val HEADER_PADDING_DP = 8f
+        const val KEYBOARD_INSET_DP = 12f
         const val HEADER_BUTTON_DP = 48f
         const val HEADER_TEXT_DP = 20f
         const val CHIP_ICON_DP = 32f
@@ -429,8 +430,10 @@ data class MediaLayout(
             val bodyTop = tabRow?.bottom ?: header.bottom
             var bodyBottom = area.bottom
             if (model.view == MediaView.SEARCH && model.keyboard) {
-                val height = Keyboard.height(area.bottom - header.bottom, density, scale)
-                val board = PixelRect(area.left, area.bottom - height, area.width, height)
+                // Inset so the corner keys stay inside the card's rounded corners.
+                val inset = px(KEYBOARD_INSET_DP)
+                val height = Keyboard.height(area.bottom - header.bottom - inset, density, scale)
+                val board = PixelRect(area.left + inset, area.bottom - inset - height, (area.width - 2 * inset).coerceAtLeast(1), height)
                 keyboard = board
                 keys = Keyboard.keys(board, model.numbers, density, scale)
                 bodyBottom = board.top
