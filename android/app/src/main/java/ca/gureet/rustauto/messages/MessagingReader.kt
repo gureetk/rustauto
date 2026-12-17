@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 
 /** A messaging app's reply and mark-as-read actions for one conversation. */
 class ConversationActions(
-    private val reply: NotificationCompat.Action,
+    private val reply: NotificationCompat.Action?,
     private val markRead: NotificationCompat.Action?,
 ) {
     /**
@@ -29,6 +29,7 @@ class ConversationActions(
      * false if the app has taken the action back.
      */
     fun sendReply(context: Context, text: String): Boolean {
+        val reply = reply ?: return false
         val inputs = reply.remoteInputs ?: return false
         val input = inputs.firstOrNull { it.allowFreeFormInput } ?: inputs.firstOrNull() ?: return false
         val intent = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -71,11 +72,12 @@ class ReadConversation(
 /**
  * Reads messaging apps' notifications the way Android Auto does: a
  * notification counts when it has a `MessagingStyle` with at least one
- * message and a reply action that takes text (`SEMANTIC_ACTION_REPLY`, or
- * failing that any action with a free-form `RemoteInput`). The mark-as-read
- * action (`SEMANTIC_ACTION_MARK_AS_READ`, usually invisible) is used when
- * it's there. Group summaries, rustauto's own notifications and everything
- * else are left out.
+ * message from someone else. Its reply action (`SEMANTIC_ACTION_REPLY`, or
+ * failing that any action with a free-form `RemoteInput`) and mark-as-read
+ * action (`SEMANTIC_ACTION_MARK_AS_READ`, usually invisible) are used when
+ * they're there. Unlike Android Auto, a conversation without a reply action
+ * still shows, without Reply. Group summaries, rustauto's own notifications
+ * and everything else are left out.
  *
  * Message text is only held in memory for the session; nothing is saved.
  */
@@ -83,7 +85,7 @@ class MessagingReader(private val context: Context) {
     private val labels = HashMap<String, String>()
     private val icons = HashMap<String, Bitmap?>()
 
-    /** Parses [sbn], or null when it isn't a conversation rustauto can show and answer. */
+    /** Parses [sbn], or null when it isn't a conversation rustauto can show. */
     fun read(sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?): ReadConversation? {
         if (!isMessaging(sbn, context.packageName)) return null
         val notification = sbn.notification
@@ -106,8 +108,11 @@ class MessagingReader(private val context: Context) {
         val actions = allActions(notification)
         val reply = actions.firstOrNull { it.semanticAction == NotificationCompat.Action.SEMANTIC_ACTION_REPLY && takesText(it) }
             ?: actions.firstOrNull { takesText(it) }
-            // Apps leave it out when they hide message content (a locked app, privacy settings).
-            ?: return skipped(sbn, "no reply action that takes text (${actions.size} actions)")
+        if (reply == null) {
+            // Signal and Molly leave it out while locked, when notifications hide messages, and for message
+            // requests. Android Auto would skip the conversation; rustauto shows it and reads it, without Reply.
+            Log.i(TAG, "messages: ${sbn.packageName} gave no reply action (${actions.size} actions), so no Reply")
+        }
         val markRead = actions.firstOrNull { it.semanticAction == NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ }
 
         val ownerKey = style.user.key
@@ -143,7 +148,8 @@ class MessagingReader(private val context: Context) {
             group = group,
             messages = messages,
             canMarkRead = markRead != null,
-            suggestions = suggestions(sbn.key, reply, ranking),
+            canReply = reply != null,
+            suggestions = reply?.let { suggestions(sbn.key, it, ranking) }.orEmpty(),
         )
         val avatar = loadAvatar(notification, style, group)
         return ReadConversation(conversation, ConversationActions(reply, markRead), avatar)

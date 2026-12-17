@@ -146,6 +146,32 @@ class MessageLayoutTest {
     }
 
     @Test
+    fun bannerWithoutReplyGivesReadTheRoom() {
+        val (_, card) = BannerPlacement.place(dashboard(), PlayerPosition.RIGHT, canReply = false)
+        assertEquals(0, card.reply.width)
+        assertEquals(card.frame.width - 2 * 14, card.read.width)
+        // Where Reply would be is Read now.
+        assertEquals(MessageTarget.BannerRead, card.hitTest(card.read.right - 2, card.read.top + 2, 8))
+        val (_, row) = BannerPlacement.place(dashboard(mode = DashboardMode.FULL, hasMedia = false), PlayerPosition.RIGHT, canReply = false)
+        assertEquals(0, row.reply.width)
+        assertEquals(row.frame.right - 12, row.read.right)
+        assertBannerParts(row)
+        for (x in row.frame.left until row.frame.right step 4) {
+            assertTrue(row.hitTest(x, row.frame.top + row.frame.height / 2, 8) != MessageTarget.BannerReply)
+        }
+    }
+
+    @Test
+    fun threadWithoutReplyHasNoReplyButton() {
+        val l = MessageLayout.compute(dashboard(), MessageView.Thread("a"), canMarkRead = false, canReply = false)
+        assertNull(l.rectOf(MessageTarget.Reply))
+        assertNull(l.rectOf(MessageTarget.MarkRead))
+        val read = l.rectOf(MessageTarget.ReadAloud)!!
+        assertEquals(l.frame.width - 2 * 16, read.width)
+        assertTargetsApart(l)
+    }
+
+    @Test
     fun bannerHitTest() {
         val (_, b) = BannerPlacement.place(dashboard(), PlayerPosition.RIGHT)
         assertEquals(MessageTarget.BannerRead, b.hitTest(b.read.left + 2, b.read.top + 2, 0))

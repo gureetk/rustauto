@@ -317,8 +317,11 @@ listener in `media/MediaWatcher.kt`.
   with their senders (the phone's owner is `null`), whether the app can be
   told it was read, and suggested replies (Android's smart replies from the
   notification's ranking, then the reply's own choices). Pictures are scaled
-  to 160 px; app icons to 64 px. Notifications without a reply action that
-  takes text are left out, as Android Auto does. Nothing is saved; the list
+  to 160 px; app icons to 64 px. Android Auto leaves out conversations
+  without a reply action that takes text; rustauto shows them without
+  Reply, because Signal and Molly drop their reply and mark-as-read actions
+  while the app is locked, when its notifications hide messages, and for
+  message requests (seen with Molly on the DHU). Nothing is saved; the list
   is dropped when the car disconnects.
 - Unread (`MessageInbox`): the messages after the owner's last one. Apps
   post the same notification again for each new message, and often after a

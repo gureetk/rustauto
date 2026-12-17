@@ -49,6 +49,7 @@ data class BannerLayout(
     /** Lines of the message the text area has room for. */
     val lines: Int,
     val read: PixelRect,
+    /** Zero-sized when the app gave no reply action. */
     val reply: PixelRect,
     /** Whether [read] and [reply] are pills with words (else round icon buttons). */
     val labelled: Boolean,
@@ -91,8 +92,9 @@ object BannerPlacement {
     /**
      * The dashboard with its player rearranged for a banner, and the banner.
      * [corner] is the mini player setting, for full screen without one.
+     * Without [canReply] the banner has no Reply button.
      */
-    fun place(d: DashboardLayout, corner: PlayerPosition): Pair<DashboardLayout, BannerLayout> {
+    fun place(d: DashboardLayout, corner: PlayerPosition, canReply: Boolean = true): Pair<DashboardLayout, BannerLayout> {
         val slots = d.player
         val unit = d.density * d.uiScale
         fun px(dp: Float): Int = (dp * unit).roundToInt()
@@ -104,9 +106,9 @@ object BannerPlacement {
             val room = slots.text.top - px(8f) - top
             val lines = if (room >= cardHeight(2, unit)) 2 else 1
             val height = minOf(room, cardHeight(lines, unit))
-            if (height < cardHeight(1, unit)) return d.copy(player = null) to panel(frame, unit)
+            if (height < cardHeight(1, unit)) return d.copy(player = null) to panel(frame, unit, canReply)
             val banner = PixelRect(frame.left + margin, top, frame.width - 2 * margin, height)
-            return d.copy(player = slots.copy(source = null, art = null)) to card(banner, lines, unit)
+            return d.copy(player = slots.copy(source = null, art = null)) to card(banner, lines, unit, canReply)
         }
 
         if (slots != null && slots.style == PlayerStyle.STRIP) {
@@ -116,7 +118,7 @@ object BannerPlacement {
             val music = compactPlayer(slots, strip, rightAligned = true, stripUnit)
             val gap = (DashboardLayout.MARGIN_DP * stripUnit).roundToInt()
             val banner = PixelRect(strip.left, strip.top, (music.frame.left - gap - strip.left).coerceAtLeast(1), strip.height)
-            return d.copy(player = music) to row(banner, stripUnit)
+            return d.copy(player = music) to row(banner, stripUnit, canReply)
         }
 
         // Full screen: the mini player's corner.
@@ -125,7 +127,7 @@ object BannerPlacement {
         if (slots == null || !slots.mini) {
             val height = px(ROW_HEIGHT_DP)
             val left = if (corner == PlayerPosition.LEFT) map.left + margin else map.right - margin - width
-            return d to row(PixelRect(left, map.bottom - margin - height, width, height), unit)
+            return d to row(PixelRect(left, map.bottom - margin - height, width, height), unit, canReply)
         }
         val mini = slots.frame
         val onLeft = mini.left < map.left + map.width / 2
@@ -133,7 +135,7 @@ object BannerPlacement {
         val room = if (onLeft) map.right - margin - (music.frame.right + margin) else music.frame.left - margin - (map.left + margin)
         val bannerWidth = width.coerceAtMost(room).coerceAtLeast(1)
         val left = if (onLeft) music.frame.right + margin else music.frame.left - margin - bannerWidth
-        return d.copy(player = music) to row(PixelRect(left, mini.top, bannerWidth, mini.height), unit)
+        return d.copy(player = music) to row(PixelRect(left, mini.top, bannerWidth, mini.height), unit, canReply)
     }
 
     /**
@@ -141,13 +143,13 @@ object BannerPlacement {
      * row in its top right, over the app's header rather than the playback
      * buttons at the bottom.
      */
-    fun overMedia(area: PixelRect, density: Float, uiScale: Float): BannerLayout {
+    fun overMedia(area: PixelRect, density: Float, uiScale: Float, canReply: Boolean = true): BannerLayout {
         val unit = density * uiScale
         fun px(dp: Float): Int = (dp * unit).roundToInt()
         val margin = (DashboardLayout.MARGIN_DP * density).roundToInt()
         val width = px(ROW_WIDTH_DP).coerceAtMost(area.width - 2 * margin).coerceAtLeast(1)
         val height = px(ROW_HEIGHT_DP).coerceAtMost(area.height - 2 * margin).coerceAtLeast(1)
-        return row(PixelRect(area.right - margin - width, area.top + margin, width, height), unit)
+        return row(PixelRect(area.right - margin - width, area.top + margin, width, height), unit, canReply)
     }
 
     /** The player shrunk to its art, Play/Pause and Next at one end of [area]. */
@@ -184,25 +186,29 @@ object BannerPlacement {
     fun cardHeight(lines: Int, unit: Float): Int =
         ((CARD_PAD_DP * 2 + 3f + AVATAR_CARD_DP + 10f + LINE_DP * lines + 10f + BUTTON_DP) * unit).roundToInt()
 
-    private fun card(frame: PixelRect, lines: Int, unit: Float): BannerLayout {
+    /** Read and Reply side by side across [left]..[right], or Read alone across it without [canReply]. */
+    private fun pair(left: Int, right: Int, top: Int, height: Int, gap: Int, canReply: Boolean): Pair<PixelRect, PixelRect> {
+        if (!canReply) return PixelRect(left, top, right - left, height) to PixelRect(right, top, 0, 0)
+        val half = (right - left - gap) / 2
+        val read = PixelRect(left, top, half, height)
+        return read to PixelRect(read.right + gap, top, right - (read.right + gap), height)
+    }
+
+    private fun card(frame: PixelRect, lines: Int, unit: Float, canReply: Boolean): BannerLayout {
         fun px(dp: Float): Int = (dp * unit).roundToInt()
         val pad = px(CARD_PAD_DP)
         val avatar = PixelRect(frame.left + pad, frame.top + pad, px(AVATAR_CARD_DP), px(AVATAR_CARD_DP))
         val buttonTop = frame.bottom - px(CARD_PAD_DP + 3f) - px(BUTTON_DP)
-        val half = (frame.width - 2 * pad - px(8f)) / 2
-        val read = PixelRect(frame.left + pad, buttonTop, half, px(BUTTON_DP))
-        val reply = PixelRect(read.right + px(8f), buttonTop, frame.right - pad - (read.right + px(8f)), px(BUTTON_DP))
+        val (read, reply) = pair(frame.left + pad, frame.right - pad, buttonTop, px(BUTTON_DP), px(8f), canReply)
         val text = PixelRect(frame.left + pad, avatar.top, frame.width - 2 * pad, buttonTop - px(10f) - avatar.top)
         return BannerLayout(frame, BannerShape.CARD, avatar, text, lines, read, reply, labelled = true, unit = unit)
     }
 
-    private fun panel(frame: PixelRect, unit: Float): BannerLayout {
+    private fun panel(frame: PixelRect, unit: Float, canReply: Boolean): BannerLayout {
         fun px(dp: Float): Int = (dp * unit).roundToInt()
         val pad = px(16f)
         val buttonTop = frame.bottom - px(23f) - px(56f)
-        val half = (frame.width - 2 * pad - px(8f)) / 2
-        val read = PixelRect(frame.left + pad, buttonTop, half, px(56f))
-        val reply = PixelRect(read.right + px(8f), buttonTop, frame.right - pad - (read.right + px(8f)), px(56f))
+        val (read, reply) = pair(frame.left + pad, frame.right - pad, buttonTop, px(56f), px(8f), canReply)
         val avatarSize = px(88f).coerceAtMost(frame.width - 2 * pad)
         val avatarTop = frame.top + px(18f) + px(18f) + px(14f)
         val avatar = PixelRect(frame.left + (frame.width - avatarSize) / 2, avatarTop, avatarSize, avatarSize)
@@ -214,7 +220,7 @@ object BannerPlacement {
     }
 
     /** One row: avatar, words, and either round buttons or (with room) labelled pills. */
-    private fun row(frame: PixelRect, unit: Float): BannerLayout {
+    private fun row(frame: PixelRect, unit: Float, canReply: Boolean): BannerLayout {
         fun px(dp: Float): Int = (dp * unit).roundToInt()
         val h = frame.height
         val avatarSize = px(if (h >= px(100f)) 64f else AVATAR_ROW_DP).coerceAtMost(h - px(12f)).coerceAtLeast(1)
@@ -226,7 +232,11 @@ object BannerPlacement {
         val buttonHeight = if (labelled) px(56f) else px(BUTTON_DP)
         val gap = px(if (labelled) 10f else 8f)
         val buttonTop = frame.top + (h - buttonHeight) / 2
-        val reply = PixelRect(frame.right - px(12f) - replyWidth, buttonTop, replyWidth, buttonHeight)
+        val reply = if (canReply) {
+            PixelRect(frame.right - px(12f) - replyWidth, buttonTop, replyWidth, buttonHeight)
+        } else {
+            PixelRect(frame.right - px(12f) + gap, buttonTop, 0, 0)
+        }
         val read = PixelRect(reply.left - gap - readWidth, buttonTop, readWidth, buttonHeight)
         val textLeft = avatar.right + px(12f)
         val text = PixelRect(textLeft, frame.top, (read.left - px(12f) - textLeft).coerceAtLeast(1), h)
@@ -320,7 +330,8 @@ data class MessageLayout(
          * [replies] and [rows] are how many suggestions, quick replies and
          * inbox rows there are; only those that fit get a place.
          * [canMarkRead] says whether the conversation's app can be told it
-         * was read (and, for the inbox, whether any can).
+         * was read (and, for the inbox, whether any can); [canReply] whether
+         * it takes a reply.
          */
         fun compute(
             d: DashboardLayout,
@@ -329,6 +340,7 @@ data class MessageLayout(
             replies: Int = 0,
             rows: Int = 0,
             canMarkRead: Boolean = true,
+            canReply: Boolean = true,
         ): MessageLayout {
             val unit = d.density * d.uiScale
             fun px(dp: Float): Int = (dp * unit).roundToInt()
@@ -381,7 +393,7 @@ data class MessageLayout(
                     val gap = px(if (stacked) 8f else 10f)
                     val buttons = buildList {
                         add(MessageTarget.ReadAloud)
-                        add(MessageTarget.Reply)
+                        if (canReply) add(MessageTarget.Reply)
                         if (canMarkRead) add(MessageTarget.MarkRead)
                     }
                     val top = frame.bottom - pad - rowHeight

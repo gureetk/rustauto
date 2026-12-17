@@ -160,8 +160,9 @@ music player already has, so Signal, Google Messages and similar apps work
 with no changes on their side. Background in
 [`car-app-host.md`](car-app-host.md#how-milestone-6-shows-messages).
 
-- [x] Read `MessagingStyle` notifications that carry a reply action,
-      through the notification listener the music player already uses:
+- [x] Read `MessagingStyle` notifications, through the notification
+      listener the music player already uses (without a reply action they
+      show without Reply):
       conversation, sender, latest messages, app name and icon, the
       conversation's picture, the phone's suggested replies and the
       mark-as-read action when there is one. Other notifications, group

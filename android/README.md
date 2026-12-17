@@ -300,8 +300,10 @@ replies. Background in
    (never the message text), `messages: new message from …`, `messages: tap
    …`, `messages: reading aloud (… characters)` and `messages: reply sent to
    …`. `messages: skipped a notification from <app>: …` says why one didn't
-   show (an app that hides message content, such as a locked Molly, leaves
-   out its reply action). If the listener says `not connected`, rustauto asks
+   show, and `gave no reply action … so no Reply` why Reply is missing:
+   Signal and Molly leave out Reply and Mark read while the app is locked,
+   when **Notifications › Show** isn't "Name and message", and for message
+   requests. If the listener says `not connected`, rustauto asks
    Android to reconnect it; if it stays that way (it can after `adb install
    -r`), turn rustauto's notification access off and on.
 

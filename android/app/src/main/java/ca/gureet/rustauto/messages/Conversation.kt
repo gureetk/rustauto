@@ -14,8 +14,7 @@ data class ChatMessage(
 /**
  * A conversation from a messaging app's `MessagingStyle` notification, as
  * Android Auto reads one: the app, the conversation's title, and its latest
- * messages. Only conversations whose notification carries a reply action
- * become one (see [MessagingReader]).
+ * messages (see [MessagingReader]).
  *
  * Pure Kotlin, unit tested on the JVM. The app's reply and mark-as-read
  * actions and the pictures stay with the reader, keyed by [key].
@@ -33,6 +32,13 @@ data class Conversation(
     val messages: List<ChatMessage>,
     /** Whether the app's mark-as-read action is there. */
     val canMarkRead: Boolean,
+    /**
+     * Whether the app's reply action is there. Apps leave it out when they
+     * hide what the message says (Signal and Molly while locked, with
+     * notifications set to hide messages, or for a message request); the
+     * conversation still shows and can be read aloud.
+     */
+    val canReply: Boolean = true,
     /** Replies the phone or the app suggests (Android's smart replies, the reply's choices). */
     val suggestions: List<String> = emptyList(),
 ) {

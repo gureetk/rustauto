@@ -218,19 +218,26 @@ class MessagePainter : CanvasLayer.Painter {
             }
         }
 
-        // Read aloud (Stop while it reads) and Reply.
+        // Read aloud (Stop while it reads) and Reply, when the app takes replies.
         val primary = l.shape == BannerShape.PANEL
+        val canReply = l.reply.width > 0 && l.reply.height > 0
         val readIcon = if (b.speaking) Icon.STOP else Icon.SPEAKER
         if (l.labelled) {
             val readBg = if (primary) Color.WHITE else if (l.shape == BannerShape.CARD) BUTTON_ON_CARD else BUTTON
             val readFg = if (primary) DARK else Color.WHITE
-            val readWord = if (b.speaking) "Stop" else if (l.shape == BannerShape.ROW) "Read aloud" else "Read"
+            val readWord = when {
+                b.speaking -> "Stop"
+                l.shape == BannerShape.ROW || canReply.not() -> "Read aloud"
+                else -> "Read"
+            }
             drawPill(canvas, l.read, readWord, readIcon, readBg, readFg, pressed == MessageTarget.BannerRead, u, if (primary) 16f else 15f)
             val replyBg = if (l.shape == BannerShape.CARD) BUTTON_ON_CARD else BUTTON
-            drawPill(canvas, l.reply, "Reply", Icon.REPLY, replyBg, Color.WHITE, pressed == MessageTarget.BannerReply, u, if (primary) 16f else 15f)
+            if (canReply) {
+                drawPill(canvas, l.reply, "Reply", Icon.REPLY, replyBg, Color.WHITE, pressed == MessageTarget.BannerReply, u, if (primary) 16f else 15f)
+            }
         } else {
             drawRound(canvas, l.read, readIcon, BUTTON, Color.WHITE, pressed == MessageTarget.BannerRead, 24f * u)
-            drawRound(canvas, l.reply, Icon.REPLY, BUTTON, Color.WHITE, pressed == MessageTarget.BannerReply, 24f * u)
+            if (canReply) drawRound(canvas, l.reply, Icon.REPLY, BUTTON, Color.WHITE, pressed == MessageTarget.BannerReply, 24f * u)
         }
 
         // The countdown along the bottom edge.

@@ -246,11 +246,12 @@ class MessageScreen(
             setBanner(null)
             return base
         }
+        val canReply = reads[key]?.conversation?.canReply ?: true
         if (mediaArea != null) {
-            setBanner(BannerPlacement.overMedia(mediaArea, base.density, base.uiScale))
+            setBanner(BannerPlacement.overMedia(mediaArea, base.density, base.uiScale, canReply))
             return base
         }
-        val (shown, banner) = BannerPlacement.place(base, corner)
+        val (shown, banner) = BannerPlacement.place(base, corner, canReply)
         setBanner(banner)
         return shown
     }
@@ -275,6 +276,7 @@ class MessageScreen(
             replies = if (v is MessageView.Replies) quickReplies().size else 0,
             rows = if (v == MessageView.Inbox) inbox.unread.size else 0,
             canMarkRead = if (v == MessageView.Inbox) true else c?.canMarkRead == true,
+            canReply = c?.canReply ?: true,
         )
         if (next != panelLayout && !pressedBanner) pressed = null
         panelLayout = next
@@ -286,13 +288,13 @@ class MessageScreen(
 
     private fun showBanner(key: String) {
         val now = SystemClock.uptimeMillis()
-        val had = bannerKey != null
         bannerKey = key
         bannerElapsed = 0L
         bannerTicked = now
         main.removeCallbacks(bannerTick)
         main.postDelayed(bannerTick, BANNER_STEP_MS)
-        if (!had) onChanged(true) else render()
+        // A new conversation's banner may differ (no Reply), so lay it out again.
+        onChanged(true)
     }
 
     private fun hideBanner() {
@@ -440,7 +442,7 @@ class MessageScreen(
                 if (speaker?.speaking == k) speaker?.stop() else readAloud(k)
             }
             MessageTarget.BannerReply -> bannerKey?.let { k ->
-                val read = reads[k] ?: return
+                val read = reads[k]?.takeIf { it.conversation.canReply } ?: return
                 show(MessageView.Replies(k), read)
             }
             MessageTarget.Back -> when (view) {
@@ -451,7 +453,7 @@ class MessageScreen(
             MessageTarget.ReadAloud -> if (key != null) {
                 if (speaker?.speaking == key) speaker?.stop() else readAloud(key)
             }
-            MessageTarget.Reply -> if (key != null) {
+            MessageTarget.Reply -> if (key != null && open?.conversation?.canReply == true) {
                 speaker?.stop()
                 show(MessageView.Replies(key), open)
             }
