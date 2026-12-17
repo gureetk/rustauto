@@ -12,6 +12,7 @@ import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.util.Log
+import kotlin.math.roundToInt
 
 /**
  * Draws the design's widget card: a rounded card in [CarTheme.surface] with
@@ -81,12 +82,15 @@ class ArtBackdrop {
     /**
      * Fills the rounded [area] with [art] blurred to cover it (a little
      * beyond, as the design's blur bleeds past the card), dimmed by half.
-     * Without art, the plain music card colour.
+     * Without art, the plain music card colour. With [opacity] under 1 the
+     * art (or colour) lets what's behind show through, and the dimming
+     * stays, so white text still reads over a bright map.
      */
-    fun draw(canvas: Canvas, art: Bitmap?, area: RectF, corner: Float) {
+    fun draw(canvas: Canvas, art: Bitmap?, area: RectF, corner: Float, opacity: Float = 1f) {
         val backdrop = of(art)
+        val alpha = (opacity.coerceIn(0f, 1f) * 255f).roundToInt()
         if (backdrop == null) {
-            fill.color = CarTheme.MUSIC_BASE
+            fill.color = (CarTheme.MUSIC_BASE and 0x00FFFFFF) or (alpha shl 24)
             canvas.drawRoundRect(area, corner, corner, fill)
             return
         }
@@ -96,6 +100,7 @@ class ArtBackdrop {
         val shader = BitmapShader(backdrop, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         shader.setLocalMatrix(matrix)
         paint.shader = shader
+        paint.alpha = alpha
         canvas.drawRoundRect(area, corner, corner, paint)
         paint.shader = null
         fill.color = CarTheme.MUSIC_DIM
