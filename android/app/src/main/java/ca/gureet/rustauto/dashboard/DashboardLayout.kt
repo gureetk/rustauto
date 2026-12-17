@@ -46,6 +46,9 @@ enum class Control {
     /** Rail: the unread conversations (Milestone 6), or back from them. */
     MESSAGES,
 
+    /** Rail: the phone's voice assistant (an opt-in setting). */
+    VOICE,
+
     /** Rail: switch between split and full screen. */
     TOGGLE,
 
@@ -310,6 +313,7 @@ data class DashboardLayout(
             parts: OverlayParts,
             hasMedia: Boolean,
             portraitPlayer: PortraitPlayerSize = PortraitPlayerSize.STANDARD,
+            voiceButton: Boolean = false,
         ): DashboardLayout {
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
@@ -359,7 +363,7 @@ data class DashboardLayout(
                 }
             }
 
-            val (clock, buttons) = railButtons(rail, portrait, ::px)
+            val (clock, buttons) = railButtons(rail, portrait, voiceButton, ::px)
 
             val mini = slots?.takeIf { it.mini }?.frame
             // The card mustn't run into a mini player below it on the same side.
@@ -627,12 +631,14 @@ data class DashboardLayout(
         private fun railButtons(
             rail: PixelRect,
             portrait: Boolean,
+            voiceButton: Boolean,
             px: (Float) -> Int,
         ): Pair<PixelRect, List<Hit>> {
             val size = px(RAIL_BUTTON_DP)
             val gap = px(RAIL_GAP_DP)
             val pad = px(RAIL_PADDING_DP)
             val start = mutableListOf(Control.MAPS, Control.MUSIC, Control.MESSAGES)
+            if (voiceButton) start += Control.VOICE
             val end = listOf(Control.TOGGLE, Control.EXIT)
 
             val length = if (portrait) rail.width else rail.height

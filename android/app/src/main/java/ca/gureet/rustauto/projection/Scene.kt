@@ -11,6 +11,7 @@ import android.util.Log
 import ca.gureet.rustauto.carhost.CarAppBridge
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
+import ca.gureet.rustauto.carhost.VoiceAssistant
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.PixelRect
@@ -213,6 +214,8 @@ class CarAppScene(
     private var carNight: Boolean? = null
     private val themeChoice = HostSettings.themeChoice(context)
     private val seeThroughTurnCard = HostSettings.seeThroughTurnCard(context)
+    /** The rail's voice button: opt-in, and only with an assistant installed. */
+    private val voiceButton = HostSettings.voiceButton(context) && VoiceAssistant.available(context)
     private var theme = CarTheme.of(isNight())
 
     init {
@@ -520,6 +523,7 @@ class CarAppScene(
             Control.PREVIOUS -> media?.previous()
             Control.PLAY_PAUSE -> media?.playPause()
             Control.NEXT -> media?.next()
+            Control.VOICE -> VoiceAssistant.launch(context)
             Control.EXIT -> onExitToCar()
         }
     }
@@ -577,6 +581,7 @@ class CarAppScene(
             height = content.height,
             dpi = geom.dpi,
             portraitPlayer = portraitPlayer,
+            voiceButton = voiceButton,
             mode = mode,
             player = playerPosition,
             parts = navigation?.parts?.copy(end = templates.endAction != null) ?: OverlayParts(guidance = false),
