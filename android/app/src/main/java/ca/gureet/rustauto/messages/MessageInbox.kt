@@ -64,6 +64,10 @@ class MessageInbox {
             .filter { c -> c.newestUnreadMs?.let { it > (readUpTo[c.key] ?: Long.MIN_VALUE) } == true }
             .sortedByDescending { it.newestUnreadMs }
 
+    /** The conversation with the newest message, read or not. */
+    val latest: Conversation?
+        get() = conversations.values.maxByOrNull { c -> c.messages.maxOfOrNull { it.timeMs } ?: Long.MIN_VALUE }
+
     /** Drops everything, as at the end of a session. */
     fun clear() {
         conversations.clear()

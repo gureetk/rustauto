@@ -1,6 +1,7 @@
 package ca.gureet.rustauto.projection
 
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -20,6 +21,7 @@ import ca.gureet.rustauto.dashboard.DashboardFrame
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.DashboardPainter
+import ca.gureet.rustauto.dashboard.RailIcons
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaWatcher
@@ -36,6 +38,8 @@ import ca.gureet.rustauto.template.MapGesture
 import ca.gureet.rustauto.template.MapGestures
 import ca.gureet.rustauto.template.TemplateController
 import ca.gureet.rustauto.template.TemplatePainter
+import ca.gureet.rustauto.theme.AppIcons
+import ca.gureet.rustauto.theme.CarTheme
 import kotlin.math.roundToInt
 
 /**
@@ -188,6 +192,9 @@ class CarAppScene(
     private var mode = HostSettings.dashboardMode(context)
     /** Day or night as the car last reported it; null until it does (or if it never will). */
     private var carNight: Boolean? = null
+    private val themeChoice = HostSettings.themeChoice(context)
+    private var theme = CarTheme.of(isNight())
+    private val appIcons = AppIcons(context)
     private var appLayer: SurfaceLayer? = null
     private var dashboardLayer: CanvasLayer? = null
     private var templateLayer: CanvasLayer? = null
@@ -256,6 +263,8 @@ class CarAppScene(
             ticks++
             // Notification access may be granted while connected; pick it up within a few seconds.
             if (!mediaAccess && ticks % ACCESS_CHECK_TICKS == 0 && MediaAccess.granted(context)) startMedia()
+            // The phone's dark theme can change while connected (Automatic follows it without a car signal).
+            updateTheme()
             mediaScreen.tick()
             render()
             val now = System.currentTimeMillis()
@@ -302,7 +311,8 @@ class CarAppScene(
             )
             logTouchMapping(geometry)
             main.post(ticker)
-            // The app needs the screen size in onAppCreate, so set the surface first.
+            // The app needs the screen size and day or night in onAppCreate, so set them first.
+            newBridge.setNight(theme.night)
             newBridge.setSurface(created.surface, geometry)
             newBridge.start()
         } else if (geometry != previous) {
@@ -318,9 +328,27 @@ class CarAppScene(
     }
 
     override fun onCarNight(night: Boolean) {
-        if (carNight == night) return
+        if (stopped || carNight == night) return
         carNight = night
         Log.i(TAG, "car reports ${if (night) "night" else "day"}")
+        updateTheme()
+    }
+
+    /** Day or night from the setting, the car and the phone's own theme. */
+    private fun isNight(): Boolean {
+        val phoneNight = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
+            Configuration.UI_MODE_NIGHT_YES
+        return CarTheme.isNight(themeChoice, carNight, phoneNight)
+    }
+
+    /** Switches between the day and night themes when the answer changes, and tells the app. */
+    private fun updateTheme() {
+        val night = isNight()
+        if (night == theme.night) return
+        theme = CarTheme.of(night)
+        Log.i(TAG, "car screen theme: ${if (night) "night" else "day"}")
+        bridge?.setNight(night)
+        render()
     }
 
     override fun onTouchScreen(width: Int, height: Int) {
@@ -562,12 +590,28 @@ class CarAppScene(
                 mediaOpen = mediaScreen.isOpen,
                 unread = messages.unreadCount,
                 messagesOpen = messages.isOpen,
+                theme = theme,
+                icons = railIcons(current),
             ),
         )
         templates.render()
         mediaScreen.render()
         messages.render()
         messageLayer?.visible = messages.showing
+    }
+
+    /**
+     * The real apps' round icons for the rail: the navigation app, the music
+     * app playing (or the one last opened full screen), and the messaging app
+     * with the newest message. Cached, so this is cheap once a second.
+     */
+    private fun railIcons(l: DashboardLayout): RailIcons {
+        val size = l.px(RAIL_ICON_DP).roundToInt()
+        return RailIcons(
+            maps = appIcons.circle(app.component.packageName, size),
+            music = appIcons.circle(nowPlaying?.packageName ?: HostSettings.mediaApp(context), size),
+            messages = appIcons.circle(messages.railApp, size),
+        )
     }
 
     /** Where the media screen goes: everything beside the rail (above it on a portrait screen). */
@@ -639,5 +683,6 @@ class CarAppScene(
         const val TICK_MS = 1000L
         const val MIN_TICK_MS = 50L
         const val ACCESS_CHECK_TICKS = 5
+        const val RAIL_ICON_DP = 40f
     }
 }

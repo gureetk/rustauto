@@ -244,6 +244,31 @@ Not in this milestone: voice search (no microphone channel yet), custom
 browse actions on items, the app's settings screen (`Car App Library`
 `MEDIA_SETTINGS` intents), and limiting long lists while driving.
 
+## Milestone 8: the Material 3 car screen
+
+The approved "Native Material 3" design (round 5) across the whole car
+screen: the map full bleed with rustauto's widgets floating over it, day and
+night themes that follow the car, and motion that's cheap to draw. See
+[`car-app-host.md`](car-app-host.md#how-milestone-4-lays-out-the-car-screen).
+
+- [x] The car's night signal from its sensor channel (`NIGHT_DATA`).
+- [x] Day and night themes: neutral off-white and near-black widgets, the
+      accent only on the turn card, Play/Pause and Reply. A "Car screen
+      theme" setting (Automatic, Light, Dark), and the car app told the same
+      through its configuration so its map matches.
+- [x] Floating widgets 12 dp apart: a pill rail with the real apps' icons as
+      circles, evenly spaced, and a round highlight; the navigation card as
+      one widget with the turn block, "Then" row and ETA block.
+- [x] Music on its blurred, dimmed album art: the split-screen card, the
+      portrait strips (80, 112 and 208 dp) and the mini player pill.
+- [ ] The message banner as its own card beside a smaller music card.
+- [ ] The app's own cards and map buttons in the same style.
+- [ ] The media screen in the same style.
+- [ ] Motion: Material easing, transform and fade only, redrawn per frame
+      only while something moves, and a plain fade with reduced motion.
+- [ ] Confirmed on the DHU (landscape, portrait and wide).
+- [ ] Confirmed in the car.
+
 ## Later
 
 - An app launcher behind the rail's apps button.

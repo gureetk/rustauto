@@ -129,19 +129,19 @@ class MessageLayoutTest {
         assertNull(right.first.player)
         assertInside(map, right.second.frame)
         assertInside(map, left.second.frame)
-        assertEquals(map.right - 8, right.second.frame.right)
-        assertEquals(map.left + 8, left.second.frame.left)
-        assertEquals(map.bottom - 8, right.second.frame.bottom)
+        assertEquals(map.right - 12, right.second.frame.right)
+        assertEquals(map.left + 12, left.second.frame.left)
+        assertEquals(map.bottom - 12, right.second.frame.bottom)
         assertBannerParts(right.second)
     }
 
     @Test
     fun bannerOverTheMediaScreenIsAtTheTop() {
-        val area = PixelRect(76, 0, 724, 480)
+        val area = PixelRect(84, 0, 716, 480)
         val b = BannerPlacement.overMedia(area, density = 1f, uiScale = 1f)
         assertInside(area, b.frame)
-        assertEquals(8, b.frame.top)
-        assertEquals(area.right - 8, b.frame.right)
+        assertEquals(12, b.frame.top)
+        assertEquals(area.right - 12, b.frame.right)
         assertBannerParts(b)
     }
 
@@ -188,13 +188,20 @@ class MessageLayoutTest {
         for ((_, r) in l.targets) assertInside(l.frame, r)
     }
 
+    /** The music's side of the screen: right of the map, or between the map and the rail. */
+    private fun musicSide(d: DashboardLayout): PixelRect = if (d.portrait) {
+        PixelRect(0, d.map.bottom, d.width, d.rail.top - d.map.bottom)
+    } else {
+        PixelRect(d.map.right, 0, d.width - d.map.right, d.height)
+    }
+
     @Test
     fun landscapePanelCoversTheMusicColumnNotTheRail() {
         val d = dashboard()
         val l = MessageLayout.compute(d, MessageView.Thread("a"))
         assertTrue(l.frame.left >= d.rail.right)
         assertNotNull(l.column)
-        assertInside(l.column!!, d.playerColumn!!)
+        assertInside(l.column!!, musicSide(d))
         assertEquals(l.column, l.covered)
         // Wider than the music panel, but the map keeps a strip.
         assertTrue(l.frame.width > d.player!!.frame.width)
@@ -230,7 +237,7 @@ class MessageLayoutTest {
         val d = dashboard(width = 768, height = 1024)
         val l = MessageLayout.compute(d, MessageView.Thread("a"))
         assertTrue(l.frame.bottom <= d.rail.top)
-        assertInside(l.column!!, d.playerColumn!!)
+        assertInside(l.column!!, musicSide(d))
         assertTrue(l.stackedButtons)
         assertTargetsApart(l)
     }

@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
+import ca.gureet.rustauto.theme.ThemeChoice
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
 import ca.gureet.rustauto.media.MediaApps
@@ -71,6 +72,7 @@ class HostSettingsActivity : AppCompatActivity() {
         content.addView(hint(R.string.host_settings_hint))
 
         addNavigationSection(content)
+        addThemeSection(content)
         addPlayerSection(content)
         addPortraitPlayerSection(content)
         addMessagesSection(content)
@@ -123,6 +125,24 @@ class HostSettingsActivity : AppCompatActivity() {
             getString(R.string.host_settings_test_pattern_hint),
             enabled = true,
         )
+    }
+
+    private fun addThemeSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_theme_heading))
+        content.addView(hint(R.string.host_settings_theme_hint))
+        val group = RadioGroup(this)
+        content.addView(group)
+        val current = HostSettings.themeChoice(this)
+        val choices = listOf(
+            ThemeChoice.AUTOMATIC to R.string.host_settings_theme_automatic,
+            ThemeChoice.LIGHT to R.string.host_settings_theme_light,
+            ThemeChoice.DARK to R.string.host_settings_theme_dark,
+        )
+        for ((choice, label) in choices) {
+            group.addView(option(getString(label), checked = choice == current, enabled = true) {
+                HostSettings.saveThemeChoice(this, choice)
+            })
+        }
     }
 
     private fun addPlayerSection(content: LinearLayout) {

@@ -79,7 +79,7 @@ data class PlayerSlots(
     /** The panel, the strip or the floating mini player. */
     val frame: PixelRect,
     val style: PlayerStyle,
-    /** The app's name, where there's room for it (panel, large strip). */
+    /** The app's icon and name, where there's room for them (the panel). */
     val source: PixelRect?,
     /** Album art, if there's room. */
     val art: PixelRect?,
@@ -94,12 +94,19 @@ data class PlayerSlots(
     val scale: Float = 1f,
     /** Whether the elapsed and total times go under the progress bar. */
     val progressTimes: Boolean = true,
-    /** Title and artist text sizes in dp. */
-    val titleDp: Float = 20f,
+    /** Title and artist text sizes in dp, and their line heights. */
+    val titleDp: Float = 22f,
     val artistDp: Float = 16f,
+    val titleLineDp: Float = 26f,
+    val artistLineDp: Float = 20f,
+    /** Title and artist on one line ("Title · Artist"), for the thinnest strip. */
+    val oneLine: Boolean = false,
     /** Previous/next and play/pause icon sizes in dp. */
     val skipIconDp: Float = 28f,
     val playIconDp: Float = 34f,
+    /** Corner radius of the card and of the art, in dp. */
+    val cornerDp: Float = 28f,
+    val artCornerDp: Float = 24f,
     /** False when the player is shrunk beside a message banner: no Previous button. */
     val showPrevious: Boolean = true,
 ) {
@@ -107,19 +114,22 @@ data class PlayerSlots(
 }
 
 /**
- * The Milestone 4 car screen, in pixels of the visible area (the car app's
- * surface, origin at its top left):
+ * The car screen, in pixels of the visible area (the car app's surface,
+ * origin at its top left). The map fills the whole screen and rustauto's
+ * widgets float over it, 12 dp from the edges and from each other:
  *
- * - a rail on the driver's side with the clock and buttons, down the left of a
- *   landscape screen or along the bottom of a portrait (or near-square) one;
- * - the map, which is the car app's surface showing through everything rustauto
- *   doesn't draw over;
- * - the navigation card in the map's top-left corner;
- * - the music player in split screen: a panel beside the map on a landscape
- *   screen, or a strip under the map on a portrait one ([PortraitPlayerSize]);
- * - in full screen, a floating mini player in a bottom corner of the map.
+ * - a pill-shaped rail on the driver's side with the clock and buttons, down
+ *   the left of a landscape screen or along the bottom of a portrait (or
+ *   near-square) one;
+ * - the navigation card in the top-left corner of the map;
+ * - the music player in split screen: a tall card on the right of a
+ *   landscape screen, or a strip above the rail on a portrait one
+ *   ([PortraitPlayerSize]);
+ * - in full screen, a mini player in a bottom corner of the map.
  *
- * [clear] is the biggest rectangle of map that nothing covers. It goes to the
+ * [map] is the part of the map between the rail and the split-screen player,
+ * where the navigation card, the app's own cards and its map buttons go.
+ * [clear] is the biggest rectangle of it that nothing covers. It goes to the
  * car app as its visible and stable area, so the vehicle and route stay in
  * view. Sizes are in dp scaled by the head unit's dpi. The player and the
  * navigation card also grow by [uiScale] on screens bigger than 800x480 dp,
@@ -137,14 +147,13 @@ data class DashboardLayout(
     val mode: DashboardMode,
     /** How much the player and navigation card grow on this screen: 1 to [MAX_UI_SCALE]. */
     val uiScale: Float,
+    /** The rail's pill. */
     val rail: PixelRect,
     /** Where the clock goes, inside [rail]. */
     val clock: PixelRect,
     val railButtons: List<Hit>,
-    /** The part of the screen showing the map. */
+    /** The map between the rail and the split-screen player. */
     val map: PixelRect,
-    /** The dark area behind the split-screen player (the panel or strip plus its margins). */
-    val playerColumn: PixelRect?,
     val player: PlayerSlots?,
     val nav: OverlayLayout,
     /** The map nothing covers; sent to the car app as its visible and stable area. */
@@ -166,7 +175,7 @@ data class DashboardLayout(
     /**
      * The control under ([x], [y]), allowing [TOUCH_SLOP_DP] around each
      * button for fingers on a bumpy road. The nearest button wins. Elsewhere
-     * on the player (the split-screen panel, or the mini player when
+     * on the player (the split-screen card, or the mini player when
      * [withPlayer]) is [Control.OPEN_PLAYER]. With [railOnly] (the media
      * screen covers the rest), only the rail's buttons count.
      */
@@ -183,16 +192,20 @@ data class DashboardLayout(
     }
 
     companion object {
-        const val RAIL_DP = 76f
-        const val RAIL_PORTRAIT_DP = 72f
+        /** Rail width (landscape) or height (portrait). */
+        const val RAIL_DP = 72f
         const val RAIL_BUTTON_DP = 56f
+        /** The same gap between every pair of rail buttons. */
         const val RAIL_GAP_DP = 8f
-        const val RAIL_PADDING_DP = 12f
+        /** From the pill's ends to the clock and the last button; (72 - 56) / 2, as on its sides. */
+        const val RAIL_PADDING_DP = 8f
         const val CLOCK_DP = 48f
         const val CLOCK_WIDTH_PORTRAIT_DP = 64f
 
-        const val MARGIN_DP = 8f
-        const val PANEL_FRACTION = 0.35f
+        /** From the screen's edges to the widgets, and between widgets. */
+        const val MARGIN_DP = 12f
+        /** The split-screen player's share of the screen's width. */
+        const val PANEL_FRACTION = 0.33f
         const val PANEL_MIN_DP = 240f
         const val PANEL_MAX_DP = 300f
         const val PANEL_MAX_FRACTION = 0.45f
@@ -202,13 +215,18 @@ data class DashboardLayout(
         const val MINI_WIDTH_DP = 400f
         const val MINI_HEIGHT_DP = 72f
 
-        const val PLAY_DP = 76f
+        const val PLAY_DP = 72f
         /** Previous and next. */
         const val SKIP_DP = 56f
-        const val BUTTON_GAP_DP = 16f
+        const val BUTTON_GAP_DP = 12f
         const val MINI_PLAY_DP = 56f
         const val MINI_SKIP_DP = 48f
-        const val MINI_BUTTON_GAP_DP = 6f
+        const val MINI_BUTTON_GAP_DP = 4f
+
+        /** The navigation card's width over a split-screen map, and over a wide one. */
+        const val NAV_WIDTH_DP = 280f
+        const val NAV_WIDE_WIDTH_DP = 300f
+        const val NAV_WIDE_MAP_DP = 600f
 
         const val TOUCH_SLOP_DP = 8f
 
@@ -258,58 +276,41 @@ data class DashboardLayout(
             fun spx(dp: Float): Int = (dp * density * scale).roundToInt()
 
             val rail: PixelRect
-            var map: PixelRect
-            var playerColumn: PixelRect? = null
+            val map: PixelRect
             var slots: PlayerSlots? = null
 
             if (!portrait) {
                 val railWidth = px(RAIL_DP).coerceAtMost(w / 4)
-                rail = PixelRect(0, 0, railWidth, h)
-                map = PixelRect(railWidth, 0, w - railWidth, h)
+                rail = PixelRect(margin, margin, railWidth, (h - 2 * margin).coerceAtLeast(1))
                 if (mode == DashboardMode.SPLIT) {
-                    // The panel is always on the right, away from the driver's rail.
-                    val available = w - railWidth
-                    val panelWidth = (available * PANEL_FRACTION).roundToInt()
+                    // The player is always on the right, away from the driver's rail.
+                    val available = w - rail.right
+                    val panelWidth = (w * PANEL_FRACTION).roundToInt()
                         .coerceIn(spx(PANEL_MIN_DP), spx(PANEL_MAX_DP))
                         .coerceAtMost((available * PANEL_MAX_FRACTION).roundToInt())
-                    val columnWidth = (panelWidth + 2 * margin).coerceAtMost(available - 1).coerceAtLeast(1)
-                    val column = PixelRect(w - columnWidth, 0, columnWidth, h)
-                    playerColumn = column
-                    map = PixelRect(railWidth, 0, (column.left - railWidth).coerceAtLeast(1), h)
-                    val panel = PixelRect(
-                        column.left + margin,
-                        margin,
-                        (columnWidth - 2 * margin).coerceAtLeast(1),
-                        (h - 2 * margin).coerceAtLeast(1),
-                    )
+                        .coerceAtLeast(1)
+                    val panel = PixelRect(w - margin - panelWidth, margin, panelWidth, (h - 2 * margin).coerceAtLeast(1))
+                    map = PixelRect(rail.right, 0, (panel.left - rail.right).coerceAtLeast(1), h)
                     slots = panelSlots(panel, scale, ::spx)
-                } else if (player != PlayerPosition.HIDDEN && hasMedia) {
-                    slots = miniSlots(map, player, margin, scale, ::spx)
+                } else {
+                    map = PixelRect(rail.right, 0, (w - rail.right).coerceAtLeast(1), h)
+                    if (player != PlayerPosition.HIDDEN && hasMedia) slots = miniSlots(map, player, margin, scale, ::spx)
                 }
             } else {
-                val railHeight = px(RAIL_PORTRAIT_DP).coerceAtMost(h / 4)
-                rail = PixelRect(0, h - railHeight, w, railHeight)
-                map = PixelRect(0, 0, w, h - railHeight)
+                val railHeight = px(RAIL_DP).coerceAtMost(h / 4)
+                rail = PixelRect(margin, h - margin - railHeight, (w - 2 * margin).coerceAtLeast(1), railHeight)
                 if (mode == DashboardMode.SPLIT) {
-                    // Music across the bottom, above the rail; the map keeps the full width.
-                    // The strip is drawn at its design size (dp), not grown with the screen,
-                    // so it stays as thin as chosen.
-                    val available = h - railHeight
-                    val columnHeight = (px(portraitPlayer.heightDp) + 2 * margin)
-                        .coerceAtMost(available - 1)
+                    // Music across the bottom, above the rail. The strip is drawn at its
+                    // design size (dp), not grown with the screen, so it stays as thin as chosen.
+                    val stripHeight = px(portraitPlayer.heightDp)
+                        .coerceAtMost(rail.top - 2 * margin - 1)
                         .coerceAtLeast(1)
-                    val column = PixelRect(0, available - columnHeight, w, columnHeight)
-                    playerColumn = column
-                    map = PixelRect(0, 0, w, column.top.coerceAtLeast(1))
-                    val strip = PixelRect(
-                        margin,
-                        column.top + margin,
-                        (w - 2 * margin).coerceAtLeast(1),
-                        (columnHeight - 2 * margin).coerceAtLeast(1),
-                    )
+                    val strip = PixelRect(margin, rail.top - margin - stripHeight, (w - 2 * margin).coerceAtLeast(1), stripHeight)
+                    map = PixelRect(0, 0, w, strip.top.coerceAtLeast(1))
                     slots = stripSlots(strip, portraitPlayer, ::px)
-                } else if (player != PlayerPosition.HIDDEN && hasMedia) {
-                    slots = miniSlots(map, player, margin, scale, ::spx)
+                } else {
+                    map = PixelRect(0, 0, w, rail.top.coerceAtLeast(1))
+                    if (player != PlayerPosition.HIDDEN && hasMedia) slots = miniSlots(map, player, margin, scale, ::spx)
                 }
             }
 
@@ -332,6 +333,7 @@ data class DashboardLayout(
                 density = density,
                 parts = parts,
                 scale = scale * (if (compact) OverlayLayout.COMPACT_SCALE else 1f),
+                widthDp = if (map.width >= spx(NAV_WIDE_MAP_DP)) NAV_WIDE_WIDTH_DP else NAV_WIDTH_DP,
             )
             val obstacles = listOfNotNull(nav.bounds, mini)
             val clear = ClearArea.largest(map, obstacles, margin)
@@ -347,7 +349,6 @@ data class DashboardLayout(
                 clock = clock,
                 railButtons = buttons,
                 map = map,
-                playerColumn = playerColumn,
                 player = slots,
                 nav = nav,
                 clear = clear,
@@ -355,37 +356,43 @@ data class DashboardLayout(
         }
 
         /**
-         * The split-screen panel: app name, art, title, progress, then the
-         * buttons at the bottom. [px] converts dp to pixels at [scale].
+         * The split-screen card: the app, the art, title and artist and the
+         * progress bar from the top, and previous, play/pause and next along
+         * the bottom. The art takes what height is left, up to [ART_MAX_DP].
+         * [px] converts dp to pixels at [scale].
          */
         private fun panelSlots(panel: PixelRect, scale: Float, px: (Float) -> Int): PlayerSlots {
             val pad = px(16f)
             val inner = (panel.width - 2 * pad).coerceAtLeast(1)
             val left = panel.left + pad
-            val source = PixelRect(left, panel.top + px(18f), inner, px(18f))
+            val source = PixelRect(left, panel.top + pad, inner, px(24f))
 
             // Previous, play/pause and next, centred along the bottom.
             val play = px(PLAY_DP)
             val skip = px(SKIP_DP)
             val gap = px(BUTTON_GAP_DP)
             val buttonsLeft = panel.left + (panel.width - (skip + gap + play + gap + skip)) / 2
-            val playTop = panel.bottom - px(20f) - play
+            val playTop = panel.bottom - pad - play
             val skipTop = playTop + (play - skip) / 2
             val previous = PixelRect(buttonsLeft, skipTop, skip, skip)
             val playPause = PixelRect(previous.right + gap, playTop, play, play)
             val nextRect = PixelRect(playPause.right + gap, skipTop, skip, skip)
 
-            val progress = PixelRect(left, playTop - px(14f) - px(26f), inner, px(26f))
-            val text = PixelRect(left, progress.top - px(14f) - px(46f), inner, px(46f))
-
-            val artTop = source.bottom + px(14f)
-            val room = text.top - px(14f) - artTop
-            val artSize = minOf(room, inner, px(ART_MAX_DP))
+            // Under the art: 12 dp, title and artist (46), 14 dp, the progress bar and times (28).
+            val textHeight = px(46f)
+            val progressHeight = px(28f)
+            val below = px(12f) + textHeight + px(14f) + progressHeight
+            val artTop = source.bottom + px(10f)
+            val room = playTop - pad - below - artTop
+            val artSize = minOf(room, (inner * 0.72f).roundToInt(), px(ART_MAX_DP))
             val art = if (artSize >= px(ART_MIN_DP)) {
-                PixelRect(panel.left + (panel.width - artSize) / 2, artTop + (room - artSize) / 2, artSize, artSize)
+                PixelRect(panel.left + (panel.width - artSize) / 2, artTop, artSize, artSize)
             } else {
                 null
             }
+            val textTop = art?.let { it.bottom + px(12f) } ?: artTop
+            val text = PixelRect(left, textTop, inner, textHeight)
+            val progress = PixelRect(left, text.bottom + px(14f), inner, progressHeight)
             return PlayerSlots(
                 frame = panel,
                 style = PlayerStyle.PANEL,
@@ -401,80 +408,122 @@ data class DashboardLayout(
         }
 
         /**
-         * The portrait split-screen strip: art on the left, title, artist and
-         * progress in the middle, previous, play/pause and next on the right,
-         * sized for [size]. The large strip also shows the app's name.
+         * The portrait split-screen strip, sized for [size]: art on the left,
+         * then title, artist and progress, with previous, play/pause and next
+         * on the right (under the text on the large strip).
          */
         private fun stripSlots(strip: PixelRect, size: PortraitPlayerSize, px: (Float) -> Int): PlayerSlots {
             val spec = when (size) {
-                PortraitPlayerSize.LARGE -> StripSpec(art = 176f, pad = 16f, play = 76f, skip = 56f, gap = 16f,
-                    title = 20f, artist = 16f, times = true, source = true)
-                PortraitPlayerSize.STANDARD -> StripSpec(art = 88f, pad = 12f, play = 64f, skip = 48f, gap = 12f,
-                    title = 18f, artist = 14f, times = true, source = false)
-                PortraitPlayerSize.COMPACT -> StripSpec(art = 64f, pad = 12f, play = 56f, skip = 48f, gap = 12f,
-                    title = 16f, artist = 14f, times = false, source = false)
+                PortraitPlayerSize.LARGE -> StripSpec(
+                    art = 176f, artCorner = 28f, pad = 16f, play = 76f, skip = 60f, gap = 16f,
+                    title = 28f, titleLine = 32f, artist = 20f, artistLine = 24f, times = true, corner = 28f,
+                )
+                PortraitPlayerSize.STANDARD -> StripSpec(
+                    art = 88f, artCorner = 20f, pad = 12f, play = 64f, skip = 52f, gap = 8f,
+                    title = 22f, titleLine = 26f, artist = 16f, artistLine = 20f, times = true, corner = 28f,
+                )
+                PortraitPlayerSize.COMPACT -> StripSpec(
+                    art = 64f, artCorner = 16f, pad = 8f, play = 56f, skip = 48f, gap = 8f,
+                    title = 20f, titleLine = 24f, artist = 20f, artistLine = 0f, times = false,
+                    corner = PortraitPlayerSize.COMPACT.heightDp / 2f,
+                )
             }
             val pad = px(spec.pad)
             val h = strip.height
             // Narrow screens get smaller art so the title keeps some room.
             val artSize = px(spec.art)
-                .coerceAtMost(h - 2 * px(8f))
+                .coerceAtMost(h - 2 * pad)
                 .coerceAtMost(strip.width / 4)
                 .coerceAtLeast(1)
             val art = PixelRect(strip.left + pad, strip.top + (h - artSize) / 2, artSize, artSize)
+            val textLeft = art.right + px(14f)
 
             val play = px(spec.play)
             val skip = px(spec.skip)
             val gap = px(spec.gap)
+            val row = skip + gap + play + gap + skip
+            val titleBlock = px(spec.titleLine) + px(spec.artistLine)
+            val progressHeight = if (spec.times) px(28f) else px(4f)
+
+            if (size == PortraitPlayerSize.LARGE) {
+                // Text, progress, then the buttons centred under them.
+                val textWidth = (strip.right - pad - textLeft).coerceAtLeast(1)
+                val block = titleBlock + px(18f) + progressHeight + px(14f) + play
+                val top = strip.top + ((h - block) / 2).coerceAtLeast(px(8f))
+                val text = PixelRect(textLeft, top, textWidth, titleBlock)
+                val progress = PixelRect(textLeft, text.bottom + px(18f), textWidth, progressHeight)
+                val playTop = progress.bottom + px(14f)
+                val buttonsLeft = textLeft + (textWidth - row) / 2
+                val skipTop = playTop + (play - skip) / 2
+                val previous = PixelRect(buttonsLeft, skipTop, skip, skip)
+                val playPause = PixelRect(previous.right + gap, playTop, play, play)
+                val next = PixelRect(playPause.right + gap, skipTop, skip, skip)
+                return stripOf(strip, spec, art, text, progress, previous, playPause, next)
+            }
+
+            val right = strip.right - px(if (size == PortraitPlayerSize.COMPACT) 14f else 16f)
             val skipTop = strip.top + (h - skip) / 2
-            val next = PixelRect(strip.right - pad - skip, skipTop, skip, skip)
+            val next = PixelRect(right - skip, skipTop, skip, skip)
             val playPause = PixelRect(next.left - gap - play, strip.top + (h - play) / 2, play, play)
             val previous = PixelRect(playPause.left - gap - skip, skipTop, skip, skip)
-
-            // Title and artist, then the progress bar (and times), centred as a block.
-            val textLeft = art.right + px(16f)
-            val textWidth = (previous.left - px(16f) - textLeft).coerceAtLeast(1)
-            val sourceHeight = if (spec.source) px(18f) + px(12f) else 0
-            val textHeight = px(spec.title + 6f) + px(spec.artist + 4f)
-            val progressHeight = if (spec.times) px(26f) else px(4f)
-            val block = sourceHeight + textHeight + px(8f) + progressHeight
+            val textWidth = (previous.left - px(14f) - textLeft).coerceAtLeast(1)
+            val progressGap = px(if (spec.times) 10f else 8f)
+            val block = titleBlock + progressGap + progressHeight
             val top = strip.top + (h - block) / 2
-            val source = if (spec.source) PixelRect(textLeft, top, textWidth, px(18f)) else null
-            val text = PixelRect(textLeft, top + sourceHeight, textWidth, textHeight)
-            val progress = PixelRect(textLeft, text.bottom + px(8f), textWidth, progressHeight)
-            return PlayerSlots(
-                frame = strip,
-                style = PlayerStyle.STRIP,
-                source = source,
-                art = art,
-                text = text,
-                progress = progress,
-                previous = previous,
-                playPause = playPause,
-                next = next,
-                progressTimes = spec.times,
-                titleDp = spec.title,
-                artistDp = spec.artist,
-                skipIconDp = spec.skip / 2f,
-                playIconDp = spec.play * 7f / 16f,
-            )
+            val text = PixelRect(textLeft, top, textWidth, titleBlock)
+            val progress = PixelRect(textLeft, text.bottom + progressGap, textWidth, progressHeight)
+            return stripOf(strip, spec, art, text, progress, previous, playPause, next)
         }
+
+        private fun stripOf(
+            strip: PixelRect,
+            spec: StripSpec,
+            art: PixelRect,
+            text: PixelRect,
+            progress: PixelRect,
+            previous: PixelRect,
+            playPause: PixelRect,
+            next: PixelRect,
+        ) = PlayerSlots(
+            frame = strip,
+            style = PlayerStyle.STRIP,
+            source = null,
+            art = art,
+            text = text,
+            progress = progress,
+            previous = previous,
+            playPause = playPause,
+            next = next,
+            progressTimes = spec.times,
+            titleDp = spec.title,
+            artistDp = spec.artist,
+            titleLineDp = spec.titleLine,
+            artistLineDp = spec.artistLine,
+            oneLine = spec.artistLine == 0f,
+            cornerDp = spec.corner,
+            artCornerDp = spec.artCorner,
+        )
 
         private class StripSpec(
             val art: Float,
+            val artCorner: Float,
             val pad: Float,
             val play: Float,
             val skip: Float,
             val gap: Float,
             val title: Float,
+            val titleLine: Float,
             val artist: Float,
+            /** 0 puts the artist on the title's line. */
+            val artistLine: Float,
             val times: Boolean,
-            val source: Boolean,
+            val corner: Float,
         )
 
         /**
-         * The floating mini player in the map's bottom corner on the player's
-         * side. [px] converts dp to pixels at [scale].
+         * The floating mini player, a pill in the map's bottom corner on the
+         * player's side: round art, title and artist, previous, play/pause
+         * and next. [px] converts dp to pixels at [scale].
          */
         private fun miniSlots(
             map: PixelRect,
@@ -489,7 +538,8 @@ data class DashboardLayout(
             val frame = PixelRect(left, map.bottom - margin - height, width, height)
 
             val pad = px(8f)
-            val art = PixelRect(frame.left + pad, frame.top + (height - px(56f)) / 2, px(56f), px(56f))
+            val artSize = px(56f)
+            val art = PixelRect(frame.left + pad, frame.top + (height - artSize) / 2, artSize, artSize)
             val skipSize = px(MINI_SKIP_DP)
             val playSize = px(MINI_PLAY_DP)
             val gap = px(MINI_BUTTON_GAP_DP)
@@ -497,8 +547,8 @@ data class DashboardLayout(
             val next = PixelRect(frame.right - pad - skipSize, skipTop, skipSize, skipSize)
             val playPause = PixelRect(next.left - gap - playSize, frame.top + (height - playSize) / 2, playSize, playSize)
             val previous = PixelRect(playPause.left - gap - skipSize, skipTop, skipSize, skipSize)
-            val textLeft = art.right + px(10f)
-            val text = PixelRect(textLeft, frame.top, (previous.left - px(10f) - textLeft).coerceAtLeast(1), height)
+            val textLeft = art.right + px(12f)
+            val text = PixelRect(textLeft, frame.top, (previous.left - px(8f) - textLeft).coerceAtLeast(1), height)
             return PlayerSlots(
                 frame,
                 style = PlayerStyle.MINI,
@@ -510,13 +560,23 @@ data class DashboardLayout(
                 playPause = playPause,
                 next = next,
                 scale = scale,
+                titleDp = 18f,
+                artistDp = 14f,
+                titleLineDp = 22f,
+                artistLineDp = 18f,
+                skipIconDp = 24f,
+                playIconDp = 28f,
+                cornerDp = MINI_HEIGHT_DP / 2f,
+                artCornerDp = 28f,
             )
         }
 
         /**
-         * The clock and buttons: the navigation app, music and messages at
-         * the start, the split/full toggle and exit at the end. On a rail too
-         * short for everything, the start buttons go first, last one first.
+         * The clock and buttons: the navigation app, music and messages after
+         * the clock, the split/full toggle and exit at the far end, with the
+         * same gap between every pair. On a rail too short for everything,
+         * the start buttons go first, last one first. A portrait rail centres
+         * the start buttons between the clock and the end buttons.
          */
         private fun railButtons(
             rail: PixelRect,
@@ -531,10 +591,17 @@ data class DashboardLayout(
 
             val length = if (portrait) rail.width else rail.height
             val clockLength = if (portrait) px(CLOCK_WIDTH_PORTRAIT_DP) else px(CLOCK_DP)
-            val startOffset = pad + clockLength + pad
-            fun endOfStart() = startOffset + start.size * size + (start.size - 1).coerceAtLeast(0) * gap
-            val startOfEnd = length - pad - end.size * size - (end.size - 1) * gap
-            while (start.isNotEmpty() && endOfStart() + gap > startOfEnd) start.removeAt(start.lastIndex)
+            val minStart = pad + clockLength + gap
+            fun groupLength(count: Int) = count * size + (count - 1).coerceAtLeast(0) * gap
+            val startOfEnd = length - pad - groupLength(end.size)
+            while (start.isNotEmpty() && minStart + groupLength(start.size) + gap > startOfEnd) start.removeAt(start.lastIndex)
+            val startOffset = if (portrait) {
+                ((length - groupLength(start.size)) / 2)
+                    .coerceAtMost(startOfEnd - gap - groupLength(start.size))
+                    .coerceAtLeast(minStart)
+            } else {
+                minStart
+            }
 
             fun place(offset: Int): PixelRect = if (portrait) {
                 PixelRect(rail.left + offset, rail.top + (rail.height - size) / 2, size, size)

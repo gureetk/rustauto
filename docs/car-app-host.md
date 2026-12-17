@@ -137,31 +137,55 @@ junction images, and other templates such as route previews and lists.
 
 ## How Milestone 4 lays out the car screen
 
-The car screen becomes a dashboard: a rail on the driver's side, the map,
-the navigation card in the map's corner, and a music player. Code:
-`dashboard/`, `media/`, `projection/Scene.kt`.
+The car screen becomes a dashboard: the map fills the screen, and widgets
+float over it: a rail on the driver's side, the navigation card in the map's
+corner, and a music player. The look is the "Native Material 3" design
+(round 5): neutral near-black or off-white cards, the accent only on the turn
+card, Play/Pause and Reply, and music on its blurred album art. Code:
+`dashboard/`, `theme/`, `media/`, `projection/Scene.kt`.
 
 - `DashboardLayout` computes everything in dp scaled by the head unit's dpi,
   in pixels of the visible area. A screen narrower than 1.2 times its height
   counts as portrait (a 2023 Volvo's Android Auto area is about 768x740).
-  - Landscape: a 76 dp rail down the left. Split screen gives the player a
-    panel on the right of 35% of the rest, 240 to 300 dp. Full screen shows
-    the map with a 400x72 dp floating mini player in a bottom corner.
-  - Portrait: a 72 dp rail along the bottom and the map above it. Split
-    screen puts a full-width music strip between the map and the rail: 208,
-    112 or 80 dp tall (the Large, Standard and Compact setting; Standard by
-    default), drawn at that size rather than the UI scale. Full screen shows
-    the floating mini player, as on landscape.
-  - The navigation card is one stack in the map's top-left corner: turn
-    card, "Then" strip, lanes and an ETA strip. It shrinks to 85% when the
-    map is narrower than 560 dp (split screen on an 800x480 head unit).
+  Widgets sit 12 dp from the screen's edges and from each other.
+  - Landscape: a 72 dp pill rail down the left. Split screen gives the
+    player a card on the right a third of the screen wide, 240 to 300 dp.
+    Full screen shows the map with a 400x72 dp mini player pill in a bottom
+    corner. On the DHU's 800x480: rail (12, 12, 72x456), turn card
+    (96, 12, 280x240), player (524, 12, 264x456).
+  - Portrait: a 72 dp pill rail along the bottom and the map above it. Split
+    screen puts a music strip 12 dp above the rail: 208, 112 or 80 dp tall
+    (the Large, Standard and Compact setting; Standard by default), drawn at
+    that size rather than the UI scale. Compact puts "Title · Artist" on one
+    line; Large puts the buttons under the text. Full screen shows the mini
+    player, as on landscape.
+  - The rail: the clock at the top (left on portrait), then the navigation
+    app, the music app and the messaging app as round icons (their real
+    launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
+    the split/full toggle and exit at the far end. Every button is 56 dp
+    with 8 dp between them; the lit one gets a round tonal highlight, and
+    unread conversations a badge.
+  - The navigation card is one widget card in the map's top-left corner:
+    the turn block (maneuver, distance, road) on the turn card colour, the
+    "Then" row, lanes and the ETA block, 4 dp apart. It's 280 dp wide (300
+    over a map 600 dp or wider) and shrinks to 85% when the map is narrower
+    than 400 dp.
   - The player and the navigation card grow with the screen: the UI scale is
     the square root of the screen's area in dp over 800x480 dp, between 1 and
     1.4. A 1920x720 screen at 240 dpi (1280x480 dp) gets 1.26. The rail and
     margins stay in plain dp.
   - The mini player setting (Right, Left, Hidden) picks its corner. Hidden
     removes it from full screen, for cars with their own media screen; split
-    screen still has the panel.
+    screen still has the player.
+- Day and night (`theme/CarTheme.kt`): the "Car screen theme" setting is
+  Automatic (the car's night signal from its sensor channel, or the phone's
+  dark theme if the car never sends one), Light or Dark. The same answer
+  goes to the car app as the night bits of its configuration (`onAppCreate`,
+  then `onConfigurationChanged`), so `CarContext.isDarkMode()` and the map
+  match. Logs: `car reports night`, `car screen theme: night`.
+- The music widgets are painted on the album art, shrunk to 40 px, blurred,
+  made a little more colourful and dimmed by half (`ArtBackdrop`, once per
+  track), with white text and the accent Play/Pause in both themes.
 - The car app's surface always covers the whole visible area. The dashboard
   is one transparent `CanvasLayer` at `Z_DASHBOARD`, above the map and the
   status card, so the rail stays usable while the app starts or if it fails.
@@ -170,8 +194,8 @@ the navigation card in the map's corner, and a music player. Code:
 - The biggest rectangle of map that nothing covers (`ClearArea`) goes to the
   app as its visible and stable area, whenever it changes. On the DHU at
   800x480 in split screen, with a turn card showing, that's
-  `Rect(76, 176, 531, 480)`; with the player hidden and the card showing,
-  `Rect(364, 0, 800, 480)`.
+  `Rect(84, 264, 524, 480)`; full screen with the player hidden and the card
+  showing, `Rect(408, 0, 800, 480)`.
 - Media: `MediaWatcher` follows the phone's active media session through
   `MediaSessionManager.getActiveSessions()`, which needs notification access
   for rustauto's (empty) `MediaListenerService`. It prefers a playing session

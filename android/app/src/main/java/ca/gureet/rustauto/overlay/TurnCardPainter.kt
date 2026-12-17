@@ -9,12 +9,15 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.WidgetCards
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -24,11 +27,13 @@ import kotlin.math.sin
 
 /**
  * Draws the navigation card ([NavDisplay]) at the places [OverlayLayout]
- * gives: the turn card, the "Then" strip, lanes and the ETA strip as one
- * card. Part of the car screen's dashboard ([ca.gureet.rustauto.dashboard.DashboardPainter]),
+ * gives, as one widget card: the turn block on the theme's turn card colour,
+ * the "Then" row and lanes on the card, and the ETA in a tonal block. Part of
+ * the car screen's dashboard ([ca.gureet.rustauto.dashboard.DashboardPainter]),
  * which calls it on the compositor's GL thread.
  */
 class TurnCardPainter {
+    private val cards = WidgetCards()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val glyphStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -40,201 +45,158 @@ class TurnCardPainter {
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val path = Path()
     private val rect = RectF()
+    private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
+    private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
+    private val bold = Typeface.create(Typeface.DEFAULT, 700, false)
 
-    /** Draws [display] laid out by [layout] over whatever [canvas] holds. */
-    fun draw(canvas: Canvas, display: NavDisplay, layout: OverlayLayout) {
+    /** The app's images drawn at their sizes, so a paint doesn't redraw them. */
+    private val images = object : LinkedHashMap<ImageKey, Rendered>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ImageKey, Rendered>): Boolean {
+            val drop = size > MAX_CACHED_IMAGES
+            if (drop) eldest.value.bitmap.recycle()
+            return drop
+        }
+    }
+
+    /** Draws [display] laid out by [layout] in [theme] over whatever [canvas] holds. */
+    fun draw(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme) {
         try {
-            paintCards(canvas, display, layout)
+            paintCards(canvas, display, layout, theme)
         } catch (e: RuntimeException) {
             // A bad image or text from the app must not stop the video.
             Log.w(TAG, "turn card paint failed", e)
         }
     }
 
-    private fun paintCards(canvas: Canvas, display: NavDisplay, layout: OverlayLayout) {
-        val cardColor = display.cardColor?.let { opaque(it) } ?: CARD
-        val onCard = if (isLight(cardColor)) DARK_TEXT else Color.WHITE
-        val onCardSecondary = if (isLight(cardColor)) DARK_TEXT_SECONDARY else TEXT_SECONDARY
+    private fun paintCards(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme) {
+        val frame = layout.frame ?: return
+        cards.draw(canvas, rectOf(frame), layout.px(OverlayLayout.CORNER_DP), theme, layout.px(1f))
+        val corner = layout.px(OverlayLayout.BLOCK_CORNER_DP)
 
-        val card = layout.turnCard
         val guidance = display.guidance
-        val etaRect = layout.eta
-        val eta = display.eta
-        val etaAttached = card != null && guidance != null && etaRect != null && eta != null
+        val card = layout.turnCard
         if (card != null && guidance != null) {
-            val bottom = (if (etaAttached) etaRect else null) ?: layout.lanes ?: layout.nextStrip ?: card
-            val stack = RectF(card.left.toFloat(), card.top.toFloat(), card.right.toFloat(), bottom.bottom.toFloat())
-            drawCardBackground(canvas, stack, cardColor, layout)
-
-            // The strips under the card are a darker shade of it, and the ETA
-            // strip is the usual dark card, all inside the same rounded shape.
-            val strips = listOfNotNull(layout.nextStrip, layout.lanes)
-            if (strips.isNotEmpty() || etaAttached) {
-                val corner = layout.px(OverlayLayout.CORNER_DP)
-                path.reset()
-                path.addRoundRect(stack, corner, corner, Path.Direction.CW)
-                canvas.save()
-                canvas.clipPath(path)
-                fill.clearShadowLayer()
-                fill.color = shade(cardColor, STRIP_SHADE)
-                for (strip in strips) canvas.drawRect(rectOf(strip), fill)
-                if (etaAttached && etaRect != null) {
-                    fill.color = CARD
-                    canvas.drawRect(rectOf(etaRect), fill)
-                    fill.color = DIVIDER
-                    canvas.drawRect(
-                        etaRect.left.toFloat(),
-                        etaRect.top.toFloat(),
-                        etaRect.right.toFloat(),
-                        etaRect.top + layout.px(1f).coerceAtLeast(1f),
-                        fill,
-                    )
-                }
-                canvas.restore()
-            }
-
+            fill.color = theme.turnCard
+            canvas.drawRoundRect(rectOf(card), corner, corner, fill)
             when (guidance) {
                 is Guidance.Routing -> {
-                    drawRouting(canvas, guidance, card, layout, onCard, onCardSecondary)
-                    layout.nextStrip?.let { strip -> guidance.next?.let { drawNext(canvas, it, strip, layout, onCard, onCardSecondary) } }
-                    layout.lanes?.let { strip -> guidance.lanes?.let { drawLanes(canvas, it, strip, layout) } }
+                    drawRouting(canvas, guidance, card, layout, theme)
+                    layout.nextStrip?.let { strip -> guidance.next?.let { drawNext(canvas, it, strip, layout, theme) } }
+                    layout.lanes?.let { strip -> guidance.lanes?.let { drawLanes(canvas, it, strip, layout, theme) } }
                 }
-                is Guidance.Message -> drawMessage(canvas, guidance, card, layout, onCard, onCardSecondary)
+                is Guidance.Message -> drawMessage(canvas, guidance, card, layout, theme)
             }
         }
 
-        if (etaRect != null && eta != null) drawEta(canvas, eta, etaRect, layout, ownCard = !etaAttached)
+        val etaRect = layout.eta
+        val eta = display.eta
+        if (etaRect != null && eta != null) {
+            fill.color = theme.surfaceTonal
+            canvas.drawRoundRect(rectOf(etaRect), corner, corner, fill)
+            drawEta(canvas, eta, etaRect, layout, theme)
+        }
     }
 
-    private fun drawCardBackground(canvas: Canvas, area: RectF, color: Int, layout: OverlayLayout) {
-        val corner = layout.px(OverlayLayout.CORNER_DP)
-        fill.color = color
-        fill.setShadowLayer(layout.px(4f), 0f, layout.px(1f), SHADOW)
-        canvas.drawRoundRect(area, corner, corner, fill)
-        fill.clearShadowLayer()
-    }
-
-    private fun drawRouting(
-        canvas: Canvas,
-        routing: Guidance.Routing,
-        card: PixelRect,
-        layout: OverlayLayout,
-        color: Int,
-        secondary: Int,
-    ) {
-        val pad = layout.px(OverlayLayout.PADDING_DP)
+    /** The maneuver icon, then the distance in big type over the road. */
+    private fun drawRouting(canvas: Canvas, routing: Guidance.Routing, card: PixelRect, layout: OverlayLayout, theme: CarTheme) {
+        val color = theme.onTurnCard
+        val inset = layout.px(14f)
         val step = routing.current
         if (routing.loading || step == null) {
-            text.typeface = Typeface.DEFAULT_BOLD
+            text.typeface = medium
             text.textSize = layout.px(OverlayLayout.ROAD_TEXT_DP)
-            text.color = secondary
+            text.color = color
             val label = if (routing.loading) "Loading route…" else "Follow the route"
-            val textLayout = fitText(listOf(label), (card.width - 2 * pad).roundToInt(), 2) ?: return
-            drawLayout(canvas, textLayout, card.left + pad, card.top + (card.height - textLayout.height) / 2f)
+            val textLayout = fitText(listOf(label), (card.width - 2 * inset).roundToInt(), 2) ?: return
+            drawLayout(canvas, textLayout, card.left + inset, card.top + (card.height - textLayout.height) / 2f)
             return
         }
 
         val icon = layout.px(OverlayLayout.ICON_DP)
-        rect.set(card.left + pad, card.top + (card.height - icon) / 2f, card.left + pad + icon, card.top + (card.height + icon) / 2f)
-        drawManeuver(canvas, step, rect, color)
+        rect.set(card.left + inset, card.top + (card.height - icon) / 2f, card.left + inset + icon, card.top + (card.height + icon) / 2f)
+        drawManeuver(canvas, step, rect, color, theme.turnCard)
 
-        val textLeft = rect.right + pad
-        val textWidth = (card.right - pad - textLeft).roundToInt()
+        val textLeft = rect.right + layout.px(12f)
+        val textWidth = (card.right - inset - textLeft).roundToInt()
         if (textWidth <= 0) return
         val distanceLine = if (step.distance != null) layout.px(OverlayLayout.DISTANCE_LINE_DP) else 0f
-        val slot = card.height - 2 * pad
-        val roadLines = if (step.distance != null) OverlayLayout.ROAD_LINES else OverlayLayout.ROAD_LINES + 1
+        // One line of road under a distance; up to three on their own.
+        val roadLines = if (step.distance != null) 1 else 3
 
-        // Under a distance the road is secondary; alone it's the main line.
-        text.typeface = Typeface.DEFAULT
+        text.typeface = medium
         text.textSize = layout.px(OverlayLayout.ROAD_TEXT_DP)
-        text.color = if (step.distance != null) secondary else color
+        text.color = color
         val road = fitText(step.text, textWidth, roadLines)
         val block = distanceLine + (road?.height ?: 0)
-        var y = card.top + pad + max(0f, (slot - block) / 2f)
+        var y = card.top + max(0f, (card.height - block) / 2f)
 
         step.distance?.let { distance ->
-            text.typeface = Typeface.DEFAULT_BOLD
+            text.typeface = bold
             text.textSize = layout.px(OverlayLayout.DISTANCE_TEXT_DP)
             text.color = color
-            val line = TextUtils.ellipsize(distance, text, textWidth.toFloat(), TextUtils.TruncateAt.END).toString()
-            val metrics = text.fontMetrics
-            val baseline = y + (distanceLine - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
-            canvas.drawText(line, textLeft, baseline, text)
+            drawText(canvas, distance, textLeft, textLeft + textWidth, y, distanceLine)
             y += distanceLine
         }
-        if (road != null) drawLayout(canvas, road, textLeft, y)
+        if (road != null) {
+            text.typeface = medium
+            drawLayout(canvas, road, textLeft, y)
+        }
     }
 
-    private fun drawNext(
-        canvas: Canvas,
-        step: StepCard,
-        strip: PixelRect,
-        layout: OverlayLayout,
-        color: Int,
-        secondary: Int,
-    ) {
-        val pad = layout.px(OverlayLayout.PADDING_DP)
-        val centerY = strip.top + strip.height / 2f
-        text.typeface = Typeface.DEFAULT
-        text.textSize = layout.px(OverlayLayout.NEXT_TEXT_DP)
-        text.color = secondary
+    /** "Then", the next maneuver's icon and its road, on the card. */
+    private fun drawNext(canvas: Canvas, step: StepCard, strip: PixelRect, layout: OverlayLayout, theme: CarTheme) {
+        val left = strip.left + layout.px(10f)
+        text.typeface = medium
+        text.textSize = layout.px(OverlayLayout.NEXT_LABEL_DP)
+        text.color = theme.onSurfaceVariant
         val label = "Then"
-        val baseline = centerY - (text.fontMetrics.ascent + text.fontMetrics.descent) / 2f
-        canvas.drawText(label, strip.left + pad, baseline, text)
+        drawText(canvas, label, left, strip.right.toFloat(), strip.top.toFloat(), strip.height.toFloat())
 
         val icon = layout.px(OverlayLayout.NEXT_ICON_DP)
-        val iconLeft = strip.left + pad + text.measureText(label) + layout.px(8f)
+        val iconLeft = left + text.measureText(label) + layout.px(10f)
+        val centerY = strip.top + strip.height / 2f
         rect.set(iconLeft, centerY - icon / 2f, iconLeft + icon, centerY + icon / 2f)
-        drawManeuver(canvas, step, rect, color)
+        drawManeuver(canvas, step, rect, theme.onSurface, theme.surface)
 
-        val textLeft = rect.right + layout.px(8f)
-        val width = strip.right - pad - textLeft
         val value = step.text.lastOrNull() ?: return
-        if (width <= 0f) return
-        text.color = color
-        val line = TextUtils.ellipsize(value, text, width, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(line, textLeft, baseline, text)
+        text.typeface = medium
+        text.textSize = layout.px(OverlayLayout.NEXT_TEXT_DP)
+        text.color = theme.onSurface
+        drawText(canvas, value, rect.right + layout.px(10f), strip.right - layout.px(10f), strip.top.toFloat(), strip.height.toFloat())
     }
 
-    private fun drawLanes(canvas: Canvas, image: AppImage, strip: PixelRect, layout: OverlayLayout) {
-        val pad = layout.px(OverlayLayout.PADDING_DP)
+    private fun drawLanes(canvas: Canvas, image: AppImage, strip: PixelRect, layout: OverlayLayout, theme: CarTheme) {
+        val pad = layout.px(10f)
         val height = layout.px(OverlayLayout.LANES_IMAGE_DP)
         val centerY = strip.top + strip.height / 2f
         rect.set(strip.left + pad, centerY - height / 2f, strip.right - pad, centerY + height / 2f)
-        drawImage(canvas, image, rect, Color.WHITE)
+        drawImage(canvas, image, rect, theme.onSurface, theme.surface)
     }
 
-    private fun drawMessage(
-        canvas: Canvas,
-        message: Guidance.Message,
-        card: PixelRect,
-        layout: OverlayLayout,
-        color: Int,
-        secondary: Int,
-    ) {
-        val pad = layout.px(OverlayLayout.PADDING_DP)
-        var textLeft = card.left + pad
+    private fun drawMessage(canvas: Canvas, message: Guidance.Message, card: PixelRect, layout: OverlayLayout, theme: CarTheme) {
+        val color = theme.onTurnCard
+        val inset = layout.px(14f)
+        var textLeft = card.left + inset
         val image = message.image
         if (image != null) {
             val icon = layout.px(OverlayLayout.ICON_DP)
             rect.set(textLeft, card.top + (card.height - icon) / 2f, textLeft + icon, card.top + (card.height + icon) / 2f)
-            if (drawImage(canvas, image, rect, color)) textLeft = rect.right + pad
+            if (drawImage(canvas, image, rect, color, theme.turnCard)) textLeft = rect.right + layout.px(12f)
         }
-        val width = (card.right - pad - textLeft).roundToInt()
+        val width = (card.right - inset - textLeft).roundToInt()
         if (width <= 0) return
 
-        text.typeface = Typeface.DEFAULT_BOLD
-        text.textSize = layout.px(MESSAGE_TITLE_DP)
+        text.typeface = semibold
+        text.textSize = layout.px(OverlayLayout.ROAD_TEXT_DP)
         text.color = color
         val title = fitText(message.title, width, 2)
         text.typeface = Typeface.DEFAULT
-        text.textSize = layout.px(OverlayLayout.NEXT_TEXT_DP)
-        text.color = secondary
-        val body = fitText(message.text, width, if (title == null) 3 else 2)
+        text.textSize = layout.px(OverlayLayout.ETA_DETAIL_TEXT_DP + 1f)
+        text.color = (color and 0x00FFFFFF) or (0xC7 shl 24)
+        val body = fitText(message.text, width, if (title == null) 3 else 1)
 
         val block = (title?.height ?: 0) + (body?.height ?: 0)
-        var y = card.top + max(pad, (card.height - block) / 2f)
+        var y = card.top + max(layout.px(8f), (card.height - block) / 2f)
         if (title != null) {
             drawLayout(canvas, title, textLeft, y)
             y += title.height
@@ -243,15 +205,13 @@ class TurnCardPainter {
     }
 
     /**
-     * One line: time left (in the app's traffic colour), then distance and
-     * arrival. [ownCard] draws a card behind it when it isn't part of the stack.
+     * Time left in big type, then distance and arrival under it. Times are in
+     * the accent, or the app's traffic colour when it gives one.
      */
-    private fun drawEta(canvas: Canvas, eta: Eta, area: PixelRect, layout: OverlayLayout, ownCard: Boolean) {
-        if (ownCard) drawCardBackground(canvas, rectOf(area), CARD, layout)
-        val pad = layout.px(OverlayLayout.PADDING_DP)
-        val right = area.right - pad
-        var x = area.left + pad
-        if (right <= x) return
+    private fun drawEta(canvas: Canvas, eta: Eta, area: PixelRect, layout: OverlayLayout, theme: CarTheme) {
+        val left = area.left + layout.px(16f)
+        val right = area.right - layout.px(16f)
+        if (right <= left) return
 
         val primary = eta.remainingTime ?: eta.arrival ?: eta.remainingDistance ?: return
         val rest = when (primary) {
@@ -259,42 +219,46 @@ class TurnCardPainter {
             eta.arrival -> listOfNotNull(eta.remainingDistance)
             else -> emptyList()
         }
+        val timeLine = layout.px(OverlayLayout.ETA_TIME_LINE_DP)
+        val detailLine = if (rest.isEmpty()) 0f else layout.px(OverlayLayout.ETA_DETAIL_LINE_DP)
+        val top = area.top + (area.height - timeLine - detailLine) / 2f
 
-        text.typeface = Typeface.DEFAULT_BOLD
+        text.typeface = bold
         text.textSize = layout.px(OverlayLayout.ETA_TIME_TEXT_DP)
-        text.color = if (primary == eta.remainingTime) eta.timeColor?.let { readable(it) } ?: Color.WHITE else Color.WHITE
-        val metrics = text.fontMetrics
-        val baseline = area.top + (area.height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
-        val first = ellipsize(primary, right - x)
-        canvas.drawText(first, x, baseline, text)
-        x += text.measureText(first) + layout.px(10f)
+        text.color = (if (primary == eta.remainingTime) eta.timeColor else null)?.let { onBackground(it, theme.surfaceTonal, theme.accent) }
+            ?: theme.accent
+        drawText(canvas, primary, left, right, top, timeLine)
+        if (rest.isEmpty()) return
 
-        text.typeface = Typeface.DEFAULT
+        text.typeface = medium
         text.textSize = layout.px(OverlayLayout.ETA_DETAIL_TEXT_DP)
-        rest.forEachIndexed { index, part ->
-            if (x >= right) return
-            val value = if (index == 0) part else " · $part"
-            text.color = if (part == eta.remainingDistance) eta.distanceColor?.let { readable(it) } ?: TEXT_SECONDARY else TEXT_SECONDARY
-            val shown = ellipsize(value, right - x)
-            canvas.drawText(shown, x, baseline, text)
-            x += text.measureText(shown)
-        }
+        text.color = theme.onSurfaceVariant
+        drawText(canvas, rest.joinToString(" · "), left, right, top + timeLine, detailLine)
     }
 
-    private fun drawManeuver(canvas: Canvas, step: StepCard, area: RectF, color: Int) {
+    /** One line of [value] in the current [text] style, ellipsized to [left]..[right], centred in a [height] line at [top]. */
+    private fun drawText(canvas: Canvas, value: String, left: Float, right: Float, top: Float, height: Float) {
+        val width = right - left
+        if (width <= 0f || value.isEmpty()) return
+        val shown = ellipsize(value, width)
+        val metrics = text.fontMetrics
+        val baseline = top + (height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
+        canvas.drawText(shown, left, baseline, text)
+    }
+
+    private fun drawManeuver(canvas: Canvas, step: StepCard, area: RectF, color: Int, background: Int) {
         val image = step.image
-        if (image != null && drawImage(canvas, image, area, color)) return
+        if (image != null && drawImage(canvas, image, area, color, background)) return
         drawGlyph(canvas, step.glyph, area, color)
     }
 
     /**
-     * Draws [image] fitted and centred in [area]. With the app's tint, the
-     * image is drawn in that colour. Without one, a mostly dark, colourless
-     * image (a black arrow meant to be tinted) is drawn in [fallbackTint] so
-     * it shows on the dark card; anything else is drawn as it is.
-     * Returns false if the image couldn't be drawn.
+     * Draws [image] fitted and centred in [area], over [background]. A
+     * colourless image (an arrow meant to be tinted) is drawn in [onColor];
+     * so is one whose tint wouldn't show on the background. Otherwise the
+     * app's tint, or the image as it is. Returns false if it couldn't be drawn.
      */
-    private fun drawImage(canvas: Canvas, image: AppImage, area: RectF, fallbackTint: Int?): Boolean {
+    private fun drawImage(canvas: Canvas, image: AppImage, area: RectF, onColor: Int, background: Int): Boolean {
         val drawable = image.drawable
         val iw = drawable.intrinsicWidth
         val ih = drawable.intrinsicHeight
@@ -302,22 +266,30 @@ class TurnCardPainter {
         val w = (if (iw > 0) iw * scale else area.width()).roundToInt()
         val h = (if (ih > 0) ih * scale else area.height()).roundToInt()
         if (w <= 0 || h <= 0 || w > MAX_IMAGE_PX || h > MAX_IMAGE_PX) return false
-        val bitmap = try {
-            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { bmp ->
-                drawable.setBounds(0, 0, w, h)
-                drawable.draw(Canvas(bmp))
-            }
+        val key = ImageKey(drawable, w, h)
+        val rendered = images[key] ?: try {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            drawable.setBounds(0, 0, w, h)
+            drawable.draw(Canvas(bmp))
+            Rendered(bmp, isColourless(bmp)).also { images[key] = it }
         } catch (e: RuntimeException) {
             Log.w(TAG, "couldn't draw the app's image", e)
             return false
         }
-        val tint = image.tint?.let { readable(it) }
-            ?: fallbackTint?.takeIf { isDarkAndColourless(bitmap) }
+        val tint = when {
+            image.tint != null -> onBackground(image.tint, background, onColor)
+            rendered.colourless -> onColor
+            else -> null
+        }
         imagePaint.colorFilter = tint?.let { PorterDuffColorFilter(it, PorterDuff.Mode.SRC_IN) }
-        canvas.drawBitmap(bitmap, area.centerX() - w / 2f, area.centerY() - h / 2f, imagePaint)
-        bitmap.recycle()
+        canvas.drawBitmap(rendered.bitmap, area.centerX() - w / 2f, area.centerY() - h / 2f, imagePaint)
         return true
     }
+
+    /** Equal for the same loaded drawable at the same size. */
+    private data class ImageKey(val drawable: Drawable, val width: Int, val height: Int)
+
+    private class Rendered(val bitmap: Bitmap, val colourless: Boolean)
 
     /** Built-in arrows, for when the app's icon is missing or fails to load. */
     private fun drawGlyph(canvas: Canvas, glyph: ManeuverGlyph, area: RectF, color: Int) {
@@ -444,55 +416,36 @@ class TurnCardPainter {
 
     private companion object {
         const val TAG = "rustauto"
-
-        const val MESSAGE_TITLE_DP = 22f
-        const val STRIP_SHADE = 0.72f
         const val MAX_IMAGE_PX = 2048
-
-        val CARD = Color.rgb(32, 33, 36)
-        val SHADOW = Color.argb(110, 0, 0, 0)
-        val TEXT_SECONDARY = Color.rgb(189, 193, 198)
-        val DIVIDER = Color.rgb(46, 48, 52)
-        val DARK_TEXT = Color.rgb(32, 33, 36)
-        val DARK_TEXT_SECONDARY = Color.rgb(60, 64, 67)
+        const val MAX_CACHED_IMAGES = 6
 
         fun opaque(color: Int): Int = color or (0xFF shl 24)
 
         fun luminance(color: Int): Float =
             (0.2126f * Color.red(color) + 0.7152f * Color.green(color) + 0.0722f * Color.blue(color)) / 255f
 
-        fun isLight(color: Int): Boolean = luminance(color) > 0.6f
-
-        fun shade(color: Int, factor: Float): Int = Color.rgb(
-            (Color.red(color) * factor).roundToInt(),
-            (Color.green(color) * factor).roundToInt(),
-            (Color.blue(color) * factor).roundToInt(),
-        )
-
-        /** [color], made opaque and lightened if it would vanish on the dark cards. */
-        fun readable(color: Int): Int {
+        /** [color] made opaque, or [fallback] if it would be hard to see on [background]. */
+        fun onBackground(color: Int, background: Int, fallback: Int): Int {
             val solid = opaque(color)
-            return if (luminance(solid) < 0.25f) Color.WHITE else solid
+            return if (abs(luminance(solid) - luminance(background)) < 0.35f) fallback else solid
         }
 
-        /** True for an image whose visible pixels are dark and grey, like an untinted black icon. */
-        fun isDarkAndColourless(bitmap: Bitmap): Boolean {
+        /** True for an image whose visible pixels are grey, like an untinted black or white icon. */
+        fun isColourless(bitmap: Bitmap): Boolean {
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             var count = 0
-            var lum = 0f
             var chroma = 0f
             for (p in pixels) {
                 if (Color.alpha(p) < 128) continue
                 count++
-                lum += luminance(p)
                 val r = Color.red(p)
                 val g = Color.green(p)
                 val b = Color.blue(p)
                 chroma += (max(r, max(g, b)) - min(r, min(g, b))) / 255f
             }
             if (count == 0) return false
-            return lum / count < 0.35f && chroma / count < 0.15f
+            return chroma / count < 0.15f
         }
     }
 }
