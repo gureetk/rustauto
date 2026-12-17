@@ -41,6 +41,7 @@ object HostSettings {
     private const val LEGACY_SEE_THROUGH_PERCENT = 55
     const val MIN_OPACITY_PERCENT = 30
     const val MAX_OPACITY_PERCENT = 100
+    private const val KEY_VOICE = "voice_button"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -111,6 +112,13 @@ object HostSettings {
     }
 
     private fun clampOpacity(percent: Int) = percent.coerceIn(MIN_OPACITY_PERCENT, MAX_OPACITY_PERCENT)
+
+    /** The rail's voice assistant button; off unless the user turns it on. */
+    fun voiceButton(context: Context): Boolean = prefs(context).getBoolean(KEY_VOICE, false)
+
+    fun saveVoiceButton(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_VOICE, on).apply()
+    }
 
     /** Split or full screen, as the driver last left it on the car screen. */
     fun dashboardMode(context: Context): DashboardMode =
