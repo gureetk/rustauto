@@ -11,6 +11,7 @@ import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -58,8 +59,8 @@ data class BannerFrame(
     val conversation: ShownConversation,
     /** The newest message, or several, as one line of words. */
     val preview: String,
-    /** How much of the banner's time is left, 0 to 1, in steps so it repaints a few times a second at most. */
-    val remaining: Float,
+    /** The banner's time, drawn as a line that shrinks smoothly. */
+    val countdown: Countdown,
     /** False when the settings hide the words: only who it's from. */
     val showText: Boolean,
     val speaking: Boolean,
@@ -75,10 +76,8 @@ data class PanelFrame(
     val suggestions: List<String>,
     val replies: List<String>,
     val speaking: Boolean,
-    /** How far the undo time has run, 0 to 1, while a reply waits to go. */
-    val sendProgress: Float,
-    /** Seconds left to undo. */
-    val sendSeconds: Int,
+    /** The time to undo, while a reply waits to go. */
+    val sendCountdown: Countdown?,
     /** The reply went. */
     val sent: Boolean,
     /** The app didn't take the reply. */
@@ -91,7 +90,11 @@ data class MessageFrame(
     val panel: PanelFrame?,
     /** What's under the driver's finger. */
     val pressed: MessageTarget?,
-)
+) {
+    /** A countdown is running: paint every frame so it moves smoothly. */
+    val animating: Boolean
+        get() = banner?.countdown?.running == true || panel?.sendCountdown?.running == true
+}
 
 /**
  * Paints Milestone 6's message banner and panel in their own layer over the
@@ -126,15 +129,19 @@ class MessagePainter : CanvasLayer.Painter {
         frame.set(next)
     }
 
-    override fun needsPaint(): Boolean = painted.get() != frame.get()
+    override fun needsPaint(): Boolean {
+        val next = frame.get()
+        return painted.get() != next || next?.animating == true
+    }
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (current != null) {
+            val now = SystemClock.uptimeMillis()
             try {
-                current.panel?.let { drawPanel(canvas, it, current.pressed) }
-                current.banner?.let { drawBanner(canvas, it, current.pressed) }
+                current.panel?.let { drawPanel(canvas, it, current.pressed, now) }
+                current.banner?.let { drawBanner(canvas, it, current.pressed, now) }
             } catch (e: RuntimeException) {
                 // Another app's words or pictures must not stop the video.
                 Log.w(TAG, "messages: paint failed", e)
@@ -145,7 +152,7 @@ class MessagePainter : CanvasLayer.Painter {
 
     // ------------------------------------------------------------------ banner
 
-    private fun drawBanner(canvas: Canvas, b: BannerFrame, pressed: MessageTarget?) {
+    private fun drawBanner(canvas: Canvas, b: BannerFrame, pressed: MessageTarget?, now: Long) {
         val l = b.layout
         val u = l.unit
         val frameRect = rectOf(l.frame)
@@ -249,7 +256,7 @@ class MessagePainter : CanvasLayer.Painter {
         rect.set(frameRect.left, frameRect.bottom - barHeight, frameRect.right, frameRect.bottom)
         fill.color = TRACK_DARK
         canvas.drawRect(rect, fill)
-        rect.right = rect.left + rect.width() * b.remaining.coerceIn(0f, 1f)
+        rect.right = rect.left + rect.width() * b.countdown.remainingAt(now)
         fill.color = ACCENT
         canvas.drawRect(rect, fill)
         canvas.restore()
@@ -286,7 +293,7 @@ class MessagePainter : CanvasLayer.Painter {
 
     // ------------------------------------------------------------------ panel
 
-    private fun drawPanel(canvas: Canvas, p: PanelFrame, pressed: MessageTarget?) {
+    private fun drawPanel(canvas: Canvas, p: PanelFrame, pressed: MessageTarget?, now: Long) {
         val l = p.layout
         val u = l.unit
         l.column?.let { column ->
@@ -309,7 +316,7 @@ class MessagePainter : CanvasLayer.Painter {
         when (view) {
             is MessageView.Thread -> if (c != null) drawThread(canvas, p, c, pressed)
             is MessageView.Replies -> if (c != null) drawReplies(canvas, p, c, pressed)
-            is MessageView.Sending -> if (c != null) drawSending(canvas, p, c, view.text, pressed)
+            is MessageView.Sending -> if (c != null) drawSending(canvas, p, c, view.text, pressed, now)
             MessageView.Inbox -> drawInbox(canvas, p, pressed)
         }
     }
@@ -555,15 +562,16 @@ class MessagePainter : CanvasLayer.Painter {
         }
     }
 
-    private fun drawSending(canvas: Canvas, p: PanelFrame, c: ShownConversation, reply: String, pressed: MessageTarget?) {
+    private fun drawSending(canvas: Canvas, p: PanelFrame, c: ShownConversation, reply: String, pressed: MessageTarget?, now: Long) {
         val l = p.layout
         val u = l.unit
+        val seconds = p.sendCountdown?.secondsLeftAt(now)?.coerceAtLeast(1) ?: 1
         drawTitle(canvas, l, c.title, c.appLabel, SECONDARY)
         val status = when {
             p.sendFailed -> "Not sent"
             p.sent -> "Sent"
-            p.sendSeconds == 1 -> "Sending in 1 second"
-            else -> "Sending in ${p.sendSeconds} seconds"
+            seconds == 1 -> "Sending in 1 second"
+            else -> "Sending in $seconds seconds"
         }
         val last = c.bubbles.takeLast(1)
         l.bubbles?.let { area ->
@@ -594,7 +602,7 @@ class MessagePainter : CanvasLayer.Painter {
         rect.set(area.left + 16f * u, top + 26f * u, textRight, top + 30f * u)
         fill.color = TRACK
         canvas.drawRoundRect(rect, 2f * u, 2f * u, fill)
-        rect.right = rect.left + rect.width() * p.sendProgress.coerceIn(0f, 1f)
+        rect.right = rect.left + rect.width() * (p.sendCountdown?.progressAt(now) ?: 1f)
         fill.color = ACCENT
         canvas.drawRoundRect(rect, 2f * u, 2f * u, fill)
         if (undo != null) drawPill(canvas, undo, "Undo", Icon.CLOSE, Color.WHITE, DARK, pressed == MessageTarget.Undo, u, 16f)
