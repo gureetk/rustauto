@@ -268,8 +268,13 @@ night themes that follow the car, and motion that's cheap to draw. See
       pill, and lists, search and the keyboard in theme colours.
 - [x] The media screen in the same style: one widget card, browsing in
       the theme's colours, Now Playing on the blurred album art.
-- [ ] Motion: Material easing, transform and fade only, redrawn per frame
-      only while something moves, and a plain fade with reduced motion.
+- [x] Motion: Material easing, transform and fade only, redrawn per frame
+      only while something moves, and a plain fade with reduced motion: the
+      banner, message panel and media screen in and out, the dashboard
+      fading in at start, pressed buttons shrinking, and a countdown that
+      repaints only its own line.
+- [ ] Motion still to do: the split/full switch, the turn card changing,
+      and a stagger as the widgets appear.
 - [ ] Confirmed on the DHU (landscape, portrait and wide).
 - [ ] Confirmed in the car.
 

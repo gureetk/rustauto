@@ -434,3 +434,33 @@ listener in `media/MediaWatcher.kt`.
 
 Not done: voice replies (they need the head unit's microphone), messages
 from apps without a reply action, and notifications that aren't messages.
+
+## How Milestone 8 moves things
+
+The design's motion: Material 3 easing, opacity and position only, drawn
+per video frame and only while something moves (`theme/Motion.kt`).
+
+- `Appearance` eases a value from 0 (gone) to 1 (in place): in over 300 ms
+  with emphasized-decelerate, sliding 24 dp; out over 200 ms with
+  emphasized-accelerate, sliding 16 dp back. Turning around midway starts
+  from where it is. With the phone's animations off (developer options, or
+  accessibility's Remove animations; `ValueAnimator.areAnimatorsEnabled()`)
+  every transition is a 100 ms fade with no slide.
+- Whole layers can fade and move on the GPU with no repainting
+  (`CanvasLayer.Painter.motion`: an opacity uniform in the shader and an
+  offset for the layer's quad). The media screen fades and slides up as it
+  opens and fades out as it closes, keeping its last frame while it does;
+  the dashboard fades in and rises 16 dp over 400 ms when the car screen
+  starts.
+- The message banner and panel fade and slide in the message layer itself,
+  which repaints every frame while a banner's countdown runs anyway: the
+  banner from the nearer edge, top or bottom, and the panel from its side.
+  The music card snaps back to full size when a banner goes, as in the
+  design.
+- While only the countdown moves, the message layer repaints just the 4 dp
+  line along the banner's top (`CanvasLayer.Painter.dirty`; Android keeps
+  the rest of the buffer from the last frame), instead of the whole screen.
+- Play/Pause and Previous/Next shrink to 94% under the finger, with the
+  tone over them.
+- Not animated yet: the split/full switch (the player and map snap to the
+  new layout), the turn card changing, and a stagger between the widgets.

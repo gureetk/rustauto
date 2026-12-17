@@ -349,6 +349,47 @@ in [`docs/media-host.md`](../docs/media-host.md).
    empty`, `no answer`), `… items in …`, `media screen tap: …`, and `media
    app check: …` from the settings check.
 
+## The Material 3 car screen (Milestone 8)
+
+The whole car screen in the "Native Material 3" design: the map full bleed
+with rustauto's widgets floating over it, day and night themes, and motion.
+Background in
+[`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-8-moves-things).
+
+1. In rustauto, tap **Car screen settings** and set **Car screen theme** to
+   Automatic (follows the car, then the phone's dark theme), Light or Dark.
+2. Play music on the phone, start desk mode and the DHU as above, once with
+   no config (800x480), once with [`dhu/portrait.ini`](dhu/portrait.ini) and
+   once with [`dhu/wide.ini`](dhu/wide.ini):
+   ```sh
+   desktop-head-unit -c path/to/rustauto/android/dhu/portrait.ini
+   desktop-head-unit -c path/to/rustauto/android/dhu/wide.ini
+   ```
+3. Check, on each:
+   - The rail is a pill with the clock and round app icons (Vela, the music
+     app, Molly), evenly spaced, the selected one in a round highlight, and
+     a red count on the messages icon.
+   - Idle: the search card in the map's top-left corner ("Search Vela Maps",
+     then round chips for Vela's other buttons); tapping the box opens
+     Vela's search. The map buttons are one pill in the top right.
+   - Navigating: the turn card with the turn block, "Then" row and ETA; the
+     map buttons stay top right.
+   - Music: on its blurred album art, in the split-screen card, the portrait
+     strip (try Large, Standard and Compact) and the full-screen mini player.
+   - Press N in the DHU window (Automatic): the widgets and Vela's map switch
+     between day and night together.
+   - A message (from another phone): in split screen the banner is a card
+     above a smaller music card; in portrait and full screen it sits beside
+     the music. It slides in, its line along the top counts down smoothly,
+     and it fades out. Read is grey, Reply is the accent colour.
+   - Tap the note on the rail: the music app full screen fades and slides
+     in; Now Playing is on the album art; closing fades it out.
+   - Turn the phone's animations off (Developer options, Animator duration
+     scale: off): every transition becomes a short fade.
+4. Logs: `adb logcat -s rustauto rustauto-carhost`. `dashboard: first
+   paint … ms`, `dashboard: … paints, slowest … ms` and `media screen: …
+   paints, slowest … ms` show the paint cost on the phone.
+
 ## Architecture notes
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`

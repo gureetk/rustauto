@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -20,9 +21,11 @@ import android.util.Log
 import androidx.core.graphics.PathParser
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.WidgetCards
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -152,26 +155,111 @@ class MessagePainter : CanvasLayer.Painter {
         frame.set(next)
     }
 
+    // The banner and the panel fade and slide in and out (the design's motion). The
+    // layer repaints every frame while the banner's countdown runs anyway, so they're
+    // drawn here rather than by moving the layer. GL thread only.
+    private val bannerIn = Appearance()
+    private val panelIn = Appearance()
+
+    /** The last banner and panel shown, drawn while they go out. */
+    private var lastBanner: BannerFrame? = null
+    private var lastPanel: PanelFrame? = null
+
+    /** How far in the banner and panel were at the last paint. */
+    private var paintedBannerValue = 0f
+    private var paintedPanelValue = 0f
+
+    private fun sync(next: MessageFrame?, nowMs: Long) {
+        next?.banner?.let { lastBanner = it }
+        next?.panel?.let { lastPanel = it }
+        bannerIn.set(next?.banner != null, nowMs)
+        panelIn.set(next?.panel != null, nowMs)
+    }
+
+    /** The banner or panel is moving, or has moved since the last paint. */
+    private fun moving(nowMs: Long): Boolean =
+        bannerIn.value(nowMs) != paintedBannerValue || panelIn.value(nowMs) != paintedPanelValue
+
     override fun needsPaint(): Boolean {
         val next = frame.get()
-        return painted.get() != next || next?.animating == true
+        val now = SystemClock.uptimeMillis()
+        sync(next, now)
+        return painted.get() != next || next?.animating == true || moving(now)
+    }
+
+    override fun lingering(nowMs: Long): Boolean {
+        sync(frame.get(), nowMs)
+        return moving(nowMs)
+    }
+
+    /**
+     * While only the banner's countdown moves, just its line along the
+     * card's top edge is painted; the rest of the buffer stays as it was.
+     */
+    override fun dirty(): Rect? {
+        val next = frame.get() ?: return null
+        if (painted.get() != next || next.panel != null) return null
+        if (paintedBannerValue != 1f || moving(SystemClock.uptimeMillis())) return null
+        val b = next.banner?.takeIf { it.countdown.running } ?: return null
+        val f = b.layout.frame
+        val height = ceil(BannerPlacement.COUNTDOWN_DP * b.layout.unit).toInt() + 1
+        return Rect(f.left, f.top, f.right, f.top + height)
     }
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
+        val now = SystemClock.uptimeMillis()
+        sync(current, now)
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        if (current != null) {
-            t = current.theme
-            val now = SystemClock.uptimeMillis()
-            try {
-                current.panel?.let { drawPanel(canvas, it, current.pressed, now) }
-                current.banner?.let { drawBanner(canvas, it, current.pressed, now) }
-            } catch (e: RuntimeException) {
-                // Another app's words or pictures must not stop the video.
-                Log.w(TAG, "messages: paint failed", e)
+        current?.let { t = it.theme }
+        val bannerValue = bannerIn.value(now)
+        val panelValue = panelIn.value(now)
+        val panel = current?.panel ?: lastPanel?.takeIf { panelValue > 0f }
+        val banner = current?.banner ?: lastBanner?.takeIf { bannerValue > 0f }
+        val pressed = current?.pressed
+        try {
+            panel?.let { p ->
+                val l = p.layout
+                // From the side it stands on: the right of a landscape screen, the bottom of a portrait one.
+                val fromBelow = l.column != null && l.column.left == 0
+                val slide = l.unit * panelIn.slideDp(now)
+                moved(canvas, l.frame, panelValue, if (fromBelow) 0f else slide, if (fromBelow) slide else 0f, l.unit) {
+                    drawPanel(canvas, p, pressed, now)
+                }
             }
+            banner?.let { b ->
+                val l = b.layout
+                // From the nearer edge of the screen, top or bottom.
+                val sign = if (l.frame.top + l.frame.height / 2 < canvas.height / 2) -1f else 1f
+                moved(canvas, l.frame, bannerValue, 0f, sign * l.unit * bannerIn.slideDp(now), l.unit) {
+                    drawBanner(canvas, b, pressed, now)
+                }
+            }
+        } catch (e: RuntimeException) {
+            // Another app's words or pictures must not stop the video.
+            Log.w(TAG, "messages: paint failed", e)
         }
+        paintedBannerValue = bannerValue
+        paintedPanelValue = panelValue
+        if (bannerValue == 0f) lastBanner = null
+        if (panelValue == 0f) lastPanel = null
         painted.set(current)
+    }
+
+    /** Runs [draw] faded to [value] and moved by ([dx], [dy]) pixels; plainly when it's all the way in. */
+    private inline fun moved(canvas: Canvas, area: PixelRect, value: Float, dx: Float, dy: Float, u: Float, draw: () -> Unit) {
+        if (value >= 1f) {
+            draw()
+            return
+        }
+        if (value <= 0f) return
+        // Room for the card's shadow and the slide.
+        val margin = 16f * u + kotlin.math.abs(dx) + kotlin.math.abs(dy)
+        rect.set(area.left - margin, area.top - margin, area.right + margin, area.bottom + margin)
+        val saved = canvas.saveLayerAlpha(rect, (value * 255f).toInt().coerceIn(0, 255))
+        canvas.translate(dx, dy)
+        draw()
+        canvas.restoreToCount(saved)
     }
 
     // ------------------------------------------------------------------ banner
