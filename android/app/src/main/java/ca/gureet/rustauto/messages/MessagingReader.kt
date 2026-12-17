@@ -101,11 +101,13 @@ class MessagingReader(private val context: Context) {
         notification: Notification,
         ranking: NotificationListenerService.RankingMap?,
     ): ReadConversation? {
-        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification) ?: return null
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
+            ?: return skipped(sbn, "no MessagingStyle")
         val actions = allActions(notification)
         val reply = actions.firstOrNull { it.semanticAction == NotificationCompat.Action.SEMANTIC_ACTION_REPLY && takesText(it) }
             ?: actions.firstOrNull { takesText(it) }
-            ?: return null
+            // Apps leave it out when they hide message content (a locked app, privacy settings).
+            ?: return skipped(sbn, "no reply action that takes text (${actions.size} actions)")
         val markRead = actions.firstOrNull { it.semanticAction == NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ }
 
         val ownerKey = style.user.key
@@ -120,12 +122,12 @@ class MessagingReader(private val context: Context) {
                 if (message.dataMimeType?.startsWith("image/") == true) PHOTO else return@mapNotNull null
             }
             ChatMessage(
-                sender = if (fromMe) null else person?.name?.toString()?.ifBlank { null } ?: UNKNOWN,
+                sender = if (fromMe) null else person.name?.toString()?.ifBlank { null } ?: UNKNOWN,
                 text = text,
                 timeMs = message.timestamp,
             )
         }
-        if (messages.none { !it.fromMe }) return null
+        if (messages.none { !it.fromMe }) return skipped(sbn, "no messages from anyone else (${style.messages.size} messages)")
 
         val group = style.isGroupConversation
         val title = style.conversationTitle?.toString()?.ifBlank { null }
@@ -145,6 +147,11 @@ class MessagingReader(private val context: Context) {
         )
         val avatar = loadAvatar(notification, style, group)
         return ReadConversation(conversation, ConversationActions(reply, markRead), avatar)
+    }
+
+    private fun skipped(sbn: StatusBarNotification, why: String): ReadConversation? {
+        Log.i(TAG, "messages: skipped a notification from ${sbn.packageName}: $why")
+        return null
     }
 
     private fun allActions(notification: Notification): List<NotificationCompat.Action> {
@@ -250,6 +257,43 @@ class MessagingReader(private val context: Context) {
             if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return false
             val template = notification.extras?.getString(Notification.EXTRA_TEMPLATE) ?: return false
             return template.endsWith("MessagingStyle")
+        }
+
+        /**
+         * What [sbn] is, for the logs: its template, category, whether it's
+         * a group summary or ongoing, and its actions (title, what they're
+         * for, whether they take text). Never the message text.
+         */
+        fun describe(sbn: StatusBarNotification): String = try {
+            val n = sbn.notification
+            val template = n.extras?.getString(Notification.EXTRA_TEMPLATE)?.substringAfterLast('$') ?: "none"
+            val flags = buildList {
+                if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) add("group summary")
+                if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) add("ongoing")
+            }
+            fun action(a: NotificationCompat.Action): String {
+                val purpose = when (a.semanticAction) {
+                    NotificationCompat.Action.SEMANTIC_ACTION_REPLY -> "reply"
+                    NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ -> "mark read"
+                    NotificationCompat.Action.SEMANTIC_ACTION_NONE -> null
+                    else -> "semantic ${a.semanticAction}"
+                }
+                val input = a.remoteInputs?.let { inputs ->
+                    if (inputs.any { it.allowFreeFormInput }) "takes text" else "choices only"
+                }
+                return listOfNotNull("\"${a.title}\"", purpose, input).joinToString(" ")
+            }
+            val visible = (0 until NotificationCompat.getActionCount(n)).mapNotNull { NotificationCompat.getAction(n, it) }
+            val invisible = NotificationCompat.getInvisibleActions(n)
+            listOfNotNull(
+                "template $template",
+                "category ${n.category ?: "none"}",
+                flags.takeIf { it.isNotEmpty() }?.joinToString(", "),
+                "actions [${visible.joinToString("; ") { action(it) }}]",
+                invisible.takeIf { it.isNotEmpty() }?.let { list -> "invisible [${list.joinToString("; ") { action(it) }}]" },
+            ).joinToString(", ")
+        } catch (e: RuntimeException) {
+            "unreadable (${e.javaClass.simpleName})"
         }
 
         private const val TAG = "rustauto"

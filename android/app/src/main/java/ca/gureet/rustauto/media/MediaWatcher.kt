@@ -1,5 +1,6 @@
 package ca.gureet.rustauto.media
 
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -59,7 +60,12 @@ class MediaListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
-        if (sbn == null || !MessagingReader.isMessaging(sbn, packageName)) return
+        if (sbn == null || sbn.packageName == packageName) return
+        if (NotificationFeed.watching && sbn.notification.flags and Notification.FLAG_ONGOING_EVENT == 0) {
+            // What each app posts during a session, to see why a message didn't show. No message text.
+            Log.i("rustauto", "messages: notification from ${sbn.packageName}: ${MessagingReader.describe(sbn)}")
+        }
+        if (!MessagingReader.isMessaging(sbn, packageName)) return
         MessageSettings.rememberApp(this, sbn.packageName)
         NotificationFeed.posted(sbn, rankingMap)
     }

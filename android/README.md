@@ -294,10 +294,16 @@ replies. Background in
    ```sh
    adb logcat -s rustauto
    ```
-   Look for `messages: … unread conversations on the phone`, `messages: new
-   message from …`, `messages: tap …`, `messages: reading aloud (…
-   characters)`, `messages: reply sent to …` and `messages: … refused` or
-   `didn't take the reply` if an app turned something down.
+   Look for `messages: watching notifications, listener connected` when
+   the car connects, then `messages: notification from <app>: template
+   MessagingStyle, …, actions [...]` for each notification that comes in
+   (never the message text), `messages: new message from …`, `messages: tap
+   …`, `messages: reading aloud (… characters)` and `messages: reply sent to
+   …`. `messages: skipped a notification from <app>: …` says why one didn't
+   show (an app that hides message content, such as a locked Molly, leaves
+   out its reply action). If the listener says `not connected`, rustauto asks
+   Android to reconnect it; if it stays that way (it can after `adb install
+   -r`), turn rustauto's notification access off and on.
 
 ## Music apps full screen (Milestone 7)
 

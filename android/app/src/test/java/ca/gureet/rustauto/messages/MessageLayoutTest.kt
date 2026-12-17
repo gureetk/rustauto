@@ -77,8 +77,8 @@ class MessageLayoutTest {
         val music = shown.player!!
         assertEquals(BannerShape.ROW, banner.shape)
         assertBannerParts(banner)
-        assertInside(d.player!!.frame, banner.frame)
-        assertInside(d.player!!.frame, music.frame)
+        assertInside(d.player.frame, banner.frame)
+        assertInside(d.player.frame, music.frame)
         assertFalse(overlaps(banner.frame, music.frame))
         assertTrue("music on the right", music.frame.left > banner.frame.left)
         // Art, play/pause and next; no previous, no words, no progress.
@@ -255,6 +255,6 @@ class MessageLayoutTest {
         assertEquals(MessageTarget.Panel, l.hitTest(bubbles.left + 4, bubbles.top + 40, 8))
         // The column's margin too, in split screen.
         assertEquals(MessageTarget.Panel, l.hitTest(l.column!!.left + 1, 2, 0))
-        assertNull(l.hitTest(l.column!!.left - 10, 200, 0))
+        assertNull(l.hitTest(l.column.left - 10, 200, 0))
     }
 }

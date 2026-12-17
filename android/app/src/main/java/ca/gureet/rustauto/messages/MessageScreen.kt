@@ -86,6 +86,21 @@ class MessageScreen(
         }
     }
 
+    /** Asks Android to reconnect the listener a few times while it isn't connected. */
+    private val rebindTick = object : Runnable {
+        var tries = 0
+
+        override fun run() {
+            if (!started || NotificationFeed.connected) return
+            if (tries++ >= REBIND_TRIES) {
+                Log.w(TAG, "messages: the notification listener is still not connected; turn rustauto's notification access off and on")
+                return
+            }
+            NotificationFeed.rebind(context)
+            main.postDelayed(this, REBIND_MS)
+        }
+    }
+
     private val sendTick = object : Runnable {
         override fun run() {
             val sending = view as? MessageView.Sending ?: return
@@ -125,8 +140,13 @@ class MessageScreen(
             onFinished = { key -> readToEnd(key) },
         )
         NotificationFeed.watch(this)
+        val connected = NotificationFeed.connected
+        Log.i(TAG, "messages: watching notifications, listener ${if (connected) "connected" else "not connected"}")
         seed(NotificationFeed.active(), NotificationFeed.ranking())
-        if (!NotificationFeed.connected) Log.i(TAG, "messages: waiting for notification access")
+        if (!connected) {
+            rebindTick.tries = 0
+            main.post(rebindTick)
+        }
     }
 
     fun stop() {
@@ -135,6 +155,7 @@ class MessageScreen(
         NotificationFeed.unwatch(this)
         main.removeCallbacks(bannerTick)
         main.removeCallbacks(sendTick)
+        main.removeCallbacks(rebindTick)
         speaker?.shutdown()
         speaker = null
         bannerKey = null
@@ -157,18 +178,22 @@ class MessageScreen(
 
     private fun seed(active: List<StatusBarNotification>, ranking: NotificationListenerService.RankingMap?) {
         val muted = MessageSettings.mutedApps(context)
-        val found = active
-            .filter { MessagingReader.isMessaging(it, context.packageName) && it.packageName !in muted }
-            .mapNotNull { reader.read(it, ranking) }
+        val messaging = active.filter { MessagingReader.isMessaging(it, context.packageName) }
+        val found = messaging.filter { it.packageName !in muted }.mapNotNull { reader.read(it, ranking) }
         found.forEach { reads[it.conversation.key] = it }
         inbox.seed(found.map { it.conversation })
-        Log.i(TAG, "messages: ${inbox.unread.size} unread conversations on the phone")
+        Log.i(
+            TAG,
+            "messages: ${active.size} notifications on the phone, ${messaging.size} from messaging apps, " +
+                "${inbox.unread.size} unread conversations",
+        )
         onChanged(false)
     }
 
     override fun onPosted(sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?) {
         if (!started) return
         if (sbn.packageName in MessageSettings.mutedApps(context)) {
+            Log.i(TAG, "messages: ${sbn.packageName} is turned off in the settings")
             if (reads.remove(sbn.key) != null) onRemoved(sbn.key)
             return
         }
@@ -184,7 +209,11 @@ class MessageScreen(
             return
         }
         val panelOnIt = view?.key == c.key
-        if (view == null && MessageSettings.banners(context)) showBanner(c.key)
+        when {
+            view != null -> Log.i(TAG, "messages: no banner while the message panel is open")
+            !MessageSettings.banners(context) -> Log.i(TAG, "messages: banners are off in the settings")
+            else -> showBanner(c.key)
+        }
         val busy = speaker?.speaking != null || view is MessageView.Sending || (view != null && !panelOnIt)
         if (MessageSettings.readOnArrival(context) && !busy) readAloud(c.key)
         relayoutPanel()
@@ -609,6 +638,9 @@ class MessageScreen(
 
         /** How long "Sent" shows before the panel closes. */
         private const val SENT_MS = 1_500L
+
+        private const val REBIND_TRIES = 4
+        private const val REBIND_MS = 15_000L
 
         /** At most this many messages are kept for the panel (it shows the newest that fit). */
         private const val MAX_BUBBLES = 6

@@ -1,8 +1,10 @@
 package ca.gureet.rustauto.messages
 
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
+import ca.gureet.rustauto.media.MediaAccess
 import java.lang.ref.WeakReference
 
 /**
@@ -28,6 +30,28 @@ object NotificationFeed {
     private val watchers = mutableListOf<Watcher>()
 
     val connected: Boolean get() = service?.get() != null
+
+    /** A car session is watching: log what comes in. */
+    val watching: Boolean get() = watchers.isNotEmpty()
+
+    /**
+     * Asks Android to connect rustauto's listener again. It can stay
+     * disconnected after rustauto is updated (`adb install -r`) or killed,
+     * even with access allowed; media sessions still work then, notifications
+     * don't arrive.
+     */
+    fun rebind(context: Context) {
+        if (!MediaAccess.granted(context)) {
+            Log.i(TAG, "messages: notification access isn't allowed, so no messages")
+            return
+        }
+        try {
+            NotificationListenerService.requestRebind(MediaAccess.component(context))
+            Log.i(TAG, "messages: asked Android to reconnect the notification listener")
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "messages: couldn't ask Android to reconnect the notification listener", e)
+        }
+    }
 
     fun watch(watcher: Watcher) {
         if (watcher !in watchers) watchers += watcher
