@@ -12,7 +12,6 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.TouchMapping
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -54,6 +53,7 @@ class MessageScreen(
     private var bannerKey: String? = null
     private var bannerElapsed = 0L
     private var bannerTicked = 0L
+    private var bannerRunning = true
     private var bannerLayout: BannerLayout? = null
 
     // The panel.
@@ -73,15 +73,12 @@ class MessageScreen(
     private val bannerTick = object : Runnable {
         override fun run() {
             if (bannerKey == null) return
-            val now = SystemClock.uptimeMillis()
-            // The time doesn't run while the driver is touching it or listening to it.
-            if (!bannerHeld()) bannerElapsed += now - bannerTicked
-            bannerTicked = now
+            advanceBanner(SystemClock.uptimeMillis())
             if (bannerElapsed >= BANNER_MS) {
                 hideBanner()
                 return
             }
-            render()
+            // The painter moves the line every frame; this only checks for the end.
             main.postDelayed(this, BANNER_STEP_MS)
         }
     }
@@ -111,10 +108,8 @@ class MessageScreen(
                     send(sending)
                     main.postDelayed(this, SENT_MS)
                 }
-                else -> {
-                    render()
-                    main.postDelayed(this, SEND_STEP_MS)
-                }
+                // The painter moves the bar every frame; this only sends at the end.
+                else -> main.postDelayed(this, UNDO_MS - elapsed)
             }
         }
     }
@@ -291,6 +286,7 @@ class MessageScreen(
         bannerKey = key
         bannerElapsed = 0L
         bannerTicked = now
+        bannerRunning = true
         main.removeCallbacks(bannerTick)
         main.postDelayed(bannerTick, BANNER_STEP_MS)
         // A new conversation's banner may differ (no Reply), so lay it out again.
@@ -304,6 +300,17 @@ class MessageScreen(
         if (pressedBanner) cancel()
         bannerLayout = null
         onChanged(true)
+    }
+
+    /**
+     * Counts the banner's time up to [now], if it was running, and whether it
+     * runs from here: not while the driver touches it or listens to it.
+     * Called before each paint, so a pause starts where the line is.
+     */
+    private fun advanceBanner(now: Long) {
+        if (bannerRunning) bannerElapsed += (now - bannerTicked).coerceAtLeast(0L)
+        bannerTicked = now
+        bannerRunning = !bannerHeld()
     }
 
     private fun bannerHeld(): Boolean = pressedBanner && pressed != null || (bannerKey != null && speaker?.speaking == bannerKey)
@@ -404,7 +411,7 @@ class MessageScreen(
         sendFailed = false
         relayoutPanel()
         main.removeCallbacks(sendTick)
-        main.postDelayed(sendTick, SEND_STEP_MS)
+        main.postDelayed(sendTick, UNDO_MS)
         render()
     }
 
@@ -547,16 +554,16 @@ class MessageScreen(
     fun render() {
         if (!started) return
         val speaking = speaker?.speaking
+        val now = SystemClock.uptimeMillis()
+        if (bannerKey != null) advanceBanner(now)
         val banner = bannerLayout?.let { layout ->
             val key = bannerKey ?: return@let null
             val read = reads[key] ?: return@let null
-            val remaining = 1f - bannerElapsed.toFloat() / BANNER_MS
             BannerFrame(
                 layout = layout,
                 conversation = shown(read),
                 preview = read.conversation.preview,
-                // In steps, so a repaint only happens when the line moves.
-                remaining = (remaining * BANNER_STEPS).roundToInt() / BANNER_STEPS.toFloat(),
+                countdown = Countdown(BANNER_MS, bannerElapsed, bannerTicked, bannerRunning),
                 showText = MessageSettings.showText(context),
                 speaking = speaking == key,
             )
@@ -569,7 +576,6 @@ class MessageScreen(
         val v = view ?: return null
         val layout = panelLayout ?: return null
         val read = open
-        val elapsed = SystemClock.uptimeMillis() - sendStarted
         return PanelFrame(
             layout = layout,
             view = v,
@@ -578,8 +584,11 @@ class MessageScreen(
             suggestions = if (v is MessageView.Replies) read?.conversation?.suggestions.orEmpty() else emptyList(),
             replies = if (v is MessageView.Replies) quickReplies() else emptyList(),
             speaking = read != null && speaking == read.conversation.key,
-            sendProgress = if (v is MessageView.Sending) (elapsed.toFloat() / UNDO_MS).coerceIn(0f, 1f) else 0f,
-            sendSeconds = if (v is MessageView.Sending) ceil((UNDO_MS - elapsed).coerceAtLeast(0L) / 1000f).toInt().coerceAtLeast(1) else 0,
+            sendCountdown = if (v is MessageView.Sending) {
+                Countdown(UNDO_MS, 0L, sendStarted, running = !sent && !sendFailed)
+            } else {
+                null
+            },
             sent = sent && v is MessageView.Sending,
             sendFailed = sendFailed && v is MessageView.Sending,
         )
@@ -630,13 +639,11 @@ class MessageScreen(
 
         /** How long a banner stays, not counting while it's touched or read aloud. */
         const val BANNER_MS = 8_000L
+        /** How often the banner checks whether its time is up. */
         private const val BANNER_STEP_MS = 250L
-        /** BANNER_MS / BANNER_STEP_MS: the countdown line moves in these steps. */
-        private const val BANNER_STEPS = 32
 
         /** How long the driver has to undo a reply. */
         const val UNDO_MS = 3_000L
-        private const val SEND_STEP_MS = 100L
 
         /** How long "Sent" shows before the panel closes. */
         private const val SENT_MS = 1_500L

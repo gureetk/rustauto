@@ -341,8 +341,9 @@ listener in `media/MediaWatcher.kt`.
     corner the mini player setting names.
   - Over the full-screen music app: a row at the top right, over the app's
     header rather than the playback buttons.
-  It lasts 8 seconds (a blue line counts down), not counting while it's
-  touched or reading. A tap on it opens the conversation and reads it
+  It lasts 8 seconds (a blue line counts down, moved every video frame from
+  the clock rather than in steps), not counting while it's touched or
+  reading. A tap on it opens the conversation and reads it
   aloud; its buttons read it aloud without opening, and reply. The dashboard
   is laid out with the shrunken player while it shows, so its buttons take
   the right taps, but the app's visible area is worked out without the

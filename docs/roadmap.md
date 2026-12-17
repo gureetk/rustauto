@@ -152,7 +152,7 @@ car screens don't send these yet, so no host can show them.
 
 ## Milestone 6: messages on the car screen
 
-Built; waiting for a DHU check. Android Auto doesn't run messaging apps on
+Done on the DHU; not yet tried in the car. Android Auto doesn't run messaging apps on
 the car screen. Apps post `MessagingStyle` notifications with a reply action
 (a `RemoteInput`) and a mark-as-read action, and the host shows them and
 reads them out. rustauto does the same with the notification access the
@@ -188,7 +188,7 @@ with no changes on their side. Background in
       aloud.
 - [x] Phone settings: show new messages, show the message text, read new
       messages aloud as they come, which apps, and the quick replies.
-- [ ] Confirmed on the DHU.
+- [x] Confirmed on the DHU with Molly (2026-12-16).
 - [ ] Confirmed in the car.
 
 Not in this milestone:
