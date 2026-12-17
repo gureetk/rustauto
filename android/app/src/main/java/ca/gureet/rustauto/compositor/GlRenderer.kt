@@ -9,7 +9,8 @@ import java.nio.FloatBuffer
 /**
  * Draws external (`SurfaceTexture`) textures as rectangles into the current
  * frame, with premultiplied-alpha blending so upper layers can be partly
- * transparent. Create, use and [release] on the GL thread.
+ * transparent, and faded by a whole-layer opacity for transitions. Create,
+ * use and [release] on the GL thread.
  */
 class GlRenderer internal constructor() {
     private val program: Int
@@ -17,6 +18,7 @@ class GlRenderer internal constructor() {
     private val aTexCoord: Int
     private val uTexMatrix: Int
     private val uTexture: Int
+    private val uAlpha: Int
     private val vertices: FloatBuffer = floatBuffer(8)
     private val texCoords: FloatBuffer = floatBuffer(8).apply {
         // Triangle strip: bottom left, bottom right, top left, top right.
@@ -31,6 +33,7 @@ class GlRenderer internal constructor() {
         aTexCoord = GLES20.glGetAttribLocation(program, "aTexCoord")
         uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
         uTexture = GLES20.glGetUniformLocation(program, "sTexture")
+        uAlpha = GLES20.glGetUniformLocation(program, "uAlpha")
     }
 
     /** Starts a [width] x [height] frame cleared to opaque black. */
@@ -48,9 +51,9 @@ class GlRenderer internal constructor() {
     /**
      * Draws external texture [texture] into [dest] (video pixels, origin top
      * left), mapping texture coordinates through [texMatrix] from
-     * `SurfaceTexture.getTransformMatrix`.
+     * `SurfaceTexture.getTransformMatrix`, at [alpha] opacity (0 to 1).
      */
-    fun drawExternal(texture: Int, texMatrix: FloatArray, dest: PixelRect) {
+    fun drawExternal(texture: Int, texMatrix: FloatArray, dest: PixelRect, alpha: Float = 1f) {
         val x0 = dest.left * 2f / frameWidth - 1f
         val x1 = dest.right * 2f / frameWidth - 1f
         val yTop = 1f - dest.top * 2f / frameHeight
@@ -64,6 +67,7 @@ class GlRenderer internal constructor() {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
         GLES20.glUniform1i(uTexture, 0)
         GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
+        GLES20.glUniform1f(uAlpha, alpha.coerceIn(0f, 1f))
         GLES20.glEnableVertexAttribArray(aPosition)
         GLES20.glVertexAttribPointer(aPosition, 2, GLES20.GL_FLOAT, false, 0, vertices)
         GLES20.glEnableVertexAttribArray(aTexCoord)
@@ -95,8 +99,10 @@ class GlRenderer internal constructor() {
             precision mediump float;
             varying vec2 vTexCoord;
             uniform samplerExternalOES sTexture;
+            uniform float uAlpha;
             void main() {
-                gl_FragColor = texture2D(sTexture, vTexCoord);
+                // Premultiplied, so the whole colour scales with the opacity.
+                gl_FragColor = texture2D(sTexture, vTexCoord) * uAlpha;
             }
         """
 

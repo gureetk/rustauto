@@ -1,7 +1,9 @@
 package ca.gureet.rustauto.compositor
 
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
+import android.os.SystemClock
 import android.opengl.GLES20
 import android.util.Log
 import android.view.Surface
@@ -43,6 +45,16 @@ open class SurfaceLayer(
     /** Hidden layers still consume new frames but aren't drawn. */
     @Volatile
     var visible: Boolean = true
+
+    /** The whole layer's opacity, 0 to 1, and how far it's moved from [dest] in pixels: for transitions. */
+    @Volatile
+    var alpha: Float = 1f
+
+    @Volatile
+    var offsetX: Int = 0
+
+    @Volatile
+    var offsetY: Int = 0
 
     /** Frames the producer has posted so far. */
     val framesProduced: Long get() = frames.get()
@@ -97,9 +109,11 @@ open class SurfaceLayer(
             // The frame listener runs later on a looper, so also check whether
             // a buffer was latched (its timestamp is set).
             if (!hasImage) hasImage = frames.get() > 0L || surfaceTexture.timestamp != 0L
-            if (!visible || !hasImage) return
+            if (!shown() || !hasImage || alpha <= 0f) return
             surfaceTexture.getTransformMatrix(texMatrix)
-            renderer.drawExternal(texture, texMatrix, dest)
+            val at = dest
+            val moved = if (offsetX == 0 && offsetY == 0) at else PixelRect(at.left + offsetX, at.top + offsetY, at.width, at.height)
+            renderer.drawExternal(texture, texMatrix, moved, alpha)
         }
     }
 
@@ -132,15 +146,21 @@ open class SurfaceLayer(
         }
     }
 
+    /** Whether [draw] puts the layer in the frame: [visible], or still on its way out for a subclass. */
+    protected open fun shown(): Boolean = visible
+
     /**
      * Draws with a software canvas into [surface] and posts the result.
-     * Returns false if the surface refused. For subclasses that paint locally.
+     * With [dirty], only that part is painted: the canvas is clipped to it
+     * and the rest is kept from the last frame (Android may widen it, up to
+     * the whole buffer). Returns false if the surface refused. For
+     * subclasses that paint locally.
      */
-    protected fun paintLocally(paint: (Canvas) -> Unit): Boolean {
+    protected fun paintLocally(dirty: Rect?, paint: (Canvas) -> Unit): Boolean {
         synchronized(lock) {
             if (released) return false
             val canvas = try {
-                surface.lockCanvas(null)
+                surface.lockCanvas(dirty)
             } catch (e: RuntimeException) {
                 Log.w(TAG, "lockCanvas failed", e)
                 return false
@@ -161,8 +181,9 @@ open class SurfaceLayer(
 
 /**
  * A [SurfaceLayer] that rustauto paints itself with a [Canvas] on the GL
- * thread, just before each frame is composed: the test pattern and status
- * cards.
+ * thread, just before each frame is composed: the test pattern, status
+ * cards, the dashboard and rustauto's other screens. Its painter can also
+ * fade and move the whole layer, which costs no painting ([Painter.motion]).
  */
 class CanvasLayer(
     bufferWidth: Int,
@@ -174,13 +195,39 @@ class CanvasLayer(
         /** True when the next frame should be painted again. */
         fun needsPaint(): Boolean
 
-        /** Paints a whole buffer; [canvas] is the buffer's size. */
+        /** Paints a whole buffer; [canvas] is the buffer's size (clipped to [dirty]'s answer). */
         fun paint(canvas: Canvas)
+
+        /** The part of the buffer the next paint changes, or null for all of it. Asked just before [paint]. */
+        fun dirty(): Rect? = null
+
+        /** The whole layer's opacity and offset at [nowMs] (`SystemClock.uptimeMillis()`). */
+        fun motion(nowMs: Long): LayerMotion = LayerMotion.NONE
+
+        /** Still showing something on its way out at [nowMs], after the owner hid the layer. */
+        fun lingering(nowMs: Long): Boolean = false
     }
 
+    /** A whole layer's opacity (0 to 1) and offset in pixels. */
+    data class LayerMotion(val alpha: Float, val dx: Int = 0, val dy: Int = 0) {
+        companion object {
+            val NONE = LayerMotion(1f)
+        }
+    }
+
+    @Volatile
+    private var nowMs = 0L
+
+    override fun shown(): Boolean = visible || painter.lingering(nowMs)
+
     override fun draw(renderer: GlRenderer) {
-        if (visible && painter.needsPaint()) {
-            paintLocally(painter::paint)
+        nowMs = SystemClock.uptimeMillis()
+        if (shown()) {
+            if (painter.needsPaint()) paintLocally(painter.dirty(), painter::paint)
+            val motion = painter.motion(nowMs)
+            alpha = motion.alpha
+            offsetX = motion.dx
+            offsetY = motion.dy
         }
         super.draw(renderer)
     }

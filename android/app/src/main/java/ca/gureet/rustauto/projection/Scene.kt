@@ -1,5 +1,6 @@
 package ca.gureet.rustauto.projection
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Handler
@@ -40,6 +41,7 @@ import ca.gureet.rustauto.template.TemplateController
 import ca.gureet.rustauto.template.TemplatePainter
 import ca.gureet.rustauto.theme.AppIcons
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.Motion
 import kotlin.math.roundToInt
 
 /**
@@ -195,6 +197,10 @@ class CarAppScene(
     private var carNight: Boolean? = null
     private val themeChoice = HostSettings.themeChoice(context)
     private var theme = CarTheme.of(isNight())
+
+    init {
+        Motion.reduced = !ValueAnimator.areAnimatorsEnabled()
+    }
     private val appIcons = AppIcons(context)
     private var appLayer: SurfaceLayer? = null
     private var dashboardLayer: CanvasLayer? = null
@@ -266,6 +272,8 @@ class CarAppScene(
             if (!mediaAccess && ticks % ACCESS_CHECK_TICKS == 0 && MediaAccess.granted(context)) startMedia()
             // The phone's dark theme can change while connected (Automatic follows it without a car signal).
             updateTheme()
+            // So can its animation setting: off makes every transition a short fade.
+            Motion.reduced = !ValueAnimator.areAnimatorsEnabled()
             mediaScreen.tick()
             render()
             val now = System.currentTimeMillis()

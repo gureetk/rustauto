@@ -22,12 +22,15 @@ import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.media.PlaybackPosition
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.TurnCardPainter
+import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.ArtBackdrop
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.Motion
 import ca.gureet.rustauto.theme.WidgetCards
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** The real apps' icons on the rail, as circles; null draws a plain icon instead. */
 data class RailIcons(
@@ -105,6 +108,18 @@ class DashboardPainter : CanvasLayer.Painter {
     }
 
     override fun needsPaint(): Boolean = painted.get() != frame.get()
+
+    /** The widgets fading in and rising [Motion.APPEAR_SLIDE_DP] when the car screen starts. GL thread. */
+    private val appear = Appearance(enterMs = Motion.APPEAR_MS)
+
+    override fun motion(nowMs: Long): CanvasLayer.LayerMotion {
+        val current = painted.get() ?: return CanvasLayer.LayerMotion.NONE
+        if (!appear.shown) appear.show(nowMs)
+        if (!appear.running(nowMs)) return CanvasLayer.LayerMotion.NONE
+        val v = appear.value(nowMs)
+        val rise = if (Motion.reduced) 0f else (1f - v) * Motion.APPEAR_SLIDE_DP * current.layout.density
+        return CanvasLayer.LayerMotion(v, dy = rise.roundToInt())
+    }
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
@@ -413,11 +428,15 @@ class DashboardPainter : CanvasLayer.Painter {
     private fun drawSkip(canvas: Canvas, area: PixelRect, icon: Icon, iconSize: Float, enabled: Boolean, pressed: Boolean) {
         val cx = area.left + area.width / 2f
         val cy = area.top + area.height / 2f
+        canvas.save()
+        // A pressed button shrinks a little under the finger, with a tone over it.
+        if (pressed) canvas.scale(Motion.PRESSED_SCALE, Motion.PRESSED_SCALE, cx, cy)
         if (pressed) {
             fill.color = CarTheme.MUSIC_PRESSED
             canvas.drawCircle(cx, cy, min(area.width, area.height) / 2f, fill)
         }
         drawIcon(canvas, icon, cx, cy, iconSize, CarTheme.ON_MUSIC, if (enabled) 255 else DISABLED_ALPHA)
+        canvas.restore()
     }
 
     /** Play/Pause: the accent circle, the same on every theme because it sits on the art. */
@@ -426,6 +445,8 @@ class DashboardPainter : CanvasLayer.Painter {
         val cy = area.top + area.height / 2f
         val radius = min(area.width, area.height) / 2f
         val alpha = if (enabled) 255 else DISABLED_ALPHA
+        canvas.save()
+        if (pressed) canvas.scale(Motion.PRESSED_SCALE, Motion.PRESSED_SCALE, cx, cy)
         fill.color = CarTheme.MUSIC_PLAY
         fill.alpha = alpha
         canvas.drawCircle(cx, cy, radius, fill)
@@ -434,6 +455,7 @@ class DashboardPainter : CanvasLayer.Painter {
             canvas.drawCircle(cx, cy, radius, fill)
         }
         drawIcon(canvas, if (playing) Icon.PAUSE else Icon.PLAY, cx, cy, iconSize, CarTheme.ON_MUSIC_PLAY, alpha)
+        canvas.restore()
     }
 
     /** Draws a 24-unit [icon] centred on ([cx], [cy]) at [size] pixels. */

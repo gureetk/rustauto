@@ -24,6 +24,7 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.media.PlaybackPosition
 import ca.gureet.rustauto.template.Key
 import ca.gureet.rustauto.template.TextMeasure
+import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.ArtBackdrop
 import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.WidgetCards
@@ -97,13 +98,46 @@ class MediaPainter : CanvasLayer.Painter {
         frame.set(next)
     }
 
-    override fun needsPaint(): Boolean = painted.get() != frame.get()
+    /**
+     * Opening fades the screen in and slides it up; closing fades it out and
+     * down with the last frame still in the buffer. Both move the whole layer
+     * on the GPU, so nothing is repainted for them. GL thread.
+     */
+    private val appearance = Appearance()
+
+    /** The layout last painted, for the size of the slide once the frame is gone. */
+    private var lastLayout: MediaLayout? = null
+
+    private fun sync(nowMs: Long) {
+        val wanted = frame.get() != null
+        if (wanted != appearance.shown) appearance.set(wanted, nowMs)
+    }
+
+    override fun needsPaint(): Boolean {
+        val next = frame.get()
+        // Keep the closing screen's pixels until it has faded out.
+        if (next == null && appearance.running(SystemClock.uptimeMillis())) return false
+        return painted.get() != next
+    }
+
+    override fun lingering(nowMs: Long): Boolean {
+        sync(nowMs)
+        return frame.get() == null && appearance.running(nowMs)
+    }
+
+    override fun motion(nowMs: Long): CanvasLayer.LayerMotion {
+        sync(nowMs)
+        if (!appearance.running(nowMs)) return CanvasLayer.LayerMotion(appearance.value(nowMs))
+        val px = (frame.get()?.layout ?: lastLayout)?.px(appearance.slideDp(nowMs)) ?: 0f
+        return CanvasLayer.LayerMotion(appearance.value(nowMs), dy = px.toInt())
+    }
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
         val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (current != null) {
+            lastLayout = current.layout
             try {
                 paintFrame(canvas, current)
             } catch (e: RuntimeException) {
