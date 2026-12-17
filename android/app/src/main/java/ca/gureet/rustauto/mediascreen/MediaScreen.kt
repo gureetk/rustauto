@@ -12,6 +12,7 @@ import ca.gureet.rustauto.media.MediaArt
 import ca.gureet.rustauto.media.MediaBrowserHost
 import ca.gureet.rustauto.template.Key
 import ca.gureet.rustauto.template.Keyboard
+import ca.gureet.rustauto.theme.CarTheme
 
 /**
  * The full-screen media app on the car screen, like Android Auto's: rustauto
@@ -101,6 +102,9 @@ class MediaScreen(
         painter.show(null)
         Log.i(TAG, "media screen: closed")
     }
+
+    /** Day or night colours, set by the scene before it renders. */
+    var theme: CarTheme = CarTheme.NIGHT
 
     /** Lays the screen out in [area] (everything beside the rail). */
     fun place(area: PixelRect, density: Float, scale: Float) {
@@ -415,7 +419,7 @@ class MediaScreen(
 
     private fun show(m: MediaModel, l: MediaLayout) {
         val position = m.playback?.position?.at(SystemClock.elapsedRealtime())?.let { it / 1000 * 1000 } ?: 0L
-        painter.show(MediaFrame(m, l, touch.pressed, position, artVersion))
+        painter.show(MediaFrame(m, l, touch.pressed, position, artVersion, theme))
     }
 
     private fun describe(target: MediaTarget): String = when (target) {
