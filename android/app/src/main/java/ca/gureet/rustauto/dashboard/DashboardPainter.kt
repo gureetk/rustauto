@@ -41,6 +41,10 @@ data class DashboardFrame(
     val pressed: Control?,
     /** The media app is full screen: only the rail is painted, with the music button lit. */
     val mediaOpen: Boolean = false,
+    /** Conversations with unread messages, shown on the rail's messages button (Milestone 6). */
+    val unread: Int = 0,
+    /** The message panel is open: the messages button is lit. */
+    val messagesOpen: Boolean = false,
 )
 
 /**
@@ -155,10 +159,10 @@ class DashboardPainter : CanvasLayer.Painter {
         val corner = layout.px(16f)
         for (hit in layout.railButtons) {
             val area = rectOf(hit.rect)
-            val active = if (f.mediaOpen) {
-                hit.control == Control.MUSIC
-            } else {
-                hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
+            val active = when {
+                f.messagesOpen -> hit.control == Control.MESSAGES
+                f.mediaOpen -> hit.control == Control.MUSIC
+                else -> hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
             }
             if (active) {
                 fill.color = RAIL_ACTIVE
@@ -171,6 +175,7 @@ class DashboardPainter : CanvasLayer.Painter {
             val icon = when (hit.control) {
                 Control.MAPS -> Icon.MAPS
                 Control.MUSIC -> Icon.MUSIC
+                Control.MESSAGES -> Icon.MESSAGES
                 // The music screen is full screen too, so the toggle leads back to split screen.
                 Control.TOGGLE -> if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                 Control.EXIT -> Icon.EXIT
@@ -178,7 +183,23 @@ class DashboardPainter : CanvasLayer.Painter {
             }
             val size = layout.px(if (icon == Icon.MAPS) 26f else 24f)
             drawIcon(canvas, icon, area.centerX(), area.centerY(), size, if (active) ICON_ACTIVE else ICON)
+            if (hit.control == Control.MESSAGES && f.unread > 0) drawBadge(canvas, layout, area, f.unread)
         }
+    }
+
+    /** The number of unread conversations in a small blue pill on the messages button's corner. */
+    private fun drawBadge(canvas: Canvas, layout: DashboardLayout, button: RectF, count: Int) {
+        val label = if (count > 9) "9+" else count.toString()
+        text.typeface = Typeface.DEFAULT_BOLD
+        text.textSize = layout.px(12f)
+        val height = layout.px(20f)
+        val width = max(height, text.measureText(label) + layout.px(12f))
+        rect.set(button.right - layout.px(4f) - width, button.top + layout.px(4f), button.right - layout.px(4f), button.top + layout.px(4f) + height)
+        fill.clearShadowLayer()
+        fill.color = ICON_ACTIVE
+        canvas.drawRoundRect(rect, height / 2f, height / 2f, fill)
+        text.color = DARK_ICON
+        drawLine(canvas, label, rect.left, rect.right, rect.top, height, center = true)
     }
 
     /**
@@ -219,7 +240,7 @@ class DashboardPainter : CanvasLayer.Painter {
             subtitle = media.artist
         } else {
             title = "Nothing playing"
-            subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow media access in rustauto's car screen settings"
+            subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow notification access in rustauto's car screen settings"
         }
         val textArea = slots.text
         val centred = slots.style == PlayerStyle.PANEL
@@ -248,16 +269,18 @@ class DashboardPainter : CanvasLayer.Painter {
         }
 
         val enabled = media != null
-        drawRoundButton(
-            canvas,
-            slots.previous,
-            background = BUTTON,
-            icon = Icon.PREVIOUS,
-            iconSize = sp(slots.skipIconDp),
-            iconColor = Color.WHITE,
-            enabled = enabled,
-            pressed = f.pressed == Control.PREVIOUS,
-        )
+        if (slots.showPrevious) {
+            drawRoundButton(
+                canvas,
+                slots.previous,
+                background = BUTTON,
+                icon = Icon.PREVIOUS,
+                iconSize = sp(slots.skipIconDp),
+                iconColor = Color.WHITE,
+                enabled = enabled,
+                pressed = f.pressed == Control.PREVIOUS,
+            )
+        }
         drawRoundButton(
             canvas,
             slots.playPause,
@@ -312,16 +335,18 @@ class DashboardPainter : CanvasLayer.Painter {
             drawLine(canvas, media.artist, area.left.toFloat(), area.right.toFloat(), top + titleLine, artistLine, center = false)
         }
 
-        drawRoundButton(
-            canvas,
-            slots.previous,
-            background = BUTTON,
-            icon = Icon.PREVIOUS,
-            iconSize = sp(24f),
-            iconColor = Color.WHITE,
-            enabled = true,
-            pressed = f.pressed == Control.PREVIOUS,
-        )
+        if (slots.showPrevious) {
+            drawRoundButton(
+                canvas,
+                slots.previous,
+                background = BUTTON,
+                icon = Icon.PREVIOUS,
+                iconSize = sp(24f),
+                iconColor = Color.WHITE,
+                enabled = true,
+                pressed = f.pressed == Control.PREVIOUS,
+            )
+        }
         drawRoundButton(
             canvas,
             slots.playPause,
@@ -484,6 +509,10 @@ class DashboardPainter : CanvasLayer.Painter {
         EXPAND("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", filled = false),
         SPLIT("M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM15 5v14", filled = false),
         EXIT("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9", filled = false),
+        MESSAGES(
+            "M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9.5a1.5 1.5 0 0 1 -1.5 1.5H10l-5 4v-4H5a1.5 1.5 0 0 1 -1.5 -1.5V6A1.5 1.5 0 0 1 5 4.5z",
+            filled = false,
+        ),
         PLAY("M8 5.5v13l11-6.5z", filled = true),
         PAUSE("M6 5h4v14H6zM14 5h4v14h-4z", filled = true),
         NEXT("M5.5 6v12l9-6zM16 6h2.5v12H16z", filled = true),

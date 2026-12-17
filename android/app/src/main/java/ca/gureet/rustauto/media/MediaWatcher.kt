@@ -1,5 +1,6 @@
 package ca.gureet.rustauto.media
 
+import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,8 +16,12 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import ca.gureet.rustauto.messages.MessageSettings
+import ca.gureet.rustauto.messages.MessagingReader
+import ca.gureet.rustauto.messages.NotificationFeed
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -38,12 +43,37 @@ data class NowPlaying(
 }
 
 /**
- * Empty notification listener. Android only lets an app read other apps'
- * media sessions (title, art, play/pause) if the user has given it
- * notification access, which is granted to a listener like this one.
- * rustauto doesn't read notifications.
+ * rustauto's notification listener, the one the user grants notification
+ * access to. Android only lets an app read other apps' media sessions
+ * (title, art, play/pause) with that access. Since Milestone 6 it also
+ * passes messaging apps' notifications to the car screen
+ * ([NotificationFeed]); everything else is ignored. The class keeps its
+ * name and package so access granted before Milestone 6 still applies.
  */
-class MediaListenerService : NotificationListenerService()
+class MediaListenerService : NotificationListenerService() {
+    override fun onListenerConnected() {
+        NotificationFeed.connected(this)
+    }
+
+    override fun onListenerDisconnected() {
+        NotificationFeed.disconnected(this)
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
+        if (sbn == null || sbn.packageName == packageName) return
+        if (NotificationFeed.watching && sbn.notification.flags and Notification.FLAG_ONGOING_EVENT == 0) {
+            // What each app posts during a session, to see why a message didn't show. No message text.
+            Log.i("rustauto", "messages: notification from ${sbn.packageName}: ${MessagingReader.describe(sbn)}")
+        }
+        if (!MessagingReader.isMessaging(sbn, packageName)) return
+        MessageSettings.rememberApp(this, sbn.packageName)
+        NotificationFeed.posted(sbn, rankingMap)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
+        if (sbn != null) NotificationFeed.removed(sbn)
+    }
+}
 
 /** Notification access, which [MediaWatcher] needs. */
 object MediaAccess {

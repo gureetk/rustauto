@@ -72,5 +72,12 @@ class LayerStack {
          * so the driver can always switch screens or leave.
          */
         const val Z_DASHBOARD = 300
+
+        /**
+         * Messages (Milestone 6): the new-message banner and the conversation
+         * panel, over the dashboard and the media screen but never over the
+         * rail, which they're laid out beside.
+         */
+        const val Z_MESSAGES = 320
     }
 }

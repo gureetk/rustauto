@@ -2,17 +2,24 @@ package ca.gureet.rustauto.carhost
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.Settings
+import android.text.InputFilter
+import android.text.InputType
 import android.view.View
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -22,12 +29,15 @@ import ca.gureet.rustauto.dashboard.PortraitPlayerSize
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
 import ca.gureet.rustauto.media.MediaApps
+import ca.gureet.rustauto.messages.MessageSettings
 
 /**
  * Car screen settings: which navigation app rustauto shows (or the test
- * pattern), where the music player goes, the notification access the
- * player needs, and a check of which media apps let rustauto browse them.
- * Choices apply from the next session.
+ * pattern), where the music player goes, messages on the car screen
+ * (banners, reading aloud, which apps, quick replies), the notification
+ * access the player and messages need, and a check of which media apps let
+ * rustauto browse them. Choices apply from the next session, except the
+ * message settings, which apply at once.
  */
 class HostSettingsActivity : AppCompatActivity() {
     private var pad = 0
@@ -63,6 +73,7 @@ class HostSettingsActivity : AppCompatActivity() {
         addNavigationSection(content)
         addPlayerSection(content)
         addPortraitPlayerSection(content)
+        addMessagesSection(content)
         addMediaSection(content)
         addMediaAppsSection(content)
 
@@ -148,6 +159,105 @@ class HostSettingsActivity : AppCompatActivity() {
                 HostSettings.savePortraitPlayerSize(this, size)
             })
         }
+    }
+
+    private fun addMessagesSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_messages_heading))
+        content.addView(hint(R.string.host_settings_messages_hint))
+        content.addView(switch(R.string.host_settings_messages_banners, MessageSettings.banners(this)) {
+            MessageSettings.saveBanners(this, it)
+        })
+        content.addView(switch(R.string.host_settings_messages_text, MessageSettings.showText(this)) {
+            MessageSettings.saveShowText(this, it)
+        })
+        content.addView(switch(R.string.host_settings_messages_read, MessageSettings.readOnArrival(this)) {
+            MessageSettings.saveReadOnArrival(this, it)
+        })
+
+        content.addView(subheading(R.string.host_settings_messages_apps))
+        val muted = MessageSettings.mutedApps(this)
+        val apps = MessageSettings.seenApps(this)
+            .mapNotNull { pkg -> appLabel(pkg)?.let { pkg to it } }
+            .sortedBy { it.second.lowercase() }
+        if (apps.isEmpty()) content.addView(hint(R.string.host_settings_messages_no_apps))
+        for ((pkg, label) in apps) {
+            content.addView(switch(label, pkg !in muted) { on -> MessageSettings.saveAppMuted(this, pkg, !on) })
+        }
+
+        content.addView(subheading(R.string.host_settings_messages_replies))
+        content.addView(hint(R.string.host_settings_messages_replies_hint))
+        val replies = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(replies)
+        val add = Button(this).apply { setText(R.string.host_settings_messages_add) }
+        content.addView(add)
+        fun refresh() {
+            replies.removeAllViews()
+            val current = MessageSettings.quickReplies(this)
+            current.forEachIndexed { i, reply ->
+                replies.addView(TextView(this).apply {
+                    text = reply
+                    textSize = 16f
+                    setPadding(pad / 2, pad * 3 / 4, pad / 2, pad * 3 / 4)
+                    isClickable = true
+                    isFocusable = true
+                    setBackgroundResource(selectableBackground())
+                    setOnClickListener { editReply(current, i) { refresh() } }
+                })
+            }
+            add.isEnabled = current.size < MessageSettings.MAX_REPLIES
+        }
+        add.setOnClickListener { editReply(MessageSettings.quickReplies(this), null) { refresh() } }
+        refresh()
+    }
+
+    /**
+     * Edits quick reply [index] of [replies] in a dialog (or adds one when
+     * [index] is null), with a Delete button for an existing reply.
+     */
+    private fun editReply(replies: List<String>, index: Int?, onSaved: () -> Unit) {
+        val field = EditText(this).apply {
+            setText(index?.let { replies.getOrNull(it) }.orEmpty())
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            filters = arrayOf<InputFilter>(InputFilter.LengthFilter(MAX_REPLY_LENGTH))
+            setSingleLine()
+        }
+        val frame = FrameLayout(this).apply {
+            setPadding(pad * 3 / 2, pad / 2, pad * 3 / 2, 0)
+            addView(field)
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle(if (index == null) R.string.host_settings_messages_add else R.string.host_settings_messages_edit)
+            .setView(frame)
+            .setPositiveButton(R.string.host_settings_messages_save) { _, _ ->
+                val words = field.text.toString().trim()
+                if (words.isEmpty()) return@setPositiveButton
+                val next = replies.toMutableList()
+                if (index == null) next += words else next[index] = words
+                MessageSettings.saveQuickReplies(this, next)
+                onSaved()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+        if (index != null) {
+            builder.setNeutralButton(R.string.host_settings_messages_delete) { _, _ ->
+                MessageSettings.saveQuickReplies(this, replies.filterIndexed { i, _ -> i != index })
+                onSaved()
+            }
+        }
+        builder.show()
+    }
+
+    private fun appLabel(packageName: String): String? = try {
+        packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
+    } catch (e: PackageManager.NameNotFoundException) {
+        // Uninstalled since.
+        null
+    }
+
+    private fun selectableBackground(): Int {
+        val value = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)
+        return value.resourceId
     }
 
     private fun addMediaSection(content: LinearLayout) {
@@ -237,6 +347,25 @@ class HostSettingsActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, nowChecked -> if (nowChecked) onChosen() }
         }
 
+    private fun switch(res: Int, checked: Boolean, onChanged: (Boolean) -> Unit): SwitchCompat =
+        switch(getString(res), checked, onChanged)
+
+    private fun switch(label: String, checked: Boolean, onChanged: (Boolean) -> Unit): SwitchCompat =
+        SwitchCompat(this).apply {
+            text = label
+            isChecked = checked
+            textSize = 16f
+            setPadding(pad / 2, pad / 2, 0, pad / 2)
+            setOnCheckedChangeListener { _, on -> onChanged(on) }
+        }
+
+    private fun subheading(res: Int): TextView = TextView(this).apply {
+        setText(res)
+        textSize = 16f
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, pad, 0, 0)
+    }
+
     private fun heading(res: Int): TextView = TextView(this).apply {
         setText(res)
         textSize = 18f
@@ -247,5 +376,10 @@ class HostSettingsActivity : AppCompatActivity() {
     private fun hint(res: Int): TextView = TextView(this).apply {
         setText(res)
         setPadding(0, pad / 4, 0, pad / 4)
+    }
+
+    private companion object {
+        /** Quick replies are short; this keeps one to a line or two on the car screen. */
+        const val MAX_REPLY_LENGTH = 80
     }
 }

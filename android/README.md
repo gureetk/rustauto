@@ -192,7 +192,7 @@ screens. Background in
      music player.
    - **Music player on portrait screens**: Large, Standard (default) or
      Compact, for the strip under the map in split screen.
-   - **Media access**: tap **Allow media access** and turn rustauto on. On
+   - **Notification access**: tap **Allow notification access** and turn rustauto on. On
      Android 13 and later a sideloaded app may show "Restricted setting":
      open App info for rustauto, tap ⋮, choose **Allow restricted settings**,
      then try again.
@@ -255,6 +255,58 @@ Touch on the map goes to the app too:
 - Logs show `map: drag (… moves)`, `map: zoom x…`, `map: double tap` and
   `map: tap at …`.
 
+## Messages on the car screen (Milestone 6)
+
+New messages from Signal, Google Messages, WhatsApp and other apps that
+support Android Auto show on the car screen: a banner in the music player's
+place, the conversation beside the map, read aloud on the phone, and quick
+replies. Background in
+[`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-6-shows-messages).
+
+1. Allow **Notification access** in **Car screen settings** as for
+   Milestone 4 (it was called Media access before). Under **Messages on the
+   car screen** check the switches: show new messages, show the message
+   text, read new messages aloud (off by default). Apps show in the list
+   once each has had a message; quick replies can be edited and added (up
+   to six).
+2. Start desk mode and the DHU as above, with music playing so the player
+   shows. Keep the phone's volume up: the voice comes from the phone (in the
+   car it goes over Bluetooth, like Vela's voice).
+3. Send the phone a message from another phone or computer (Signal
+   Desktop, Messages for web), or ask someone to. Then, on the DHU:
+   - split screen: a banner on top of the music panel with the sender, the
+     message, Read and Reply, and a blue line counting down 8 seconds; the
+     song and its buttons stay under it. Full screen: a row beside the mini
+     player, which shrinks to art, Play/Pause and Next. Try the portrait
+     screen too (`dhu/portrait.ini`): the strip splits;
+   - tap the banner: the conversation opens beside the map and is read
+     aloud (music pauses), the message outlined in blue while it reads. Stop
+     stops it; read to the end, it's marked read in the app;
+   - Reply: tap a suggestion or a quick reply. It shows as sent with Undo
+     for 3 seconds, then goes, and the panel closes. Check the other phone
+     got it. Try Undo once too;
+   - Mark read: the app's notification on the phone should go;
+   - the speech bubble on the rail shows how many conversations are unread
+     and lists them; Mark all read clears them;
+   - the map, music, and toggle buttons still work with the panel open, and
+     the map stays centred beside it.
+4. Logs:
+   ```sh
+   adb logcat -s rustauto
+   ```
+   Look for `messages: watching notifications, listener connected` when
+   the car connects, then `messages: notification from <app>: template
+   MessagingStyle, …, actions [...]` for each notification that comes in
+   (never the message text), `messages: new message from …`, `messages: tap
+   …`, `messages: reading aloud (… characters)` and `messages: reply sent to
+   …`. `messages: skipped a notification from <app>: …` says why one didn't
+   show, and `gave no reply action … so no Reply` why Reply is missing:
+   Signal and Molly leave out Reply and Mark read while the app is locked,
+   when **Notifications › Show** isn't "Name and message", and for message
+   requests. If the listener says `not connected`, rustauto asks
+   Android to reconnect it; if it stays that way (it can after `adb install
+   -r`), turn rustauto's notification access off and on.
+
 ## Music apps full screen (Milestone 7)
 
 The rail's music button opens a music app full screen, as Android Auto
@@ -264,7 +316,7 @@ can show up; each app decides whether it lets rustauto browse it. Background
 in [`docs/media-host.md`](../docs/media-host.md).
 
 1. Install your music apps and open each once on the phone (sign in, let
-   them load). Allow **Media access** in **Car screen settings** as for
+   them load). Allow **Notification access** in **Car screen settings** as for
    Milestone 4: some apps only let apps with it browse them, and it keeps
    Now Playing working for apps that refuse.
 2. In **Car screen settings**, under **Music apps on the car screen**, tap

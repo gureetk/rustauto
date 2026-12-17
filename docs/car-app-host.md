@@ -297,3 +297,94 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
 Not drawn yet: alerts (`showAlert`), pan mode (`Action.PAN` and its arrow
 buttons, for apps that ask for it), compose and media playback actions, and
 a driving lock for the keyboard and long lists.
+
+## How Milestone 6 shows messages
+
+Android Auto doesn't run messaging apps in the car. It reads their
+notifications: a `MessagingStyle` with the conversation's latest messages, a
+reply action (`SEMANTIC_ACTION_REPLY`, with one free-form `RemoteInput`, not
+showing a UI) and a mark-as-read action (`SEMANTIC_ACTION_MARK_AS_READ`,
+usually invisible). Signal, Google Messages, WhatsApp and most other
+messaging apps post these for Android Auto anyway, so rustauto reads the
+same notifications through the notification listener it already has for the
+music player, and needs nothing from the apps. Code: `messages/`, the
+listener in `media/MediaWatcher.kt`.
+
+- Reading (`MessagingReader`): the listener passes messaging notifications
+  (by their template, not group summaries, not rustauto's own) to
+  `NotificationFeed`, and the reader turns each into a `Conversation`: the
+  app, the title (the group's name, or the other person's), the messages
+  with their senders (the phone's owner is `null`), whether the app can be
+  told it was read, and suggested replies (Android's smart replies from the
+  notification's ranking, then the reply's own choices). Pictures are scaled
+  to 160 px; app icons to 64 px. Android Auto leaves out conversations
+  without a reply action that takes text; rustauto shows them without
+  Reply, because Signal and Molly drop their reply and mark-as-read actions
+  while the app is locked, when its notifications hide messages, and for
+  message requests (seen with Molly on the DHU). Nothing is saved; the list
+  is dropped when the car disconnects.
+- Unread (`MessageInbox`): the messages after the owner's last one. Apps
+  post the same notification again for each new message, and often after a
+  reply, so a banner only comes for a message newer than the last one shown.
+  Conversations already on the phone when the car connects are listed but
+  don't pop up. Marking one read hides it until a newer message comes, even
+  if the app keeps its notification up.
+- The banner (`BannerPlacement`, the design's option B, side by side): in
+  the music player's place, so the map stays clear.
+  - Landscape split screen: a card on top of the Now Playing panel, with the
+    art and app name hidden; the song, progress and buttons stay under it. A
+    panel too short for both is covered whole.
+  - Portrait split screen: the strip splits. The message on the left, the
+    music on the right shrunk to its art, Play/Pause and Next.
+  - Full screen: beside the mini player, which shrinks the same way, in its
+    corner; with no mini player (nothing playing, or Hidden), alone in the
+    corner the mini player setting names.
+  - Over the full-screen music app: a row at the top right, over the app's
+    header rather than the playback buttons.
+  It lasts 8 seconds (a blue line counts down), not counting while it's
+  touched or reading. A tap on it opens the conversation and reads it
+  aloud; its buttons read it aloud without opening, and reply. The dashboard
+  is laid out with the shrunken player while it shows, so its buttons take
+  the right taps, but the app's visible area is worked out without the
+  banner: the map doesn't shift for a few seconds' message.
+- The panel (`MessageLayout`): where the Now Playing panel goes, wider (52%
+  of the space beside the rail, 340 to 520 dp) on a landscape screen, rising
+  from the bottom over the strip (55%, 320 to 460 dp) on a portrait one, and
+  floating over the map in full screen. It never covers the rail, and the
+  part of the map it covers is left out of the app's visible area while it's
+  open, so the map centres beside it.
+  - A conversation: back, picture with the app's badge, title, and "Reading
+    aloud · Signal" while it reads; the newest messages that fit, three lines
+    each, the one being read outlined in blue; Read aloud (Stop while
+    reading), Reply, and Mark read when the app allows it.
+  - Replies: the phone's suggestions as chips, then the driver's quick
+    replies (two columns on a wide panel). A tap shows the reply as sent
+    with a three-second Undo; then it goes through the app's reply action
+    (the text as the `RemoteInput` result, marked as free-form input), the
+    conversation is marked read, "Sent" shows, and the panel closes (back to
+    the list when it was opened from there). Leaving the panel during the
+    three seconds still sends it: only Undo stops it.
+  - The list, from the rail's messages button (with a blue unread count):
+    each unread conversation with its picture, count, newest message and
+    time, and Mark all read.
+- Reading aloud (`MessageSpeaker`): the phone's text-to-speech with
+  assistant audio attributes and transient audio focus, so music pauses and
+  the voice goes wherever the phone's audio goes: the car's Bluetooth link,
+  as for Vela's voice prompts. Android Auto's projection protocol has its
+  own speech channel to the head unit, but rustauto doesn't open audio
+  channels yet, and Bluetooth needs none. A conversation read to the end is
+  marked read (as on Android Auto). A call or another voice taking audio
+  focus stops it.
+- Settings (phone, under **Messages on the car screen**): banners on or off,
+  the message text in banners on or off, reading new messages aloud as they
+  come (off by default), apps on or off (listed once each has posted a
+  message), and up to six quick replies. They apply at once.
+- Touch: the rail first, then the banner or panel, then the music app, the
+  dashboard, the app's screen and the map.
+- Logs (`rustauto`): `messages: 2 unread conversations on the phone`,
+  `messages: new message from Signal, 1 unread`, `messages: tap banner
+  open`, `messages: reading aloud (84 characters)`, `messages: reply sent to
+  Signal`, `messages: Signal refused mark as read`.
+
+Not done: voice replies (they need the head unit's microphone), messages
+from apps without a reply action, and notifications that aren't messages.

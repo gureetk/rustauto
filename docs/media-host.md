@@ -69,7 +69,7 @@ the caller's real package and uid.
   of signatures (Android Auto, Assistant, Wear OS, Android Automotive),
   system and platform-signed apps, apps holding `MEDIA_CONTENT_CONTROL`, and
   **any app with an enabled notification listener**. rustauto has one for
-  its player, so these apps let it in once media access is allowed in the
+  its player, so these apps let it in once notification access is allowed in the
   car screen settings. Unknown callers get an empty root, which rustauto
   reports as "shows rustauto nothing to browse".
 - **Media3** accepts every controller by default and marks notification

@@ -26,6 +26,8 @@ import ca.gureet.rustauto.media.MediaWatcher
 import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.mediascreen.MediaPainter
 import ca.gureet.rustauto.mediascreen.MediaScreen
+import ca.gureet.rustauto.messages.MessagePainter
+import ca.gureet.rustauto.messages.MessageScreen
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.OverlayParts
 import ca.gureet.rustauto.template.CarScreen
@@ -129,11 +131,18 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * Milestone 7) in an opaque layer over everything but the rail; the music
  * button again, the navigation button or the split/full toggle closes it.
  *
+ * Messages (Milestone 6, [MessageScreen]) go in a layer above everything but
+ * the rail: a banner for each new message in the music player's place (the
+ * player shrinks beside it), and a conversation panel beside the map from
+ * the banner or the rail's messages button. The panel's part of the map is
+ * left out of the app's visible area while it's open; the banner's isn't,
+ * so the map doesn't shift for a few seconds' banner.
+ *
  * A touch belongs to whatever the finger lands on first: rustauto's rail,
- * then the media screen while it's open; otherwise rustauto's player and
- * cards, then the app's screen, then the map: drags, flings, pinches and
- * taps there go to the app through [MapGestures], as Android Auto sends
- * them.
+ * then a message banner or panel, then the media screen while it's open;
+ * otherwise rustauto's player and cards, then the app's screen, then the
+ * map: drags, flings, pinches and taps there go to the app through
+ * [MapGestures], as Android Auto sends them.
  */
 class CarAppScene(
     private val context: Context,
@@ -153,6 +162,19 @@ class CarAppScene(
     )
     private val mediaPainter = MediaPainter()
     private val mediaScreen = MediaScreen(context, mediaPainter)
+    private val messagePainter = MessagePainter()
+    private val messages = MessageScreen(
+        context,
+        messagePainter,
+        onChanged = { relayoutNeeded -> if (!stopped) if (relayoutNeeded) relayout() else render() },
+        onOpening = {
+            // The panel cuts off fingers on the map and the app's screen, and replaces the media screen.
+            templates.cancel()
+            mapGestures.cancel()
+            main.removeCallbacks(confirmMapTap)
+            closeMediaScreen()
+        },
+    )
     private val touch = TouchMapping()
     private var owner = TouchOwner.NONE
     private val mapGestures = MapGestures()
@@ -165,6 +187,7 @@ class CarAppScene(
     private var dashboardLayer: CanvasLayer? = null
     private var templateLayer: CanvasLayer? = null
     private var mediaLayer: CanvasLayer? = null
+    private var messageLayer: CanvasLayer? = null
     private var statusLayer: CanvasLayer? = null
     private var navigation: NavDisplay? = null
     private var nowPlaying: NowPlaying? = null
@@ -258,9 +281,14 @@ class CarAppScene(
             val dashboard = CanvasLayer(content.width, content.height, content, dashboardPainter)
             dashboardLayer = dashboard
             layers.add(dashboard, LayerStack.Z_DASHBOARD)
+            val messageCanvas = CanvasLayer(content.width, content.height, content, messagePainter)
+            messageCanvas.visible = false
+            messageLayer = messageCanvas
+            layers.add(messageCanvas, LayerStack.Z_MESSAGES)
             val newBridge = CarAppBridge(context, app.component, bridgeListener)
             bridge = newBridge
             startMedia()
+            messages.start()
             relayout()
             Log.i(
                 TAG,
@@ -278,6 +306,7 @@ class CarAppScene(
             templateLayer?.resize(content.width, content.height, content)
             mediaLayer?.resize(content.width, content.height, content)
             dashboardLayer?.resize(content.width, content.height, content)
+            messageLayer?.resize(content.width, content.height, content)
             relayout()
             bridge?.setSurface(surfaceLayer.surface, geometry)
         }
@@ -297,12 +326,11 @@ class CarAppScene(
         if (action == TouchMapping.ACTION_PRESS) {
             val x = TouchMapping.scale(rawX, touch.touchWidth, current.width)
             val y = TouchMapping.scale(rawY, touch.touchHeight, current.height)
+            val onRail = current.hitTest(x, y, withPlayer = false, railOnly = true) != null || inside(current.rail, x, y)
             owner = when {
-                mediaScreen.isOpen -> when {
-                    current.hitTest(x, y, withPlayer = false, railOnly = true) != null || inside(current.rail, x, y) -> TouchOwner.DASHBOARD
-                    mediaScreen.press(x, y) -> TouchOwner.MEDIA
-                    else -> TouchOwner.NONE
-                }
+                onRail -> TouchOwner.DASHBOARD
+                messages.press(x, y) -> TouchOwner.MESSAGES
+                mediaScreen.isOpen -> if (mediaScreen.press(x, y)) TouchOwner.MEDIA else TouchOwner.NONE
                 dashboardOwns(current, x, y) -> TouchOwner.DASHBOARD
                 templates.press(x, y) -> TouchOwner.APP_SCREEN
                 else -> TouchOwner.MAP
@@ -313,6 +341,7 @@ class CarAppScene(
             touch.cancel()
             templates.cancel()
             if (owner == TouchOwner.MEDIA) mediaScreen.cancel()
+            if (owner == TouchOwner.MESSAGES) messages.cancel()
             owner = TouchOwner.NONE
             render()
             return
@@ -332,6 +361,11 @@ class CarAppScene(
                 TouchMapping.scale(rawY, touch.touchHeight, current.height),
             )
             TouchOwner.MEDIA -> mediaScreen.onTouch(
+                action,
+                TouchMapping.scale(rawX, touch.touchWidth, current.width),
+                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+            )
+            TouchOwner.MESSAGES -> messages.onTouch(
                 action,
                 TouchMapping.scale(rawX, touch.touchWidth, current.width),
                 TouchMapping.scale(rawY, touch.touchHeight, current.height),
@@ -396,9 +430,11 @@ class CarAppScene(
         when (control) {
             Control.MAPS -> {
                 closeMediaScreen()
+                messages.close()
                 setMode(DashboardMode.FULL)
             }
             Control.MUSIC -> if (mediaScreen.isOpen) closeMediaScreen() else openMediaScreen()
+            Control.MESSAGES -> messages.toggleInbox()
             Control.OPEN_PLAYER -> openMediaScreen()
             Control.TOGGLE -> if (mediaScreen.isOpen) {
                 // Its icon is split screen while the music screen fills the car screen.
@@ -421,16 +457,18 @@ class CarAppScene(
         templates.cancel()
         mapGestures.cancel()
         main.removeCallbacks(confirmMapTap)
+        messages.close()
         mediaScreen.open(playingPackage = nowPlaying?.packageName)
         mediaLayer?.visible = true
-        render()
+        // A banner moves over the media screen.
+        relayout()
     }
 
     private fun closeMediaScreen() {
         if (!mediaScreen.isOpen) return
         mediaScreen.close()
         mediaLayer?.visible = false
-        render()
+        relayout()
     }
 
     private fun setMode(next: DashboardMode) {
@@ -453,13 +491,14 @@ class CarAppScene(
     }
 
     /**
-     * Lays out the dashboard for the current screen, mode and contents, and
-     * tells the app which part of its map nothing covers.
+     * Lays out the dashboard for the current screen, mode and contents (with
+     * the player sharing its place with a message banner), and tells the app
+     * which part of its map nothing covers.
      */
     private fun relayout() {
         val geom = geometry ?: return
         val content = geom.content
-        val next = DashboardLayout.compute(
+        val base = DashboardLayout.compute(
             width = content.width,
             height = content.height,
             dpi = geom.dpi,
@@ -470,6 +509,7 @@ class CarAppScene(
             // The mini player would cover the app's lists and keyboard.
             hasMedia = nowPlaying != null && !templates.coversMap,
         )
+        val next = messages.place(base, playerPosition, mediaArea = if (mediaScreen.isOpen) mediaArea(base) else null)
         if (next != layout) {
             // Buttons may have moved under the finger.
             touch.cancel()
@@ -478,12 +518,16 @@ class CarAppScene(
         }
         mapGestures.density = next.density
         mediaScreen.place(mediaArea(next), next.density, next.uiScale)
-        val cards = dashboardCards(next)
-        templates.place(next.map, next.density, next.uiScale, cards)
-        // The app's own card (a place list) covers the map too; the map centres beside it.
-        val clear = templates.covered?.let { card ->
-            ClearArea.largest(next.map, cards + card, next.px(DashboardLayout.MARGIN_DP).roundToInt())
-        } ?: next.clear
+        // The map's areas come from the dashboard without the banner, so it doesn't shift for one.
+        val cards = dashboardCards(base)
+        templates.place(base.map, base.density, base.uiScale, cards)
+        // The app's own card (a place list) and the message panel cover the map too; the map centres beside them.
+        val covering = listOfNotNull(templates.covered, messages.covered)
+        val clear = if (covering.isEmpty()) {
+            base.clear
+        } else {
+            ClearArea.largest(base.map, cards + covering, base.px(DashboardLayout.MARGIN_DP).roundToInt())
+        }
         // The cards stay put while navigating, so the stable area is the visible one.
         bridge?.setAreas(visible = clear, stable = clear)
         render()
@@ -505,10 +549,14 @@ class CarAppScene(
                 clock = clock(),
                 pressed = touch.pressed,
                 mediaOpen = mediaScreen.isOpen,
+                unread = messages.unreadCount,
+                messagesOpen = messages.isOpen,
             ),
         )
         templates.render()
         mediaScreen.render()
+        messages.render()
+        messageLayer?.visible = messages.showing
     }
 
     /** Where the media screen goes: everything beside the rail (above it on a portrait screen). */
@@ -538,6 +586,7 @@ class CarAppScene(
         mapGestures.cancel()
         templates.stop()
         mediaScreen.stop()
+        messages.stop()
         media?.stop()
         media = null
         val current = bridge
@@ -558,6 +607,7 @@ class CarAppScene(
         templateLayer?.let { layers.remove(it) }
         mediaLayer?.let { layers.remove(it) }
         dashboardLayer?.let { layers.remove(it) }
+        messageLayer?.let { layers.remove(it) }
     }
 
     override fun release() {
@@ -566,10 +616,11 @@ class CarAppScene(
         templateLayer?.release()
         mediaLayer?.release()
         dashboardLayer?.release()
+        messageLayer?.release()
     }
 
     /** Who a finger belongs to, decided where it lands. */
-    private enum class TouchOwner { NONE, DASHBOARD, APP_SCREEN, MEDIA, MAP }
+    private enum class TouchOwner { NONE, DASHBOARD, APP_SCREEN, MEDIA, MESSAGES, MAP }
 
     private companion object {
         const val TAG = "rustauto"
