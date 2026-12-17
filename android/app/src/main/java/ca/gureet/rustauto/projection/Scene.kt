@@ -166,6 +166,7 @@ class CarAppScene(
         painter = templatePainter,
         perform = { tap -> bridge?.perform(tap) },
         onScreenChanged = { relayout() },
+        appName = app.label,
     )
     private val mediaPainter = MediaPainter()
     private val mediaScreen = MediaScreen(context, mediaPainter)
@@ -594,6 +595,7 @@ class CarAppScene(
                 icons = railIcons(current),
             ),
         )
+        templates.theme = theme
         templates.render()
         mediaScreen.render()
         messages.theme = theme

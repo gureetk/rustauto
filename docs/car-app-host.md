@@ -249,20 +249,24 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
   twice gives an equal screen, so it isn't painted again. Distance and
   duration spans are written out, as for turn cards (`AppContent` is shared
   with `NavigationReader`).
-- Three shapes, all inside the dashboard's map area (`TemplateLayout`):
-  - Map screens (`NavigationTemplate`): the action strip is a row of pills in
-    the map's top-right corner, titled when they fit, icons only when not,
-    and a column when even that doesn't fit beside the navigation card. The
-    map action strip is a column of round 48 dp buttons in the bottom-right
-    corner, above the mini player.
+- Three shapes, all inside the dashboard's map area (`TemplateLayout`), as
+  floating widget cards 12 dp from the map's edges and rustauto's cards:
+  - Map screens (`NavigationTemplate`): with no turn card, the action strip
+    becomes the design's search card in the map's top-left corner (300 dp):
+    the app's Search action drawn as a search box ("Search Vela Maps", a tap
+    is the Search action), and its other actions as tonal chips under it,
+    titled when they all fit. The card is left out of the app's visible area
+    like a place list. While navigating, the strip is a row of pills in the
+    top-right corner, titled when they fit, icons only when not, and stacked
+    in one pill when even that doesn't fit beside the turn card. The map
+    action strip is one vertical pill of 56 dp buttons in the top-right
+    corner, under the strip, as many as fit.
   - Map with a card (place lists, route previews, `MapWithContentTemplate`):
     a card in the top-left corner, 42% of the map's width (250 to 400 dp),
     only as tall as its header, rows and buttons, and at most down to the
     mini player if it's on that side. The rows scroll when they don't fit.
     The strips sit to its right. On a map smaller than 640x440 dp the card
-    and everything in it are drawn at 85% (the strips stay full size). On the
-    DHU at 800x480 in full screen the card is 304 px wide at (84, 8); in split
-    screen it's 213 px wide, under half the map.
+    and everything in it are drawn at 85% (the strips stay full size).
   - Route previews: each route is drawn as Google Maps draws one, a bar in
     the route's map colour (blue when chosen), the time large, and the
     distance and the row's other words (the road) under it. The time and
@@ -270,17 +274,23 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     route is outlined, and Go has a direction arrow.
     The card is left out of the visible and stable areas sent to the app, so
     the map centres beside it; the strips stay in, as in Android Auto.
-  - Full screen (lists, search, messages, panes, grids): an opaque panel over
-    the whole map area with a header, rows in a centred column up to 760 dp
-    wide, and buttons along the bottom. The mini player hides while one
-    shows. The app's surface stays where it is underneath.
+  - Full screen (lists, search, messages, panes, grids): a panel card over
+    the whole map area (12 dp in from its edges) with a header, rows in a
+    centred column up to 760 dp wide, and buttons along the bottom. The mini
+    player hides while one shows. The app's surface stays where it is
+    underneath.
 - Drawing: `TemplatePainter` is a `CanvasLayer` painter at `Z_TEMPLATE`,
   between the map (`Z_BASE`) and the status card and dashboard, so the rail
   and turn card stay on top. It paints only when the screen, scroll, pressed
-  row or toast changes, in the M4 style: cards `#202124` with 12 dp corners
-  and a shadow, round 48 dp map buttons, secondary text `#BDC1C6`, accent
-  `#8AB4F8`, Roboto. App icons are rendered once per size and cached. Icon
-  images the app marks as icons (and dark, colourless ones) are tinted white.
+  row, toast or day/night theme changes, in the Milestone 8 style: widget
+  cards in the theme's surface with 28 dp corners, a soft shadow and a
+  hairline edge; tonal search boxes, chips, chosen rows and buttons; the
+  accent only for the app's primary button (Go), the chosen route's time,
+  switches that are on and the keyboard's search key; place markers in the
+  accent chip colours; toasts in the inverse colours. App icons are rendered
+  once per size and cached. Icon images the app marks as icons (and dark,
+  colourless ones) are drawn in the theme's text colour, and an app's own
+  tint that would vanish on the card is swapped for it.
 - Touch: `CarAppScene` gives each finger to what it lands on first:
   rustauto's rail, player and cards, then the app's screen
   (`TemplateController`), then the map. On the app's screen a press

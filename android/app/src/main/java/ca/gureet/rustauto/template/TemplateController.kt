@@ -5,6 +5,7 @@ import android.os.Looper
 import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.theme.CarTheme
 
 /**
  * The car app's own screen on the car screen. Keeps the screen the app's
@@ -23,7 +24,12 @@ class TemplateController(
     private val perform: (TemplateTap) -> Unit,
     /** The screen changed in a way that may move its card; the scene lays everything out again. */
     private val onScreenChanged: () -> Unit,
+    /** The app's name, for the search card ("Search Vela Maps"). */
+    private val appName: String? = null,
 ) {
+    /** Day or night colours, set by the scene before it renders. */
+    var theme: CarTheme = CarTheme.NIGHT
+
     private data class Placement(val area: PixelRect, val density: Float, val scale: Float, val obstacles: List<PixelRect>)
 
     private val main = Handler(Looper.getMainLooper())
@@ -127,7 +133,7 @@ class TemplateController(
     fun render() {
         val s = screen
         val l = layout
-        painter.show(if (s == null || l == null) null else TemplateFrame(s, l, state, touch.pressed, toast.takeIf { l.toast != null }))
+        painter.show(if (s == null || l == null) null else TemplateFrame(s, l, state, touch.pressed, toast.takeIf { l.toast != null }, theme))
     }
 
     private fun relayout() {
@@ -136,7 +142,7 @@ class TemplateController(
         val next = if (s == null || p == null) {
             null
         } else {
-            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast)
+            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast, appName)
         }
         layout = next
         // The layout keeps the scroll inside the list.
