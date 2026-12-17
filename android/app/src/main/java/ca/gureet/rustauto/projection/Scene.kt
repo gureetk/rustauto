@@ -172,10 +172,14 @@ class CarAppScene(
     )
     private val mediaPainter = MediaPainter()
     private val mediaScreen = MediaScreen(context, mediaPainter)
-    private val messagePainter = MessagePainter()
+    private val bannerPainter = MessagePainter(MessagePainter.Part.BANNER)
+    private val panelPainter = MessagePainter(MessagePainter.Part.PANEL)
     private val messages = MessageScreen(
         context,
-        messagePainter,
+        paint = { frame ->
+            bannerPainter.show(frame)
+            panelPainter.show(frame)
+        },
         onChanged = { relayoutNeeded -> if (!stopped) if (relayoutNeeded) relayout() else render() },
         onOpening = {
             // The panel cuts off fingers on the map and the app's screen, and replaces the media screen.
@@ -185,6 +189,15 @@ class CarAppScene(
             closeMediaScreen()
         },
     )
+    /** The message panel's area as the app was last told it's covered, and the one it will be told next. */
+    private var mapPanel: PixelRect? = null
+    private var pendingPanel: PixelRect? = null
+    private val settlePanel = Runnable {
+        if (!stopped) {
+            mapPanel = pendingPanel
+            relayout()
+        }
+    }
     private val touch = TouchMapping()
     private var owner = TouchOwner.NONE
     private val mapGestures = MapGestures()
@@ -206,7 +219,8 @@ class CarAppScene(
     private var dashboardLayer: CanvasLayer? = null
     private var templateLayer: CanvasLayer? = null
     private var mediaLayer: CanvasLayer? = null
-    private var messageLayer: CanvasLayer? = null
+    private var panelLayer: CanvasLayer? = null
+    private var bannerLayer: CanvasLayer? = null
     private var statusLayer: CanvasLayer? = null
     private var navigation: NavDisplay? = null
     private var nowPlaying: NowPlaying? = null
@@ -304,10 +318,15 @@ class CarAppScene(
             val dashboard = CanvasLayer(content.width, content.height, content, dashboardPainter)
             dashboardLayer = dashboard
             layers.add(dashboard, LayerStack.Z_DASHBOARD)
-            val messageCanvas = CanvasLayer(content.width, content.height, content, messagePainter)
-            messageCanvas.visible = false
-            messageLayer = messageCanvas
-            layers.add(messageCanvas, LayerStack.Z_MESSAGES)
+            // Their painters show them while there's something to show (and while it goes out).
+            val panel = CanvasLayer(content.width, content.height, content, panelPainter)
+            panel.visible = false
+            panelLayer = panel
+            layers.add(panel, LayerStack.Z_MESSAGES)
+            val banner = CanvasLayer(content.width, content.height, content, bannerPainter)
+            banner.visible = false
+            bannerLayer = banner
+            layers.add(banner, LayerStack.Z_MESSAGES)
             val newBridge = CarAppBridge(context, app.component, bridgeListener)
             bridge = newBridge
             startMedia()
@@ -330,7 +349,8 @@ class CarAppScene(
             templateLayer?.resize(content.width, content.height, content)
             mediaLayer?.resize(content.width, content.height, content)
             dashboardLayer?.resize(content.width, content.height, content)
-            messageLayer?.resize(content.width, content.height, content)
+            panelLayer?.resize(content.width, content.height, content)
+            bannerLayer?.resize(content.width, content.height, content)
             relayout()
             bridge?.setSurface(surfaceLayer.surface, geometry)
         }
@@ -570,7 +590,19 @@ class CarAppScene(
         val cards = dashboardCards(base)
         templates.place(base.map, base.density, base.uiScale, cards)
         // The app's own card (a place list) and the message panel cover the map too; the map centres beside them.
-        val covering = listOfNotNull(templates.covered, messages.covered)
+        // The map moves for the panel once it has slid in, or once it has gone, not while it moves.
+        val panel = messages.covered
+        if (panel == mapPanel) {
+            main.removeCallbacks(settlePanel)
+            pendingPanel = mapPanel
+        } else if (Motion.reduced) {
+            mapPanel = panel
+        } else if (panel != pendingPanel) {
+            pendingPanel = panel
+            main.removeCallbacks(settlePanel)
+            main.postDelayed(settlePanel, if (panel != null) Motion.ENTER_MS else Motion.EXIT_MS)
+        }
+        val covering = listOfNotNull(templates.covered, mapPanel)
         val clear = if (covering.isEmpty()) {
             base.clear
         } else {
@@ -599,6 +631,7 @@ class CarAppScene(
                 mediaOpen = mediaScreen.isOpen,
                 unread = messages.unreadCount,
                 messagesOpen = messages.isOpen,
+                banner = messages.bannerShowing,
                 theme = theme,
                 icons = railIcons(current),
             ),
@@ -609,7 +642,6 @@ class CarAppScene(
         mediaScreen.render()
         messages.theme = theme
         messages.render()
-        messageLayer?.visible = messages.showing
     }
 
     /**
@@ -656,6 +688,7 @@ class CarAppScene(
         stopped = true
         main.removeCallbacks(ticker)
         main.removeCallbacks(confirmMapTap)
+        main.removeCallbacks(settlePanel)
         mapGestures.cancel()
         templates.stop()
         mediaScreen.stop()
@@ -680,7 +713,8 @@ class CarAppScene(
         templateLayer?.let { layers.remove(it) }
         mediaLayer?.let { layers.remove(it) }
         dashboardLayer?.let { layers.remove(it) }
-        messageLayer?.let { layers.remove(it) }
+        panelLayer?.let { layers.remove(it) }
+        bannerLayer?.let { layers.remove(it) }
     }
 
     override fun release() {
@@ -689,7 +723,8 @@ class CarAppScene(
         templateLayer?.release()
         mediaLayer?.release()
         dashboardLayer?.release()
-        messageLayer?.release()
+        panelLayer?.release()
+        bannerLayer?.release()
     }
 
     /** Who a finger belongs to, decided where it lands. */

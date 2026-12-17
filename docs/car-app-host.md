@@ -452,14 +452,21 @@ per video frame and only while something moves (`theme/Motion.kt`).
   opens and fades out as it closes, keeping its last frame while it does;
   the dashboard fades in and rises 16 dp over 400 ms when the car screen
   starts.
-- The message banner and panel fade and slide in the message layer itself,
-  which repaints every frame while a banner's countdown runs anyway: the
-  banner from the nearer edge, top or bottom, and the panel from its side.
-  The music card snaps back to full size when a banner goes, as in the
-  design.
-- While only the countdown moves, the message layer repaints just the 4 dp
-  line along the banner's top (`CanvasLayer.Painter.dirty`; Android keeps
-  the rest of the buffer from the last frame), instead of the whole screen.
+- The message banner and the panel have a layer each and move the same
+  way, with no repainting while they move (they often move at once: a tap
+  on the banner opens the panel): the banner from the nearer edge, top or
+  bottom, and the panel from its side. The music player grows and shrinks
+  in step with the banner, with the banner's timing and curve, instead of
+  snapping to its new size. The map is told about the panel once it has
+  slid in, and once it has gone, so the map re-centres once and not under
+  a moving card.
+- While only the countdown moves, the banner's layer repaints just the 4 dp
+  line along its top (`CanvasLayer.Painter.dirty`; Android keeps the rest
+  of the buffer from the last frame), instead of the whole screen. A press
+  or a new message that lands between choosing the line and painting it
+  waits for the next frame, which is painted whole.
+- Logs: `messages banner: …` and `messages panel: … paints, average … ms,
+  slowest … ms`, like the dashboard's.
 - Play/Pause and Previous/Next shrink to 94% under the finger, with the
   tone over them.
 - Not animated yet: the split/full switch (the player and map snap to the

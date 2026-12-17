@@ -58,6 +58,8 @@ data class DashboardFrame(
     val unread: Int = 0,
     /** The message panel is open: the messages button is lit. */
     val messagesOpen: Boolean = false,
+    /** A message banner has the player's place: the player resizes in step with it coming and going. */
+    val banner: Boolean = false,
     val theme: CarTheme = CarTheme.NIGHT,
     val icons: RailIcons = RailIcons(),
 )
@@ -107,7 +109,40 @@ class DashboardPainter : CanvasLayer.Painter {
         frame.set(next)
     }
 
-    override fun needsPaint(): Boolean = painted.get() != frame.get()
+    override fun needsPaint(): Boolean = painted.get() != frame.get() || resizing(SystemClock.uptimeMillis())
+
+    // The player growing or shrinking as a message banner comes or goes, with the banner's
+    // timing and curve, so the two move together. GL thread only.
+    private var drawnPlayer: PlayerSlots? = null
+    private var resizeFrom: PlayerSlots? = null
+    private var resizeStartMs = 0L
+    private var resizeMs = 0L
+    private var resizeCurve = Motion.EMPHASIZED_DECELERATE
+    private var lastBanner = false
+
+    private fun resizing(nowMs: Long): Boolean = resizeFrom != null && nowMs < resizeStartMs + resizeMs + FRAME_MS
+
+    /** The player to draw now: on its way to [target] while a resize runs. */
+    private fun player(f: DashboardFrame, target: PlayerSlots?, nowMs: Long): PlayerSlots? {
+        val drawn = drawnPlayer
+        if (f.banner != lastBanner) {
+            lastBanner = f.banner
+            resizeFrom = if (drawn != null && target != null && drawn != target && !Motion.reduced) drawn else null
+            resizeStartMs = nowMs
+            resizeMs = if (f.banner) Motion.ENTER_MS else Motion.EXIT_MS
+            resizeCurve = if (f.banner) Motion.EMPHASIZED_DECELERATE else Motion.EMPHASIZED_ACCELERATE
+        }
+        val from = resizeFrom
+        val shown = if (from == null || target == null) {
+            target
+        } else {
+            val t = ((nowMs - resizeStartMs).toFloat() / resizeMs).coerceIn(0f, 1f)
+            if (t >= 1f) resizeFrom = null
+            from.towards(target, resizeCurve.at(t))
+        }
+        drawnPlayer = shown
+        return shown
+    }
 
     /** The widgets fading in and rising [Motion.APPEAR_SLIDE_DP] when the car screen starts. GL thread. */
     private val appear = Appearance(enterMs = Motion.APPEAR_MS)
@@ -164,7 +199,7 @@ class DashboardPainter : CanvasLayer.Painter {
             return
         }
         f.navigation?.let { turnCards.draw(canvas, it, layout.nav, f.theme) }
-        layout.player?.let { slots ->
+        player(f, layout.player, SystemClock.uptimeMillis())?.let { slots ->
             if (!slots.mini || f.media != null) drawPlayer(canvas, f, slots)
         }
         drawRail(canvas, f)
@@ -528,6 +563,9 @@ class DashboardPainter : CanvasLayer.Painter {
         const val ICON_STROKE = 2f
         const val DISABLED_ALPHA = 100
         const val PAINTS_PER_LOG = 60
+
+        /** One more frame after a resize's end, so its last step is painted. */
+        const val FRAME_MS = 17L
         /** The apps' round icons on the rail. */
         const val RAIL_APP_ICON_DP = 40f
 

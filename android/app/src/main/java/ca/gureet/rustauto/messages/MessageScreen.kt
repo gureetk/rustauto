@@ -35,7 +35,8 @@ import kotlin.math.roundToInt
  */
 class MessageScreen(
     private val context: Context,
-    private val painter: MessagePainter,
+    /** Hands what to draw to the banner's and the panel's painters ([MessagePainter.show]). */
+    private val paint: (MessageFrame?) -> Unit,
     /** Something changed; [relayout] is true when the banner or the panel came or went. */
     private val onChanged: (relayout: Boolean) -> Unit,
     /** The panel is opening: close whatever it replaces (the media screen). */
@@ -118,6 +119,9 @@ class MessageScreen(
     /** The panel is open. */
     val isOpen: Boolean get() = view != null
 
+    /** A banner is showing in the music player's place (the player shrinks beside it). */
+    val bannerShowing: Boolean get() = view == null && bannerKey != null && bannerLayout != null
+
     /** The banner or the panel is showing. */
     val showing: Boolean get() = view != null || (bannerKey != null && bannerLayout != null)
 
@@ -175,7 +179,7 @@ class MessageScreen(
         pressed = null
         inbox.clear()
         reads.clear()
-        painter.show(null)
+        paint(null)
     }
 
     // ------------------------------------------------------------------ notifications
@@ -583,7 +587,7 @@ class MessageScreen(
             )
         }
         val panel = panelFrame(speaking)
-        painter.show(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed, theme))
+        paint(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed, theme))
     }
 
     private fun panelFrame(speaking: String?): PanelFrame? {
