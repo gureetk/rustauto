@@ -504,6 +504,7 @@ class CarAppScene(
             Control.MUSIC -> if (mediaScreen.isOpen) closeMediaScreen() else openMediaScreen()
             Control.MESSAGES -> messages.toggleInbox()
             Control.OPEN_PLAYER -> openMediaScreen()
+            Control.END_NAVIGATION -> templates.endNavigation()
             Control.TOGGLE -> if (mediaScreen.isOpen) {
                 // Its icon is split screen while the music screen fills the car screen.
                 closeMediaScreen()
@@ -573,7 +574,7 @@ class CarAppScene(
             portraitPlayer = portraitPlayer,
             mode = mode,
             player = playerPosition,
-            parts = navigation?.parts ?: OverlayParts(guidance = false),
+            parts = navigation?.parts?.copy(end = templates.endAction != null) ?: OverlayParts(guidance = false),
             // The mini player would cover the app's lists and keyboard.
             hasMedia = nowPlaying != null && !templates.coversMap,
         )
@@ -588,7 +589,7 @@ class CarAppScene(
         mediaScreen.place(mediaArea(next), next.density, next.uiScale)
         // The map's areas come from the dashboard without the banner, so it doesn't shift for one.
         val cards = dashboardCards(base)
-        templates.place(base.map, base.density, base.uiScale, cards)
+        templates.place(base.map, base.density, base.uiScale, cards, endInCard = base.nav.end != null)
         // The app's own card (a place list) and the message panel cover the map too; the map centres beside them.
         // The map moves for the panel once it has slid in, or once it has gone, not while it moves.
         val panel = messages.covered
@@ -608,8 +609,17 @@ class CarAppScene(
         } else {
             ClearArea.largest(base.map, cards + covering, base.px(DashboardLayout.MARGIN_DP).roundToInt())
         }
-        // The cards stay put while navigating, so the stable area is the visible one.
-        bridge?.setAreas(visible = clear, stable = clear)
+        // The cards stay put while navigating, so the stable area is the visible one, short of the
+        // map buttons' pill: the app puts its corner pieces (Vela's speed limit sign) in the stable
+        // area's bottom right, which would be under the pill.
+        val pill = templates.layout?.mapPill
+        val margin = base.px(DashboardLayout.MARGIN_DP).roundToInt()
+        val stable = if (pill != null && pill.left - margin > clear.left && pill.left < clear.right) {
+            PixelRect(clear.left, clear.top, pill.left - margin - clear.left, clear.height)
+        } else {
+            clear
+        }
+        bridge?.setAreas(visible = clear, stable = stable)
         render()
     }
 

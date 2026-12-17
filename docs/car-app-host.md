@@ -256,11 +256,18 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     the app's Search action drawn as a search box ("Search Vela Maps", a tap
     is the Search action), and its other actions as tonal chips under it,
     titled when they all fit. The card is left out of the app's visible area
-    like a place list. While navigating, the strip is a row of pills in the
-    top-right corner, titled when they fit, icons only when not, and stacked
-    in one pill when even that doesn't fit beside the turn card. The map
-    action strip is one vertical pill of 56 dp buttons in the top-right
-    corner, under the strip, as many as fit.
+    like a place list. While navigating, the strip's icon buttons (Vela's
+    volume) join the top of the map buttons' pill, its End button (a primary
+    icon on a coloured background, Vela's red X) is drawn as a red X at the
+    end of the turn card's ETA row and tapped there, and titled actions
+    (Vela's faster-route offer, Done) stay as pills in the top-right corner.
+    The map action strip is one vertical pill of 56 dp buttons in the
+    bottom-right corner, above any of rustauto's cards there: the app's
+    first button (re-centre) nearest the corner and the rest above it in
+    order (zoom in, zoom out), dropping from the top when they don't fit.
+    The stable area sent to the app stops short of that pill, so Vela's
+    speed limit sign (drawn in the stable area's bottom right) sits beside
+    it rather than under it.
   - Map with a card (place lists, route previews, `MapWithContentTemplate`):
     a card in the top-left corner, 42% of the map's width (250 to 400 dp),
     only as tall as its header, rows and buttons, and at most down to the

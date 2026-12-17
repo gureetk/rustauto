@@ -57,6 +57,9 @@ enum class Control {
 
     /** The player's art and title (not its buttons): the media app full screen. */
     OPEN_PLAYER,
+
+    /** The turn card's X: the navigation app's End navigation button. */
+    END_NAVIGATION,
 }
 
 /** A tappable [control] drawn at [rect]. */
@@ -204,10 +207,11 @@ data class DashboardLayout(
 
     /** The buttons that take taps right now. */
     fun hits(withPlayer: Boolean): List<Hit> {
+        val end = nav.end?.let { listOf(Hit(Control.END_NAVIGATION, it)) }.orEmpty()
         val slots = player
-        if (!withPlayer || slots == null) return railButtons
+        if (!withPlayer || slots == null) return railButtons + end
         val previous = if (slots.showPrevious) listOf(Hit(Control.PREVIOUS, slots.previous)) else emptyList()
-        return railButtons + previous +
+        return railButtons + end + previous +
             Hit(Control.PLAY_PAUSE, slots.playPause) +
             Hit(Control.NEXT, slots.next)
     }
@@ -222,7 +226,7 @@ data class DashboardLayout(
     fun hitTest(x: Int, y: Int, withPlayer: Boolean, railOnly: Boolean = false): Control? {
         val slop = px(TOUCH_SLOP_DP).roundToInt()
         val button = hits(withPlayer && !railOnly)
-            .filter { contains(it.rect, x, y, slop) }
+            .filter { contains(it.rect, x, y, slop) && !(railOnly && it.control == Control.END_NAVIGATION) }
             .minByOrNull { distanceToCentre(it.rect, x, y) }
             ?.control
         if (button != null || railOnly) return button

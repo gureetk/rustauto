@@ -30,7 +30,13 @@ class TemplateController(
     /** Day or night colours, set by the scene before it renders. */
     var theme: CarTheme = CarTheme.NIGHT
 
-    private data class Placement(val area: PixelRect, val density: Float, val scale: Float, val obstacles: List<PixelRect>)
+    private data class Placement(
+        val area: PixelRect,
+        val density: Float,
+        val scale: Float,
+        val obstacles: List<PixelRect>,
+        val endInCard: Boolean,
+    )
 
     private val main = Handler(Looper.getMainLooper())
     private val touch = TemplateTouch()
@@ -50,6 +56,16 @@ class TemplateController(
 
     /** The part of the map the screen's card covers, for the app's visible area. */
     val covered: PixelRect? get() = layout?.covered
+
+    /** The app's End navigation button, drawn in the turn card's ETA row instead of over the map. */
+    val endAction: ScreenAction?
+        get() = screen?.takeIf { it.kind == ScreenKind.MAP }?.actions?.firstOrNull { TemplateLayout.isEnd(it) }
+
+    /** Taps the app's End navigation button (from the turn card). */
+    fun endNavigation() {
+        val s = screen ?: return
+        endAction?.let { tapAction(s, it) }
+    }
 
     /** The screen covers the whole map (a list, search or message), so nothing floats over it. */
     val coversMap: Boolean get() = screen?.kind == ScreenKind.FULL
@@ -75,8 +91,8 @@ class TemplateController(
      * Lays the screen out in [area] (the dashboard's map), keeping clear of
      * rustauto's own cards in [obstacles].
      */
-    fun place(area: PixelRect, density: Float, scale: Float, obstacles: List<PixelRect>) {
-        val next = Placement(area, density, scale, obstacles)
+    fun place(area: PixelRect, density: Float, scale: Float, obstacles: List<PixelRect>, endInCard: Boolean = false) {
+        val next = Placement(area, density, scale, obstacles, endInCard)
         if (next != placement) touch.cancel()
         placement = next
         relayout()
@@ -142,7 +158,7 @@ class TemplateController(
         val next = if (s == null || p == null) {
             null
         } else {
-            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast, appName)
+            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast, appName, p.endInCard)
         }
         layout = next
         // The layout keeps the scroll inside the list.
