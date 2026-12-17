@@ -42,11 +42,35 @@ class TemplateLayoutTest {
         template = "PlaceListNavigationTemplate",
         id = "list",
         kind = ScreenKind.MAP_WITH_CARD,
-        header = ScreenHeader("Vela Maps", start = ScreenAction(ActionKind.APP_ICON)),
+        header = ScreenHeader("Gas", start = ScreenAction(ActionKind.BACK)),
         actions = listOf(custom(0, "Search"), custom(1), custom(2), custom(3)),
         mapActions = listOf(custom(4), custom(5), custom(6)),
         list = ScreenList(rows(count)),
     )
+
+    @Test
+    fun homeListPutsSearchAtTheTopOfTheCardAndTheRestInOnePill() {
+        val home = placeList(3).copy(
+            header = ScreenHeader("Vela Maps", start = ScreenAction(ActionKind.APP_ICON)),
+            // Vela drops Search's title on a small map; its icon still says what it is.
+            actions = listOf(
+                ScreenAction(ActionKind.CUSTOM, 0, icon = AppImage(ColorDrawable(), null, "ic_car_search")),
+                custom(2),
+                custom(3),
+            ),
+        )
+        val l = layout(home, appName = "Vela Maps")
+        val card = assertNotNullAndGet(l.card)
+        val search = assertNotNullAndGet(l.searchAction)
+        assertEquals(0, search.action.handle)
+        assertEquals("Search Vela Maps", l.searchHint)
+        assertEquals(PixelRect(card.left + 8, card.top + 8, card.width - 16, 56), search.rect)
+        assertNull(l.header)
+        assertEquals(card.top + 72, l.content?.top)
+        // Saved and Settings: one pill, touching, in the top-right corner.
+        assertEquals(listOf(2, 3), l.strip.map { it.action.handle })
+        assertEquals(PixelRect(fullMap.right - 12 - 112, 12, 112, 56), l.stripPill)
+    }
 
     private fun layout(
         screen: CarScreen,
@@ -164,7 +188,7 @@ class TemplateLayoutTest {
         assertEquals(card, l.covered)
         val header = assertNotNullAndGet(l.header)
         assertEquals(56, header.rect.height)
-        assertEquals(ActionKind.APP_ICON, header.start?.action?.kind)
+        assertEquals(ActionKind.BACK, header.start?.action?.kind)
         assertTrue(l.strip.all { it.rect.left >= card.right + 12 })
         assertNull(l.actionCard)
         assertEquals(6, l.rows.size)
@@ -311,7 +335,7 @@ class TemplateLayoutTest {
     }
 
     @Test
-    fun fullScreenListCoversTheMapWithAHeader() {
+    fun settingsListIsACardBesideTheMap() {
         val screen = CarScreen(
             template = "ListTemplate",
             id = "settings",
@@ -320,20 +344,19 @@ class TemplateLayoutTest {
             list = ScreenList(rows(6, texts = 0)),
         )
         val l = layout(screen)
-        // A widget card 12 dp inside the map.
-        assertEquals(PixelRect(88, 12, 700, 456), l.panel)
-        assertNull(l.covered)
+        // Settings is a card on the map's left, not a panel over all of it, and the map centres beside it.
+        assertNull(l.panel)
+        val card = assertNotNullAndGet(l.card)
+        assertEquals(88, card.left)
+        assertEquals(12, card.top)
+        assertEquals(card, l.covered)
         val header = l.header!!
-        assertEquals(64, header.rect.height)
         assertNotNull(header.title)
-        assertEquals(TemplateTarget.Button(ScreenAction(ActionKind.BACK)), l.hitTest(header.start!!.rect.left + 5, 30))
-        // Six title-only rows of 64 px fit under the header.
-        assertEquals(0, l.maxScroll)
-        assertTrue(l.mapStrip.isEmpty())
+        assertEquals(TemplateTarget.Button(ScreenAction(ActionKind.BACK)), l.hitTest(header.start!!.rect.left + 5, header.rect.top + 5))
     }
 
     @Test
-    fun fullScreenActionStripGoesInTheHeader() {
+    fun compactListActionsSitBesideTheCard() {
         val screen = CarScreen(
             template = "ListTemplate",
             id = "saved",
@@ -343,10 +366,10 @@ class TemplateLayoutTest {
             list = ScreenList(rows(2)),
         )
         val l = layout(screen)
-        val end = l.header!!.end.single()
-        assertTrue(end.showTitle)
-        assertEquals(l.header!!.rect.right - 8, end.rect.right)
-        assertTrue(l.strip.isEmpty())
+        // A list without search is a card beside the map; its actions sit beside it.
+        assertNotNull(l.card)
+        assertEquals("Edit", l.strip.single().action.title)
+        assertEquals(12, l.strip.single().rect.top)
     }
 
     @Test

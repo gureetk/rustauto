@@ -68,7 +68,7 @@ class TemplateController(
     }
 
     /** The screen covers the whole map (a list, search or message), so nothing floats over it. */
-    val coversMap: Boolean get() = screen?.kind == ScreenKind.FULL
+    val coversMap: Boolean get() = screen?.kind == ScreenKind.FULL && layout?.panel != null
 
     /** The app sent [next] (or stopped, for null). */
     fun show(next: CarScreen?) {

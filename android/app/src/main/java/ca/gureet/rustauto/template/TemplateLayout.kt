@@ -275,7 +275,13 @@ data class TemplateLayout(
                 action.title.isNullOrEmpty() && action.icon != null
 
         /** The action strip's search action, by its title: Vela's is "Search". */
-        fun isSearch(action: ScreenAction): Boolean = action.title?.contains("search", ignoreCase = true) == true
+        fun isSearch(action: ScreenAction): Boolean = action.title?.contains("search", ignoreCase = true) == true ||
+            (action.title.isNullOrEmpty() && action.icon?.name?.contains("search", ignoreCase = true) == true)
+
+        /** A list screen that fits in a card beside the map (Saved, Settings): no search box, keyboard or message. */
+        fun compactList(screen: CarScreen): Boolean =
+            screen.kind == ScreenKind.FULL && screen.search == null && screen.message == null &&
+                screen.list?.rows?.isNotEmpty() == true
 
         /**
          * How much smaller than the UI scale a card's contents are drawn on a
@@ -315,7 +321,7 @@ data class TemplateLayout(
             val content = if (screen.kind == ScreenKind.MAP_WITH_CARD) s * compactFactor(area, d) else s
             val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName, endInCard)
             when (screen.kind) {
-                ScreenKind.FULL -> b.full()
+                ScreenKind.FULL -> if (compactList(screen)) b.mapWithCard() else b.full()
                 ScreenKind.MAP_WITH_CARD -> b.mapWithCard()
                 ScreenKind.MAP -> b.map()
             }
@@ -457,15 +463,25 @@ data class TemplateLayout(
             val below = obstacles.filter { it.left < left + width && it.right > left && it.top > top + px(120f) }
             val maxBottom = (below.minOfOrNull { it.top - margin } ?: (area.bottom - margin)).coerceAtLeast(top + 1)
 
-            val h = screen.header
-            val headerHeight = if (h == null) 0 else cpx(CARD_HEADER_DP).coerceAtMost((maxBottom - top) / 3).coerceAtLeast(1)
+            // The app's home list (its icon, not Back, in the header) with a Search action: the
+            // design's search box in place of the title, as on the plain map's search card.
+            val search = screen.actions.firstOrNull { it.drawable && it.kind == ActionKind.CUSTOM && isSearch(it) }
+                ?.takeIf { screen.header?.start?.kind == ActionKind.APP_ICON }
+            val h = if (search != null) null else screen.header
+            val searchHeight = if (search != null) cpx(SEARCH_BOX_DP) + 2 * cpx(SEARCH_CARD_PADDING_DP) else 0
+            val headerHeight = if (h == null) searchHeight else cpx(CARD_HEADER_DP).coerceAtMost((maxBottom - top) / 3).coerceAtLeast(1)
             val buttonsHeight = if (screen.buttons.any { it.drawable }) cpx(BOTTOM_BUTTON_DP) + 2 * inset else 0
             val wanted = headerHeight + bodyHeight() + buttonsHeight
             val c = PixelRect(left, top, width, wanted.coerceIn(1, maxBottom - top))
             card = c
 
             var bodyTop = c.top
-            if (h != null) {
+            if (search != null) {
+                val pad = cpx(SEARCH_CARD_PADDING_DP)
+                searchAction = ButtonSlot(search, PixelRect(c.left + pad, c.top + pad, (c.width - 2 * pad).coerceAtLeast(1), cpx(SEARCH_BOX_DP)), showTitle = true)
+                searchHint = if (appName.isNullOrBlank()) search.title ?: "Search" else "Search $appName"
+                bodyTop = c.top + headerHeight
+            } else if (h != null) {
                 val headerRect = PixelRect(c.left, c.top, c.width, headerHeight)
                 header = header(headerRect, h, h.end, search = false)
                 bodyTop = headerRect.bottom
@@ -474,7 +490,7 @@ data class TemplateLayout(
             val body = PixelRect(c.left, bodyTop, c.width, (bodyBottom - bodyTop).coerceAtLeast(0))
             content = body
             rows(body)
-            strips(leftLimit = c.right + margin)
+            strips(leftLimit = c.right + margin, exclude = search, onePill = true)
         }
 
         /** How tall the card's body wants to be: its rows, or room for a spinner or message. */
@@ -651,9 +667,9 @@ data class TemplateLayout(
          * even without titles, its icons are stacked in a pill down the right
          * side instead. The map buttons go under it.
          */
-        fun strips(leftLimit: Int) {
+        fun strips(leftLimit: Int, exclude: ScreenAction? = null, onePill: Boolean = false) {
             val all = screen.actions
-                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && isEnd(it)) }
+                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && isEnd(it)) && it !== exclude }
                 .take(MAX_STRIP_ACTIONS)
             val joins = screen.kind == ScreenKind.MAP
             val pillActions = if (joins) all.filter { it.title.isNullOrEmpty() && it.icon != null && !it.primary } else emptyList()
@@ -671,7 +687,15 @@ data class TemplateLayout(
                 val widths = if (titled) withTitles else iconsOnly
                 // A title shows when there's room for titles, or when the action has no icon to show instead.
                 fun showTitle(action: ScreenAction) = !action.title.isNullOrEmpty() && (titled || action.icon == null)
-                strip = if (horizontal) {
+                strip = if (onePill && actions.all { it.title.isNullOrEmpty() && it.icon != null } &&
+                    actions.size * button <= available
+                ) {
+                    // Icons only beside a card (Saved, Settings): one pill across the top, like the map buttons'.
+                    var x = right - actions.size * button
+                    actions.map { action ->
+                        ButtonSlot(action, PixelRect(x, top, button, button), showTitle = false).also { x += button }
+                    }.also { stripPill = PixelRect(right - actions.size * button, top, actions.size * button, button) }
+                } else if (horizontal) {
                     var x = right - total(widths)
                     actions.mapIndexed { i, action ->
                         ButtonSlot(action, PixelRect(x, top, widths[i], button), showTitle(action)).also { x += widths[i] + gap }

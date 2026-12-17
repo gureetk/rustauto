@@ -281,7 +281,15 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     route is outlined, and Go has a direction arrow.
     The card is left out of the visible and stable areas sent to the app, so
     the map centres beside it; the strips stay in, as in Android Auto.
-  - Full screen (lists, search, messages, panes, grids): a panel card over
+  - The app's home list (its icon in the header, Vela's place list) with
+    a Search action: the search box ("Search Vela Maps") goes at the top
+    of the card in place of the title, and the strip's other icons (Saved,
+    Settings, map only) are one pill in the top-right corner. Vela drops
+    Search's title on a small map, so an untitled button is also taken for
+    Search when its icon resource's name says so (`AppImage.name`).
+  - Lists without a search box, message or keyboard (Vela's Saved and
+    Settings) are drawn as that card beside the map rather than full screen.
+  - Full screen (search, messages, panes, grids): a panel card over
     the whole map area (12 dp in from its edges) with a header, rows in a
     centred column up to 760 dp wide, and buttons along the bottom. The mini
     player hides while one shows. The app's surface stays where it is
