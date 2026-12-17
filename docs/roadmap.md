@@ -261,7 +261,8 @@ night themes that follow the car, and motion that's cheap to draw. See
       one widget with the turn block, "Then" row and ETA block.
 - [x] Music on its blurred, dimmed album art: the split-screen card, the
       portrait strips (80, 112 and 208 dp) and the mini player pill.
-- [ ] The message banner as its own card beside a smaller music card.
+- [x] The message banner as its own card above a smaller music card, and
+      the message panel as a widget card in the theme's colours.
 - [ ] The app's own cards and map buttons in the same style.
 - [ ] The media screen in the same style.
 - [ ] Motion: Material easing, transform and fade only, redrawn per frame

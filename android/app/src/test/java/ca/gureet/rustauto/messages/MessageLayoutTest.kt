@@ -46,26 +46,65 @@ class MessageLayoutTest {
     }
 
     @Test
-    fun splitScreenBannerTakesTheTopOfTheMusicPanel() {
+    fun splitScreenBannerIsACardAboveASmallerMusicCard() {
         val d = dashboard()
         val (shown, banner) = BannerPlacement.place(d, PlayerPosition.RIGHT)
         val before = d.player!!
         val after = shown.player!!
         assertEquals(BannerShape.CARD, banner.shape)
         assertBannerParts(banner)
-        assertInside(before.frame, banner.frame)
-        // The art and app name make room; the song, progress and buttons stay.
-        assertNull(after.art)
+        // The design's split screen: a 264x178 banner card at the top of the panel's place...
+        assertEquals(PixelRect(524, 12, 264, 178), banner.frame)
+        assertEquals(2, banner.lines)
+        assertEquals(PixelRect(536, 28, 44, 44), banner.avatar)
+        assertEquals(PixelRect(536, 130, 156, 48), banner.read)
+        assertEquals(PixelRect(700, 130, 76, 48), banner.reply)
+        // ...and the music in its own card 12 dp under it, to the panel's bottom.
+        assertEquals(PixelRect(524, 202, 264, 266), after.frame)
+        assertEquals(before.frame.bottom, after.frame.bottom)
         assertNull(after.source)
-        assertEquals(before.text, after.text)
-        assertEquals(before.progress, after.progress)
-        assertEquals(before.playPause, after.playPause)
-        assertTrue(banner.frame.bottom <= after.text.top)
+        assertEquals(PixelRect(538, 216, 80, 80), after.art)
+        assertTrue(after.centreText)
+        assertEquals(630, after.text.left)
+        assertEquals(PixelRect(538, 310, 236, 4), after.progress)
+        assertFalse(after.progressTimes)
+        assertEquals(PixelRect(624, 390, 64, 64), after.playPause)
+        assertEquals(52, after.previous.width)
+        assertEquals(52, after.next.width)
+        assertEquals(after.playPause.left - 10, after.previous.right)
+        assertEquals(after.playPause.right + 10, after.next.left)
+        assertTrue(after.showPrevious)
+        for (part in listOfNotNull(after.art, after.text, after.progress, after.previous, after.playPause, after.next)) {
+            assertInside(after.frame, part)
+        }
+        assertFalse(overlaps(banner.frame, after.frame))
         // The map, rail and navigation card are untouched.
         assertEquals(d.map, shown.map)
         assertEquals(d.rail, shown.rail)
         assertEquals(d.nav, shown.nav)
         assertFalse(overlaps(banner.frame, d.map))
+    }
+
+    @Test
+    fun splitScreenTooShortForTwoCardsIsCoveredWhole() {
+        val d = dashboard(width = 800, height = 360)
+        val (shown, banner) = BannerPlacement.place(d, PlayerPosition.RIGHT)
+        assertEquals(BannerShape.PANEL, banner.shape)
+        assertEquals(d.player!!.frame, banner.frame)
+        assertNull(shown.player)
+        assertBannerParts(banner)
+    }
+
+    @Test
+    fun avatarInitials() {
+        assertEquals("JL", initials("Jordan Lee"))
+        assertEquals("JL", initials("  jordan  van  lee "))
+        assertEquals("M", initials("Mum"))
+        assertEquals("?", initials(""))
+        assertEquals("?", initials("🙂"))
+        // A number with no name.
+        assertEquals("#", initials("+1 234-5678"))
+        assertEquals("AB", initials("Anna (2) Bell"))
     }
 
     @Test
@@ -149,7 +188,7 @@ class MessageLayoutTest {
     fun bannerWithoutReplyGivesReadTheRoom() {
         val (_, card) = BannerPlacement.place(dashboard(), PlayerPosition.RIGHT, canReply = false)
         assertEquals(0, card.reply.width)
-        assertEquals(card.frame.width - 2 * 14, card.read.width)
+        assertEquals(card.frame.width - 2 * 12, card.read.width)
         // Where Reply would be is Read now.
         assertEquals(MessageTarget.BannerRead, card.hitTest(card.read.right - 2, card.read.top + 2, 8))
         val (_, row) = BannerPlacement.place(dashboard(mode = DashboardMode.FULL, hasMedia = false), PlayerPosition.RIGHT, canReply = false)

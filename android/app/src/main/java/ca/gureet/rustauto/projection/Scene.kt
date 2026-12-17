@@ -596,6 +596,7 @@ class CarAppScene(
         )
         templates.render()
         mediaScreen.render()
+        messages.theme = theme
         messages.render()
         messageLayer?.visible = messages.showing
     }

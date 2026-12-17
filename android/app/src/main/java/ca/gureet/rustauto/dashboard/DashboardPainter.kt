@@ -330,7 +330,8 @@ class DashboardPainter : CanvasLayer.Painter {
             return
         }
         val artistLine = if (subtitle.isNotEmpty()) sp(slots.artistLineDp) else 0f
-        val top = if (slots.mini) area.top + (area.height - titleLine - artistLine) / 2f else area.top.toFloat()
+        val centred = slots.mini || slots.centreText
+        val top = if (centred) area.top + (area.height - titleLine - artistLine) / 2f else area.top.toFloat()
         text.typeface = semibold
         text.textSize = sp(slots.titleDp)
         text.color = CarTheme.ON_MUSIC

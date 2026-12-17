@@ -109,6 +109,8 @@ data class PlayerSlots(
     val artCornerDp: Float = 24f,
     /** False when the player is shrunk beside a message banner: no Previous button. */
     val showPrevious: Boolean = true,
+    /** Title and artist centred in [text]'s height (beside the art) rather than from its top. */
+    val centreText: Boolean = false,
 ) {
     val mini: Boolean get() = style == PlayerStyle.MINI
 }

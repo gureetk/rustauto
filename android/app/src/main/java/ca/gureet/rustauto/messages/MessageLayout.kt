@@ -68,9 +68,10 @@ data class BannerLayout(
  * Places a message banner in the music player's spot, sharing it with the
  * music (the design's option B, side by side):
  *
- * - landscape split screen: the top of the Now Playing panel, with the art
- *   and app name hidden; the song, progress and buttons stay below. A panel
- *   too short for both is covered whole instead;
+ * - landscape split screen: a banner card at the top of the player's place,
+ *   and the music as a smaller card under it (art beside the title, then
+ *   the progress bar and buttons). A place too short for both is covered
+ *   whole instead;
  * - portrait split screen: the left of the music strip, with the music
  *   shrunk to its art, Play/Pause and Next on the right;
  * - full screen: beside the mini player, which shrinks the same way, in its
@@ -83,11 +84,16 @@ data class BannerLayout(
 object BannerPlacement {
     const val ROW_HEIGHT_DP = 80f
     const val ROW_WIDTH_DP = 400f
-    const val CARD_PAD_DP = 14f
+    const val CARD_PAD_DP = 12f
+    /** The countdown line along the card's top edge. */
+    const val COUNTDOWN_DP = 4f
     const val AVATAR_CARD_DP = 44f
-    const val AVATAR_ROW_DP = 52f
+    const val AVATAR_ROW_DP = 44f
     const val BUTTON_DP = 48f
+    const val REPLY_WIDTH_DP = 76f
     const val LINE_DP = 22f
+    /** The smallest music card worth keeping under a banner. */
+    const val MUSIC_CARD_MIN_DP = 200f
 
     /**
      * The dashboard with its player rearranged for a banner, and the banner.
@@ -102,13 +108,12 @@ object BannerPlacement {
 
         if (slots != null && slots.style == PlayerStyle.PANEL) {
             val frame = slots.frame
-            val top = frame.top + margin
-            val room = slots.text.top - px(8f) - top
+            val room = frame.height - margin - px(MUSIC_CARD_MIN_DP)
             val lines = if (room >= cardHeight(2, unit)) 2 else 1
-            val height = minOf(room, cardHeight(lines, unit))
-            if (height < cardHeight(1, unit)) return d.copy(player = null) to panel(frame, unit, canReply)
-            val banner = PixelRect(frame.left + margin, top, frame.width - 2 * margin, height)
-            return d.copy(player = slots.copy(source = null, art = null)) to card(banner, lines, unit, canReply)
+            if (room < cardHeight(1, unit)) return d.copy(player = null) to panel(frame, unit, canReply)
+            val banner = PixelRect(frame.left, frame.top, frame.width, cardHeight(lines, unit))
+            val music = PixelRect(frame.left, banner.bottom + margin, frame.width, frame.bottom - banner.bottom - margin)
+            return d.copy(player = musicCard(slots, music, unit)) to card(banner, lines, unit, canReply)
         }
 
         if (slots != null && slots.style == PlayerStyle.STRIP) {
@@ -152,6 +157,47 @@ object BannerPlacement {
         return row(PixelRect(area.right - margin - width, area.top + margin, width, height), unit, canReply)
     }
 
+    /**
+     * The split-screen player as a smaller card under a banner: art beside
+     * the title and artist, the progress bar, and the buttons along the bottom.
+     */
+    private fun musicCard(slots: PlayerSlots, area: PixelRect, unit: Float): PlayerSlots {
+        fun px(dp: Float): Int = (dp * unit).roundToInt()
+        val pad = px(14f)
+        val art = PixelRect(area.left + pad, area.top + pad, px(80f), px(80f))
+        val textLeft = art.right + px(12f)
+        val textHeight = px(42f)
+        val text = PixelRect(textLeft, art.top + (art.height - textHeight) / 2, (area.right - pad - textLeft).coerceAtLeast(1), textHeight)
+        val progress = PixelRect(area.left + pad, art.bottom + px(14f), (area.width - 2 * pad).coerceAtLeast(1), px(4f))
+        val play = px(64f)
+        val skip = px(52f)
+        val gap = px(10f)
+        val playTop = area.bottom - pad - play
+        val buttonsLeft = area.left + (area.width - (skip + gap + play + gap + skip)) / 2
+        val skipTop = playTop + (play - skip) / 2
+        val previous = PixelRect(buttonsLeft, skipTop, skip, skip)
+        val playPause = PixelRect(previous.right + gap, playTop, play, play)
+        val next = PixelRect(playPause.right + gap, skipTop, skip, skip)
+        return slots.copy(
+            frame = area,
+            source = null,
+            art = art,
+            text = text,
+            progress = progress,
+            previous = previous,
+            playPause = playPause,
+            next = next,
+            progressTimes = false,
+            titleDp = 20f,
+            artistDp = 15f,
+            titleLineDp = 24f,
+            artistLineDp = 18f,
+            playIconDp = 30f,
+            artCornerDp = 18f,
+            centreText = true,
+        )
+    }
+
     /** The player shrunk to its art, Play/Pause and Next at one end of [area]. */
     private fun compactPlayer(slots: PlayerSlots, area: PixelRect, rightAligned: Boolean, unit: Float): PlayerSlots {
         fun px(dp: Float): Int = (dp * unit).roundToInt()
@@ -182,25 +228,39 @@ object BannerPlacement {
         )
     }
 
-    /** A card's height with room for [lines] of the message. */
+    /**
+     * A card's height with room for [lines] of the message: the countdown
+     * and padding, the avatar beside the name, the words, then the buttons.
+     */
     fun cardHeight(lines: Int, unit: Float): Int =
-        ((CARD_PAD_DP * 2 + 3f + AVATAR_CARD_DP + 10f + LINE_DP * lines + 10f + BUTTON_DP) * unit).roundToInt()
+        ((COUNTDOWN_DP + CARD_PAD_DP + AVATAR_CARD_DP + 8f + LINE_DP * lines + 6f + BUTTON_DP + CARD_PAD_DP) * unit).roundToInt()
 
-    /** Read and Reply side by side across [left]..[right], or Read alone across it without [canReply]. */
-    private fun pair(left: Int, right: Int, top: Int, height: Int, gap: Int, canReply: Boolean): Pair<PixelRect, PixelRect> {
+    /**
+     * Read and Reply side by side across [left]..[right], Reply [replyWidth]
+     * wide (half the room when 0), or Read alone across it without [canReply].
+     */
+    private fun pair(
+        left: Int,
+        right: Int,
+        top: Int,
+        height: Int,
+        gap: Int,
+        canReply: Boolean,
+        replyWidth: Int = 0,
+    ): Pair<PixelRect, PixelRect> {
         if (!canReply) return PixelRect(left, top, right - left, height) to PixelRect(right, top, 0, 0)
-        val half = (right - left - gap) / 2
-        val read = PixelRect(left, top, half, height)
+        val replyW = if (replyWidth > 0) replyWidth.coerceAtMost((right - left - gap) / 2) else (right - left - gap) / 2
+        val read = PixelRect(left, top, right - left - gap - replyW, height)
         return read to PixelRect(read.right + gap, top, right - (read.right + gap), height)
     }
 
     private fun card(frame: PixelRect, lines: Int, unit: Float, canReply: Boolean): BannerLayout {
         fun px(dp: Float): Int = (dp * unit).roundToInt()
         val pad = px(CARD_PAD_DP)
-        val avatar = PixelRect(frame.left + pad, frame.top + pad, px(AVATAR_CARD_DP), px(AVATAR_CARD_DP))
-        val buttonTop = frame.bottom - px(CARD_PAD_DP + 3f) - px(BUTTON_DP)
-        val (read, reply) = pair(frame.left + pad, frame.right - pad, buttonTop, px(BUTTON_DP), px(8f), canReply)
-        val text = PixelRect(frame.left + pad, avatar.top, frame.width - 2 * pad, buttonTop - px(10f) - avatar.top)
+        val avatar = PixelRect(frame.left + pad, frame.top + px(COUNTDOWN_DP) + pad, px(AVATAR_CARD_DP), px(AVATAR_CARD_DP))
+        val buttonTop = frame.bottom - pad - px(BUTTON_DP)
+        val (read, reply) = pair(frame.left + pad, frame.right - pad, buttonTop, px(BUTTON_DP), px(8f), canReply, px(REPLY_WIDTH_DP))
+        val text = PixelRect(frame.left + pad, avatar.top, frame.width - 2 * pad, buttonTop - px(6f) - avatar.top)
         return BannerLayout(frame, BannerShape.CARD, avatar, text, lines, read, reply, labelled = true, unit = unit)
     }
 
@@ -223,7 +283,7 @@ object BannerPlacement {
     private fun row(frame: PixelRect, unit: Float, canReply: Boolean): BannerLayout {
         fun px(dp: Float): Int = (dp * unit).roundToInt()
         val h = frame.height
-        val avatarSize = px(if (h >= px(100f)) 64f else AVATAR_ROW_DP).coerceAtMost(h - px(12f)).coerceAtLeast(1)
+        val avatarSize = px(if (h >= px(100f)) 56f else AVATAR_ROW_DP).coerceAtMost(h - px(12f)).coerceAtLeast(1)
         val avatar = PixelRect(frame.left + px(14f), frame.top + (h - avatarSize) / 2, avatarSize, avatarSize)
         // Labelled pills on a wide, tall banner (a portrait strip); round buttons otherwise.
         val labelled = h >= px(100f) && frame.width >= px(640f)
@@ -275,7 +335,12 @@ sealed interface MessageView {
  */
 data class MessageLayout(
     val frame: PixelRect,
-    /** The dark ground behind the panel in split screen, as behind the music panel; null in full screen. */
+    /**
+     * In split screen, the part of the screen the panel stands in for: the
+     * music's side, margins included. Not drawn (the panel card covers the
+     * player), but it takes taps so none reach the player around the card.
+     * Null in full screen.
+     */
     val column: PixelRect?,
     /** Pixels per dp. */
     val unit: Float,

@@ -12,6 +12,7 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.theme.CarTheme
 import kotlin.math.roundToInt
 
 /**
@@ -132,6 +133,9 @@ class MessageScreen(
         get() = inbox.unread.firstOrNull()?.packageName
             ?: inbox.latest?.packageName
             ?: MessageSettings.seenApps(context).singleOrNull()
+
+    /** Day or night colours, set by the scene before it renders. */
+    var theme: CarTheme = CarTheme.NIGHT
 
     /** What the panel takes from the map (for the car app's visible area), or null while it's closed. */
     val covered: PixelRect? get() = panelLayout?.covered
@@ -579,7 +583,7 @@ class MessageScreen(
             )
         }
         val panel = panelFrame(speaking)
-        painter.show(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed))
+        painter.show(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed, theme))
     }
 
     private fun panelFrame(speaking: String?): PanelFrame? {
