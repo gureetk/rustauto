@@ -111,6 +111,8 @@ class TemplatePainter : CanvasLayer.Painter {
         l.searchBox?.let { drawSearchBox(canvas, inner, it) }
         l.content?.let { drawContent(canvas, inner, it) }
         for (slot in l.buttons) drawBottomButton(canvas, inner.layout, slot, f.pressed)
+        // The app's home list: its Search as a search box at the top of the card.
+        if (l.card != null) l.searchAction?.let { drawSearchAction(canvas, inner.layout, it, l.searchHint, f.pressed) }
         l.actionCard?.let { card ->
             // The search card: the app's Search as a search box, its other actions as tonal chips.
             cards.draw(canvas, rectOf(card), corner, t, l.density * l.scale)
@@ -118,7 +120,7 @@ class TemplatePainter : CanvasLayer.Painter {
             for (slot in l.strip) drawChip(canvas, l, slot, f.pressed)
         }
         if (l.actionCard == null) {
-            l.stripPill?.let { pill -> cards.draw(canvas, rectOf(pill), pill.width / 2f, t, l.density * l.scale) }
+            l.stripPill?.let { pill -> cards.draw(canvas, rectOf(pill), min(pill.width, pill.height) / 2f, t, l.density * l.scale) }
             for (slot in l.strip) {
                 val inPill = l.stripPill?.let { contains(it, slot.rect) } == true
                 if (inPill) drawPillButton(canvas, l, slot, f.pressed) else drawMapButton(canvas, l, slot, f.pressed)

@@ -110,7 +110,12 @@ data class Eta(
  * Equal when it's the same loaded drawable, so an unchanged display isn't
  * painted again.
  */
-data class AppImage(val drawable: Drawable, val tint: Int?)
+data class AppImage(
+    val drawable: Drawable,
+    val tint: Int?,
+    /** The resource's name in the app ("ic_car_search"), when the icon is one; tells untitled buttons apart. */
+    val name: String? = null,
+)
 
 /**
  * A simple arrow rustauto draws itself when the app's maneuver icon can't be

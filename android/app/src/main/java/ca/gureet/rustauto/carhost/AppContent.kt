@@ -140,8 +140,23 @@ internal class AppContent(private val context: Context) {
             if (iconFailures++ < MAX_LOGGED_FAILURES) Log.w(CarAppBridge.TAG, "couldn't load an icon from the app: $e")
             null
         } ?: return null
-        return AppImage(drawable, color(icon.tint))
+        return AppImage(drawable, color(icon.tint), resourceName(compat))
     }
+
+    /** An icon resource's entry name, such as "ic_car_search", or null. */
+    private fun resourceName(icon: IconCompat): String? = if (icon.type != IconCompat.TYPE_RESOURCE) {
+        null
+    } else {
+        resourceNames.getOrPut("${icon.resPackage}:${icon.resId}") {
+            try {
+                context.packageManager.getResourcesForApplication(icon.resPackage).getResourceEntryName(icon.resId)
+            } catch (e: Exception) {
+                ""
+            }
+        }.ifEmpty { null }
+    }
+
+    private val resourceNames = HashMap<String, String>()
 
     private fun loadDrawable(icon: IconCompat): Drawable? {
         if (icon.type != IconCompat.TYPE_RESOURCE) return icon.loadDrawable(context)
