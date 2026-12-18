@@ -1,0 +1,99 @@
+package ca.gureet.rustauto.projection
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import ca.gureet.rustauto.carhost.VideoSourceChoice
+import ca.gureet.rustauto.compositor.LayerStack
+import ca.gureet.rustauto.compositor.VideoGeometry
+
+/**
+ * A [CarAppScene] that can switch to another car app mid-session (from the
+ * app launcher): the old scene stops and lets go of its app, then a new one
+ * starts with the new app on the same layer stack, and is told the video,
+ * touch screen and day or night the old one knew. The session and its
+ * video stream carry on throughout; the new app's status card covers the
+ * map while it starts.
+ *
+ * Main thread only, except [release].
+ */
+class SwitchingScene(
+    private val context: Context,
+    first: VideoSourceChoice.CarApp,
+    private val layers: LayerStack,
+    private val onCarAppStatus: (String) -> Unit,
+    private val onExitToCar: () -> Unit,
+) : Scene {
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile
+    private var current: CarAppScene = create(first)
+    private var switching = false
+    private var stopped = false
+    private var pendingStop: (() -> Unit)? = null
+
+    private var video: Pair<VideoGeometry, Int>? = null
+    private var touchScreen: Pair<Int, Int>? = null
+    private var carNight: Boolean? = null
+
+    private fun create(app: VideoSourceChoice.CarApp) =
+        CarAppScene(context, app, layers, onCarAppStatus, onExitToCar, onSwitchApp = { next -> main.post { switchTo(next) } })
+
+    private fun switchTo(app: VideoSourceChoice.CarApp) {
+        if (stopped || switching) return
+        Log.i(TAG, "switching car app to ${app.component.flattenToShortString()}")
+        switching = true
+        val old = current
+        old.stop {
+            old.release()
+            switching = false
+            if (stopped) {
+                pendingStop?.invoke()
+                pendingStop = null
+                return@stop
+            }
+            val next = create(app)
+            current = next
+            touchScreen?.let { (w, h) -> next.onTouchScreen(w, h) }
+            carNight?.let { next.onCarNight(it) }
+            video?.let { (geometry, fps) -> next.onVideoStarted(geometry, fps) }
+        }
+    }
+
+    override fun onVideoStarted(geometry: VideoGeometry, fps: Int) {
+        video = geometry to fps
+        if (!switching) current.onVideoStarted(geometry, fps)
+    }
+
+    override fun onTouchScreen(width: Int, height: Int) {
+        touchScreen = width to height
+        if (!switching) current.onTouchScreen(width, height)
+    }
+
+    override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray, timeMs: Long) {
+        if (!switching) current.onTouch(action, actionIndex, pointers, timeMs)
+    }
+
+    override fun onCarNight(night: Boolean) {
+        carNight = night
+        if (!switching) current.onCarNight(night)
+    }
+
+    override fun stop(onStopped: () -> Unit) {
+        stopped = true
+        if (switching) {
+            // The old scene is already stopping; finish once it has.
+            pendingStop = onStopped
+        } else {
+            current.stop(onStopped)
+        }
+    }
+
+    override fun release() {
+        current.release()
+    }
+
+    private companion object {
+        const val TAG = "rustauto"
+    }
+}
