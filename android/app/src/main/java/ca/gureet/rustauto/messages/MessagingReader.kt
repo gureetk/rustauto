@@ -287,7 +287,7 @@ class MessagingReader(private val context: Context) {
                 val input = a.remoteInputs?.let { inputs ->
                     if (inputs.any { it.allowFreeFormInput }) "takes text" else "choices only"
                 }
-                return listOfNotNull("\"${a.title}\"", purpose, input).joinToString(" ")
+                return listOfNotNull("action", purpose, input).joinToString(" ")
             }
             val visible = (0 until NotificationCompat.getActionCount(n)).mapNotNull { NotificationCompat.getAction(n, it) }
             val invisible = NotificationCompat.getInvisibleActions(n)

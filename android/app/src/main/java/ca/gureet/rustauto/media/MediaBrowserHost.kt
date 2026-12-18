@@ -155,13 +155,13 @@ class MediaBrowserHost(
             } else if (parentId == root && connection == Connection.EMPTY && converted.isNotEmpty()) {
                 connection = Connection.CONNECTED
             }
-            Log.i(TAG, "media app ${app.packageName}: ${converted.size} items in \"${parentId.take(40)}\"")
+            Log.i(TAG, "media app ${app.packageName}: ${converted.size} items")
             listener()
         }
 
         override fun onError(parentId: String) {
             if (released) return
-            Log.w(TAG, "media app ${app.packageName}: couldn't load \"${parentId.take(40)}\"")
+            Log.w(TAG, "media app ${app.packageName}: couldn't load a folder")
             children[parentId] = NodeContent.Failed("${app.label} couldn't load this")
             listener()
         }
@@ -285,7 +285,7 @@ class MediaBrowserHost(
     fun play(item: BrowseItem) {
         val c = controller
         if (c == null) {
-            Log.w(TAG, "media app ${app.packageName}: no session to play \"${item.title.take(40)}\"")
+            Log.w(TAG, "media app ${app.packageName}: no session to play an item")
             return
         }
         c.transportControls.playFromMediaId(item.id, Bundle())
