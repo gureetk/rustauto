@@ -210,7 +210,7 @@ class TemplateController(
 
     private fun tapRow(s: CarScreen, row: ScreenRow) {
         val list = s.list ?: return
-        Log.i(TAG, "car screen tap: row ${row.index} \"${row.title}\"")
+        Log.i(TAG, "car screen tap: row ${row.index}")
         val toggle = row.toggle
         when {
             list.selectable -> {

@@ -141,7 +141,7 @@ class CarAppBridge(
     }
 
     private val events: HostBinders.Events = object : HostBinders.Events {
-        override fun startCarApp(intent: Intent?) = post { log("app called startCarApp($intent), ignored") }
+        override fun startCarApp(intent: Intent?) = post { log("app called startCarApp(${intent?.action}), ignored") }
 
         override fun getHost(type: String?): IBinder? {
             val binder = when (type) {
@@ -162,7 +162,7 @@ class CarAppBridge(
         override fun invalidate() = post { connection?.let { conn -> guarded("getTemplate") { fetchTemplate(conn) } } }
 
         override fun showToast(text: CharSequence?, duration: Int) = post {
-            log("app toast: \"$text\"")
+            log("app toast (${text?.length ?: 0} characters)")
             val shown = text?.toString()?.trim().orEmpty()
             if (shown.isNotEmpty() && !stopped) listener.onToast(shown, long = duration == TOAST_LONG)
         }
