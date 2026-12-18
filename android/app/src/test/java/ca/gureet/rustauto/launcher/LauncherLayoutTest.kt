@@ -43,10 +43,47 @@ class LauncherLayoutTest {
     }
 
     @Test
-    fun tooManyAppsLeavesTheRestOut() {
-        val l = LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 100)
-        assertTrue(l.tiles.size < 100)
-        l.tiles.forEach { assertTrue(inside(dhu, it.rect)) }
+    fun tooManyAppsScrollInsteadOfDroppingAny() {
+        val top = LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 40)
+        assertTrue(top.maxScroll > 0)
+        assertEquals(0, top.scroll)
+        // Smallest tiles, and only the rows on screen.
+        assertEquals(88, top.tiles[0].rect.width)
+        assertEquals(0, top.tiles.first().index)
+        assertTrue(top.tiles.size < 40)
+        top.tiles.forEach { assertTrue(overlaps(top.grid, it.rect)) }
+
+        // Scrolled to the end, the last entry (the car screen tile) is fully in view.
+        val end = LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 40, scroll = 99_999)
+        assertEquals(end.maxScroll, end.scroll)
+        val last = end.tile(39)!!
+        assertTrue(inside(end.grid, last.rect))
+        assertEquals(end.contentHeight - end.grid.height, end.maxScroll)
+
+        // Scrolling up clamps at the top.
+        assertEquals(0, LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 40, scroll = -50).scroll)
+    }
+
+    @Test
+    fun aGridThatFitsDoesNotScroll() {
+        val l = LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 6, scroll = 200)
+        assertEquals(0, l.maxScroll)
+        assertEquals(0, l.scroll)
+        assertEquals(6, l.tiles.size)
+        l.tiles.forEach { assertTrue(inside(l.grid, it.rect)) }
+    }
+
+    @Test
+    fun tilesCutOffByTheGridEdgeOnlyTapWhereTheyShow() {
+        val l = LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 40, scroll = 40)
+        // The first row is half scrolled up under the title: its visible part taps, the part under the title doesn't.
+        val first = l.tile(0)!!
+        assertTrue(first.rect.top < l.grid.top)
+        assertEquals(0, l.hitTest(first.rect.left + 4, l.grid.top + 2))
+        assertNull(l.hitTest(first.rect.left + 4, l.grid.top - 2))
+        // Rows scrolled wholly out of view are left out.
+        val far = LauncherLayout.compute(dhu, density = 1f, uiScale = 1f, count = 40, scroll = 400)
+        assertNull(far.tile(0))
     }
 
     @Test

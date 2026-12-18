@@ -162,9 +162,25 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
     launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
-    the split/full toggle and exit at the far end. Every button is 56 dp
-    with 8 dp between them; the lit one gets a round tonal highlight, and
-    unread conversations a badge.
+    the split/full toggle and the apps button at the far end. Every button is
+    56 dp with 8 dp between them; the lit one gets a round tonal highlight,
+    and unread conversations a badge. Tapping the clock opens the phone
+    screen; during a call with the phone screen closed, the clock becomes a
+    green chip with the call's time.
+  - The apps button opens the launcher (`launcher/`) where the media screen
+    goes: the car apps (navigation first), Phone, the media apps and Car
+    screen (the car's own screen), as tiles of 88 to 128 dp. A car app
+    switches the session to it, a media app opens on the media screen, and
+    Phone opens the phone screen (`phone/`). More tiles than fit scroll and
+    fling (`DragScroll`).
+  - Motion (`theme/Motion.kt`, `theme/CardMotion.kt`): the launcher grows
+    out of the apps button with its tiles coming in one after another, and a
+    pressed tile dims and shrinks. A media app or the phone opened from a tile
+    grows out of the tile's icon, as phones open apps; opened any other way
+    they rise into place. Card transitions move whole layers on the GPU, so
+    only the tile cascade, presses, the phone's tab pill and its ringing
+    pulse repaint, and only while they move. With the phone's animations
+    off everything is a 100 ms fade.
   - The navigation card is one widget card in the map's top-left corner:
     the turn block (maneuver, distance, road) on the turn card colour, the
     "Then" row, lanes and the ETA block, 4 dp apart. It's 280 dp wide (300

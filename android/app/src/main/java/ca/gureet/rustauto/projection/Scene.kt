@@ -146,6 +146,13 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * Milestone 7) in an opaque layer over everything but the rail; the music
  * button again, the navigation button or the split/full toggle closes it.
  *
+ * The rail's apps button opens the app launcher ([AppLauncher]) in the same
+ * place: the car apps, the phone, the media apps and the car's own screen.
+ * A media app or the phone opens out of its tile. The phone screen
+ * ([PhoneScreen]) also opens from the rail's clock, and by itself when a
+ * call rings; while a call is on with the phone screen closed, the clock
+ * becomes a green call chip that opens it again.
+ *
  * Messages (Milestone 6, [MessageScreen]) go in a layer above everything but
  * the rail: a banner for each new message in the music player's place (the
  * player shrinks beside it), and a conversation panel beside the map from
@@ -181,9 +188,17 @@ class CarAppScene(
     private val mediaPainter = MediaPainter()
     private val mediaScreen = MediaScreen(context, mediaPainter)
     private val launcherPainter = LauncherPainter()
-    private val launcher = AppLauncher(context, launcherPainter) { entry -> main.post { if (!stopped) launch(entry) } }
+    private val launcher = AppLauncher(context, launcherPainter) { entry, icon -> main.post { if (!stopped) launch(entry, icon) } }
     private val phonePainter = PhonePainter()
-    private val phoneScreen = PhoneScreen(context, phonePainter) { open -> if (!stopped) onPhoneOpenChanged(open) }
+    private val phoneScreen = PhoneScreen(
+        context,
+        phonePainter,
+        onOpenChanged = { open -> if (!stopped) onCallOpenedPhone(open) },
+        onCallChanged = { if (!stopped) render() },
+    )
+
+    /** The phone screen opened by itself for a call over the media screen, which comes back when the call ends. */
+    private var resumeMediaAfterCall = false
     private val bannerPainter = MessagePainter(MessagePainter.Part.BANNER)
     private val panelPainter = MessagePainter(MessagePainter.Part.PANEL)
     private val messages = MessageScreen(
@@ -341,14 +356,15 @@ class CarAppScene(
             val template = CanvasLayer(content.width, content.height, content, templatePainter)
             templateLayer = template
             layers.add(template, LayerStack.Z_TEMPLATE)
-            val media = CanvasLayer(content.width, content.height, content, mediaPainter)
-            media.visible = false
-            mediaLayer = media
-            layers.add(media, LayerStack.Z_MEDIA)
+            // The launcher first, so the media and phone screens growing out of its tiles go over it as it fades.
             val launcherCard = CanvasLayer(content.width, content.height, content, launcherPainter)
             launcherCard.visible = false
             launcherLayer = launcherCard
             layers.add(launcherCard, LayerStack.Z_MEDIA)
+            val media = CanvasLayer(content.width, content.height, content, mediaPainter)
+            media.visible = false
+            mediaLayer = media
+            layers.add(media, LayerStack.Z_MEDIA)
             val phone = CanvasLayer(content.width, content.height, content, phonePainter)
             phone.visible = false
             phoneLayer = phone
@@ -441,9 +457,9 @@ class CarAppScene(
                 inside(current.clock, x, y) -> TouchOwner.CLOCK
                 onRail -> TouchOwner.DASHBOARD
                 messages.press(x, y) -> TouchOwner.MESSAGES
-                phoneScreen.isOpen -> if (phoneScreen.press(x, y)) TouchOwner.PHONE else TouchOwner.NONE
+                phoneScreen.isOpen -> if (phoneScreen.press(x, y, timeMs)) TouchOwner.PHONE else TouchOwner.NONE
                 mediaScreen.isOpen -> if (mediaScreen.press(x, y)) TouchOwner.MEDIA else TouchOwner.NONE
-                launcher.press(x, y) -> TouchOwner.LAUNCHER
+                launcher.press(x, y, timeMs) -> TouchOwner.LAUNCHER
                 dashboardOwns(current, x, y) -> TouchOwner.DASHBOARD
                 templates.press(x, y) -> TouchOwner.APP_SCREEN
                 else -> TouchOwner.MAP
@@ -484,6 +500,7 @@ class CarAppScene(
                 action,
                 TouchMapping.scale(rawX, touch.touchWidth, current.width),
                 TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                timeMs,
             )
             TouchOwner.CLOCK -> if (action == TouchMapping.ACTION_RELEASE) togglePhoneScreen()
             TouchOwner.MESSAGES -> messages.onTouch(
@@ -496,6 +513,7 @@ class CarAppScene(
                 action,
                 TouchMapping.scale(rawX, touch.touchWidth, current.width),
                 TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                timeMs,
             )
             TouchOwner.NONE -> Unit
         }
@@ -608,7 +626,10 @@ class CarAppScene(
         relayout()
     }
 
-    /** Shows the app launcher over everything but the rail, as the media screen goes. */
+    /**
+     * Shows the app launcher over everything but the rail, as the media
+     * screen goes, growing out of the rail's apps button.
+     */
     private fun openLauncher() {
         if (launcher.isOpen) return
         templates.cancel()
@@ -616,21 +637,25 @@ class CarAppScene(
         main.removeCallbacks(confirmMapTap)
         messages.close()
         closeMediaScreen()
+        closePhoneScreen()
         launcher.theme = theme
-        launcher.open(app.component, nowPlaying?.packageName ?: HostSettings.mediaApp(context))
+        launcher.inCall = phoneScreen.inCall
+        val button = layout?.railButtons?.firstOrNull { it.control == Control.APPS }?.rect
+        launcher.open(app.component, nowPlaying?.packageName ?: HostSettings.mediaApp(context), from = button)
         launcherLayer?.visible = true
         relayout()
     }
 
-    private fun closeLauncher() {
+    /** Puts the launcher away; [forApp] when it's because an app opened from it (it grows as it goes instead of shrinking). */
+    private fun closeLauncher(forApp: Boolean = false) {
         if (!launcher.isOpen) return
-        launcher.close()
+        launcher.close(forApp)
         launcherLayer?.visible = false
         relayout()
     }
 
-    /** Opens what the launcher's tile stands for. */
-    private fun launch(entry: LauncherEntry) {
+    /** Opens what the launcher's tile stands for; the media and phone screens grow out of the tile's [icon]. */
+    private fun launch(entry: LauncherEntry, icon: PixelRect?) {
         when (entry) {
             is LauncherEntry.CarApp -> {
                 closeLauncher()
@@ -642,7 +667,13 @@ class CarAppScene(
             }
             is LauncherEntry.MediaApp -> {
                 HostSettings.saveMediaApp(context, entry.packageName)
+                closeLauncher(forApp = true)
+                mediaPainter.openFrom(icon)
                 openMediaScreen(entry.packageName)
+            }
+            is LauncherEntry.Phone -> {
+                closeLauncher(forApp = true)
+                openPhoneScreen(from = icon)
             }
             is LauncherEntry.CarScreen -> {
                 closeLauncher()
@@ -651,31 +682,52 @@ class CarAppScene(
         }
     }
 
-    /** The clock's tap: the phone screen (recents, contacts, keypad), or back from it. */
+    /** The clock's tap (or the call chip in its place): the phone screen, or back from it. */
     private fun togglePhoneScreen() {
-        if (phoneScreen.isOpen) {
-            closePhoneScreen()
-        } else {
-            phoneScreen.open()
-            onPhoneOpenChanged(true)
-        }
+        if (phoneScreen.isOpen) closePhoneScreen() else openPhoneScreen()
+    }
+
+    /** Shows the phone screen (recents, contacts, keypad, the call), growing out of [from] if it's a launcher tile. */
+    private fun openPhoneScreen(from: PixelRect? = null) {
+        if (phoneScreen.isOpen) return
+        resumeMediaAfterCall = false
+        phoneScreen.open(from)
+        showPhoneLayer(true)
     }
 
     private fun closePhoneScreen() {
         if (!phoneScreen.isOpen) return
+        resumeMediaAfterCall = false
         phoneScreen.close()
-        onPhoneOpenChanged(false)
+        showPhoneLayer(false)
     }
 
-    /** The phone screen opened or closed (by the driver, or by itself for a call). */
-    private fun onPhoneOpenChanged(open: Boolean) {
+    /**
+     * The phone screen opened by itself for a call, or closed by itself when
+     * that call ended: the media screen it covered, if any, comes back.
+     */
+    private fun onCallOpenedPhone(open: Boolean) {
         if (open) {
-            // Like the media screen, it cuts off fingers on the map and covers what's under it.
+            val resume = mediaScreen.isOpen
+            showPhoneLayer(true)
+            resumeMediaAfterCall = resume
+        } else {
+            val resume = resumeMediaAfterCall
+            resumeMediaAfterCall = false
+            showPhoneLayer(false)
+            if (resume) openMediaScreen()
+        }
+    }
+
+    /** Shows or hides the phone screen's layer. Like the media screen, it cuts off fingers on the map and covers what's under it. */
+    private fun showPhoneLayer(open: Boolean) {
+        if (open) {
             templates.cancel()
             mapGestures.cancel()
             main.removeCallbacks(confirmMapTap)
             messages.close()
             closeMediaScreen()
+            closeLauncher()
         }
         phoneLayer?.visible = open
         relayout()
@@ -787,6 +839,8 @@ class CarAppScene(
                 pressed = touch.pressed,
                 mediaOpen = mediaScreen.isOpen,
                 launcherOpen = launcher.isOpen,
+                phoneOpen = phoneScreen.isOpen,
+                call = phoneScreen.railChip,
                 unread = messages.unreadCount,
                 messagesOpen = messages.isOpen,
                 banner = messages.bannerShowing,
@@ -799,6 +853,7 @@ class CarAppScene(
         mediaScreen.theme = theme
         mediaScreen.render()
         launcher.theme = theme
+        launcher.inCall = phoneScreen.inCall
         launcher.render()
         phoneScreen.theme = theme
         phoneScreen.render()

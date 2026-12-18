@@ -60,7 +60,7 @@
     <string name="host_settings_portrait_standard">Standard\nThe default: a thin strip with the song times</string>
     <string name="host_settings_portrait_compact">Compact\nThinnest, without the song times</string>
     <string name="host_settings_phone_heading">Phone</string>
-    <string name="host_settings_phone_hint">Tap the clock on the car screen for recents, contacts and a keypad; it also opens by itself for calls. Calls still go through the car\'s Bluetooth. rustauto needs: phone (to see when a call rings and to answer or end it), call logs (recents and the caller\'s number), contacts (names; Contact Scopes on GrapheneOS works), and calling (to dial). Names and numbers are never logged or stored.</string>
+    <string name="host_settings_phone_hint">Open Phone from the car screen\'s apps button (or tap the clock) for recents, contacts and a keypad; it also opens by itself for calls. Calls still go through the car\'s Bluetooth. rustauto needs: phone (to see when a call rings and to answer or end it), call logs (recents and the caller\'s number), contacts (names; Contact Scopes on GrapheneOS works), and calling (to dial). Names and numbers are never logged or stored.</string>
     <string name="host_settings_phone_button">Allow phone access</string>
     <string name="host_settings_phone_granted">Allowed</string>
     <string name="host_settings_phone_missing">Not allowed yet: %1$s</string>

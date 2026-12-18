@@ -22,6 +22,7 @@ import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.media.PlaybackPosition
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.TurnCardPainter
+import ca.gureet.rustauto.phone.PhoneIcon
 import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.ArtBackdrop
 import ca.gureet.rustauto.theme.CarTheme
@@ -68,6 +69,14 @@ data class DashboardFrame(
     val mediaOpen: Boolean = false,
     /** The app launcher is open: only the rail is painted, with the apps button lit. */
     val launcherOpen: Boolean = false,
+    /** The phone screen is open: only the rail is painted, with the apps button lit (the phone is one of its tiles). */
+    val phoneOpen: Boolean = false,
+    /**
+     * A call is on and the phone screen isn't showing: the clock gives way
+     * to a green chip with the call's time ([call], empty while it rings or
+     * dials), which opens the phone screen. Null with no call.
+     */
+    val call: String? = null,
     /** Conversations with unread messages, shown on the rail's messages button (Milestone 6). */
     val unread: Int = 0,
     /** The message panel is open: the messages button is lit. */
@@ -214,7 +223,7 @@ class DashboardPainter : CanvasLayer.Painter {
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
-        if (f.mediaOpen || f.launcherOpen) {
+        if (f.mediaOpen || f.launcherOpen || f.phoneOpen) {
             drawRail(canvas, f)
             return
         }
@@ -244,7 +253,10 @@ class DashboardPainter : CanvasLayer.Painter {
         val clock = layout.clock
         val status = f.status
         val statusHeight = layout.px(14f).roundToInt()
-        if (status == null) {
+        val call = f.call
+        if (call != null) {
+            drawCallChip(canvas, layout, call, clock)
+        } else if (status == null) {
             drawCentred(canvas, f.clock, clock)
         } else {
             val timeHeight = (clock.height - statusHeight).coerceAtLeast(1)
@@ -260,7 +272,7 @@ class DashboardPainter : CanvasLayer.Painter {
             val cy = area.centerY()
             val cell = min(area.width(), area.height()) / 2f
             val active = when {
-                f.launcherOpen -> hit.control == Control.APPS
+                f.launcherOpen || f.phoneOpen -> hit.control == Control.APPS
                 f.messagesOpen -> hit.control == Control.MESSAGES
                 f.mediaOpen -> hit.control == Control.MUSIC
                 else -> hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
@@ -280,7 +292,7 @@ class DashboardPainter : CanvasLayer.Painter {
                 Control.MESSAGES -> drawAppIcon(canvas, f.icons.messages, Icon.MESSAGES, cx, cy, appIcon, theme, active)
                 // The music screen is full screen too, so the toggle leads back to split screen.
                 Control.TOGGLE -> {
-                    val icon = if (f.mediaOpen || f.launcherOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                    val icon = if (f.mediaOpen || f.launcherOpen || f.phoneOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                     drawIcon(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
                 }
                 Control.APPS -> drawIcon(canvas, Icon.APPS, cx, cy, layout.px(26f), theme.onSurface)
@@ -611,6 +623,36 @@ class DashboardPainter : CanvasLayer.Painter {
         fill.color = if (!s.charging && (s.battery ?: 100) <= 15) theme.error else on
         rect.set(bl + 1.6f * u, cy - bh / 2f + 1.6f * u, bl + 1.6f * u + inner * level, cy + bh / 2f - 1.6f * u)
         if (level > 0f) canvas.drawRoundRect(rect, 1f * u, 1f * u, fill)
+    }
+
+    /**
+     * The clock's place during a call the phone screen isn't showing: a green
+     * chip with a handset over the call's time ([time], or just a bigger
+     * handset while it rings or dials). Tapping it opens the phone screen.
+     */
+    private fun drawCallChip(canvas: Canvas, layout: DashboardLayout, time: String, clock: PixelRect) {
+        val inset = layout.px(6f)
+        rect.set(clock.left + inset, clock.top + inset, clock.right - inset, clock.bottom - inset)
+        if (rect.width() <= 0f || rect.height() <= 0f) return
+        fill.color = PhoneIcon.GREEN
+        canvas.drawRoundRect(rect, layout.px(16f), layout.px(16f), fill)
+        fill.color = Color.WHITE
+        val cx = rect.centerX()
+        if (time.isEmpty()) {
+            PhoneIcon.CALL.draw(canvas, cx, rect.centerY(), layout.px(22f), fill)
+            return
+        }
+        val glyph = layout.px(16f)
+        val lineHeight = layout.px(18f)
+        val top = rect.centerY() - (glyph + lineHeight) / 2f
+        PhoneIcon.CALL.draw(canvas, cx, top + glyph / 2f, glyph, fill)
+        val size = text.textSize
+        val colour = text.color
+        text.textSize = layout.px(14f)
+        text.color = Color.WHITE
+        drawLine(canvas, time, rect.left, rect.right, top + glyph, lineHeight, center = true)
+        text.textSize = size
+        text.color = colour
     }
 
     private fun drawCentred(canvas: Canvas, value: String, area: PixelRect) {

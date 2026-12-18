@@ -1,5 +1,6 @@
 package ca.gureet.rustauto.theme
 
+import ca.gureet.rustauto.compositor.PixelRect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,5 +97,77 @@ class MotionTest {
         assertEquals(1f, a.value(0), 0f)
         assertFalse(a.running(0))
         assertTrue(a.shown)
+    }
+
+    @Test
+    fun appearanceCanTakeItsOwnTime() {
+        val a = Appearance()
+        a.show(0, ms = Motion.ZOOM_MS)
+        assertTrue(a.running(Motion.ENTER_MS))
+        assertFalse(a.running(Motion.ZOOM_MS))
+        assertEquals(1f, a.value(Motion.ZOOM_MS), 0f)
+    }
+
+    @Test
+    fun cascadeStepsTilesAndFitsInItsSpread() {
+        assertEquals(0L, Motion.cascadeDelay(0, 5))
+        assertEquals(Motion.CASCADE_STEP_MS, Motion.cascadeDelay(1, 5))
+        assertEquals(4 * Motion.CASCADE_STEP_MS, Motion.cascadeDelay(4, 5))
+        // Forty tiles squeeze into the spread.
+        assertTrue(Motion.cascadeDelay(39, 40) <= Motion.CASCADE_SPREAD_MS)
+        assertTrue(Motion.cascadeDelay(20, 40) > Motion.cascadeDelay(19, 40))
+        assertEquals(0L, Motion.cascadeDelay(0, 1))
+    }
+
+    @Test
+    fun zoomGrowsACardOutOfATile() {
+        val tile = PixelRect(100, 300, 60, 60)
+        val card = PixelRect(80, 12, 700, 456)
+        val start = Motion.zoom(tile, card, 0f)
+        // Shrunk to fit inside the tile, its centre on the tile's.
+        assertEquals(60f / 700f, start.scale, 0.001f)
+        assertEquals(130f - 430f, start.dx, 0.01f)
+        assertEquals(330f - 240f, start.dy, 0.01f)
+        val end = Motion.zoom(tile, card, 1f)
+        assertEquals(1f, end.scale, 0f)
+        assertEquals(0f, end.dx, 0f)
+        assertEquals(0f, end.dy, 0f)
+        val half = Motion.zoom(tile, card, 0.5f)
+        assertEquals((start.scale + 1f) / 2f, half.scale, 0.001f)
+        assertEquals(start.dx / 2f, half.dx, 0.01f)
+    }
+
+    @Test
+    fun pressEasesInAndOutAndCarriesOnFromWhereItIs() {
+        val p = PressMotion<Int>()
+        assertEquals(0f, p.value(1, 0), 0f)
+        p.set(1, 0)
+        assertTrue(p.running(10))
+        val partWay = p.value(1, Motion.PRESS_MS / 3)
+        assertTrue(partWay > 0f && partWay < 1f)
+        assertEquals(1f, p.value(1, Motion.PRESS_MS), 0f)
+        assertFalse(p.running(Motion.PRESS_MS))
+
+        // Sliding onto tile 2: tile 1 eases out while 2 eases in.
+        p.set(2, 1_000)
+        assertEquals(1f, p.value(1, 1_000), 0.001f)
+        assertTrue(p.value(1, 1_050) < 1f)
+        assertTrue(p.value(2, 1_050) > 0f)
+        assertEquals(0f, p.value(1, 1_000 + Motion.RELEASE_MS), 0f)
+
+        // Pressing 1 again mid-release starts from where it had got to, not from 0.
+        p.set(null, 2_000)
+        val releasing = p.value(2, 2_040)
+        p.set(2, 2_040)
+        assertEquals(releasing, p.value(2, 2_040), 0.001f)
+    }
+
+    @Test
+    fun pressSnapsWithAnimationsOff() {
+        Motion.reduced = true
+        val p = PressMotion<String>()
+        p.set("a", 0)
+        assertEquals(1f, p.value("a", 0), 0f)
+        assertFalse(p.running(0))
     }
 }
