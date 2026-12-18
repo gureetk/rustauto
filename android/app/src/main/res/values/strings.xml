@@ -59,6 +59,13 @@
     <string name="host_settings_portrait_large">Large\nBig album art, for very tall screens</string>
     <string name="host_settings_portrait_standard">Standard\nThe default: a thin strip with the song times</string>
     <string name="host_settings_portrait_compact">Compact\nThinnest, without the song times</string>
+    <string name="host_settings_phone_heading">Phone</string>
+    <string name="host_settings_phone_hint">Open Phone from the car screen\'s apps button (or tap the clock) for recents, contacts and a keypad; it also opens by itself for calls. Calls still go through the car\'s Bluetooth. rustauto needs: phone (to see when a call rings and to answer or end it), call logs (recents and the caller\'s number), contacts (names; Contact Scopes on GrapheneOS works), and calling (to dial). Names and numbers are never logged or stored.</string>
+    <string name="host_settings_phone_button">Allow phone access</string>
+    <string name="host_settings_phone_granted">Allowed</string>
+    <string name="host_settings_phone_missing">Not allowed yet: %1$s</string>
+    <string name="host_settings_phone_full_on">Mute and the in-call keypad: on</string>
+    <string name="host_settings_phone_full_off">Mute and the in-call keypad: off. Android only allows them for an app that isn\'t the phone\'s dialer after a one-time grant over adb (no root): adb shell appops set ca.gureet.rustauto MANAGE_ONGOING_CALLS allow</string>
     <string name="host_settings_media_heading">Notification access</string>
     <string name="host_settings_media_hint">To show what\'s playing and new messages on the car screen, rustauto needs notification access. It reads media sessions and messaging apps\' conversations (to show, read aloud and answer them in the car) and nothing else, and keeps no messages once the car disconnects. Some music apps also only let rustauto browse them once this is on.</string>
     <string name="host_settings_media_granted">Allowed</string>

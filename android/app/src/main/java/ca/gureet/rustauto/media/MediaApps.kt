@@ -36,6 +36,12 @@ object MediaApps {
     /** Android Auto's metadata on the `<application>`. */
     const val CAR_APPLICATION_METADATA = "com.google.android.gms.car.application"
 
+    /** What a media app declares in its `automotive_app_desc`. */
+    const val USES_MEDIA = "media"
+
+    /** What a messaging app declares in its `automotive_app_desc`. */
+    const val USES_NOTIFICATION = "notification"
+
     /** The installed media apps, sorted by name. Reads the package manager; call off the hot path. */
     fun find(context: Context): List<MediaApp> {
         val pm = context.packageManager
@@ -79,24 +85,35 @@ object MediaApps {
      * description can't be read but has the metadata counts, to err on the
      * side of showing it.
      */
-    private fun isAutoMediaApp(pm: PackageManager, app: ApplicationInfo): Boolean {
+    private fun isAutoMediaApp(pm: PackageManager, app: ApplicationInfo): Boolean =
+        declares(pm, app, USES_MEDIA, unreadable = true)
+
+    /**
+     * Whether [app]'s Android Auto description (`automotive_app_desc`, from
+     * its `com.google.android.gms.car.application` metadata) has
+     * `<uses name="[feature]"/>`: "media" for a media app, "notification"
+     * for a messaging app. [unreadable] is the answer for an app with the
+     * metadata whose description can't be read. [app] needs its metadata
+     * (`PackageManager.GET_META_DATA`).
+     */
+    fun declares(pm: PackageManager, app: ApplicationInfo, feature: String, unreadable: Boolean): Boolean {
         val resource = app.metaData?.getInt(CAR_APPLICATION_METADATA, 0) ?: 0
         if (resource == 0) return false
         return try {
-            pm.getResourcesForApplication(app).getXml(resource).use { usesMedia(it) }
+            pm.getResourcesForApplication(app).getXml(resource).use { uses(it, feature) }
         } catch (e: Exception) {
             // A malformed or unreadable description; the metadata alone says it's for cars.
-            Log.w(TAG, "media apps: couldn't read ${app.packageName}'s automotive_app_desc", e)
-            true
+            Log.w(TAG, "car apps: couldn't read ${app.packageName}'s automotive_app_desc", e)
+            unreadable
         }
     }
 
     /** Reads an `automotive_app_desc`: `<automotiveApp><uses name="media"/></automotiveApp>`. */
-    private fun usesMedia(parser: XmlResourceParser): Boolean {
+    private fun uses(parser: XmlResourceParser, feature: String): Boolean {
         var event = parser.eventType
         while (event != XmlPullParser.END_DOCUMENT) {
             if (event == XmlPullParser.START_TAG && parser.name == "uses") {
-                if (parser.getAttributeValue(null, "name") == "media") return true
+                if (parser.getAttributeValue(null, "name") == feature) return true
             }
             event = parser.next()
         }

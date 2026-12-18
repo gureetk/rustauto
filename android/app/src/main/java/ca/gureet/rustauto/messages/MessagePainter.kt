@@ -23,6 +23,7 @@ import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.Motion
 import ca.gureet.rustauto.theme.WidgetCards
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
@@ -175,6 +176,12 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     /** In (1) or out (0), with the design's motion. */
     private val appearance = Appearance()
 
+    /** The launcher tile the panel opens from next, set on the main thread ([openFrom]). */
+    private val nextOrigin = AtomicReference<PixelRect?>(null)
+
+    /** The tile the panel is growing out of, while it comes in. */
+    private var origin: PixelRect? = null
+
     /** The last frame shown, kept on screen while it goes out. */
     private var last: MessageFrame? = null
 
@@ -188,9 +195,24 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     private var paintNanos = 0L
     private var slowestNanos = 0L
 
+    /**
+     * The next time the panel opens, it grows out of [tile] (a messaging
+     * app's launcher icon) instead of sliding in. Main thread, before [show].
+     */
+    fun openFrom(tile: PixelRect?) {
+        nextOrigin.set(tile)
+    }
+
     private fun sync(next: MessageFrame?, nowMs: Long) {
         if (next != null) last = next
-        appearance.set(next != null, nowMs)
+        val wanted = next != null
+        if (wanted == appearance.shown) return
+        if (wanted) {
+            origin = nextOrigin.getAndSet(null)
+            appearance.show(nowMs, if (origin != null) Motion.ZOOM_MS else Motion.ENTER_MS)
+        } else {
+            appearance.hide(nowMs)
+        }
     }
 
     override fun needsPaint(): Boolean {
@@ -221,6 +243,14 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             }
             Part.PANEL -> {
                 val l = f.panel?.layout ?: return CanvasLayer.LayerMotion(value)
+                val from = origin
+                if (from != null && appearance.shown && !Motion.reduced) {
+                    // Opened from a launcher tile: it grows out of the app's icon.
+                    val z = Motion.zoom(from, l.frame, value)
+                    val cx = l.frame.left + l.frame.width / 2
+                    val cy = l.frame.top + l.frame.height / 2
+                    return CanvasLayer.LayerMotion(value, z.dx.roundToInt(), z.dy.roundToInt(), z.scale, cx, cy)
+                }
                 val slide = (l.unit * appearance.slideDp(nowMs)).roundToInt()
                 // From the side it stands on: the right of a landscape screen, the bottom of a portrait one.
                 if (l.column != null && l.column.left == 0) {
@@ -436,7 +466,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             is MessageView.Thread -> if (c != null) drawThread(canvas, p, c, pressed)
             is MessageView.Replies -> if (c != null) drawReplies(canvas, p, c, pressed)
             is MessageView.Sending -> if (c != null) drawSending(canvas, p, c, view.text, pressed, now)
-            MessageView.Inbox -> drawInbox(canvas, p, pressed)
+            is MessageView.Inbox -> drawInbox(canvas, p, pressed)
         }
     }
 
@@ -733,8 +763,9 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     private fun drawInbox(canvas: Canvas, p: PanelFrame, pressed: MessageTarget?) {
         val l = p.layout
         val u = l.unit
-        val count = p.inbox.size
-        drawTitle(canvas, l, "Messages", if (count == 0) "No new messages" else "$count unread", t.onSurfaceVariant)
+        val view = p.view as? MessageView.Inbox
+        val unread = p.inbox.count { it.count > 0 }
+        drawTitle(canvas, l, view?.label ?: "Messages", if (unread == 0) "No new messages" else "$unread unread", t.onSurfaceVariant)
         for ((target, r) in l.targets) {
             val down = pressed == target
             when (target) {
@@ -746,11 +777,20 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                 else -> Unit
             }
         }
-        if (count == 0) {
+        if (p.inbox.isEmpty()) {
+            val left = l.frame.left.toFloat()
+            val right = l.frame.right.toFloat()
+            val middle = l.frame.top + l.frame.height / 2f
+            val label = view?.label
             text.typeface = Typeface.DEFAULT
             text.textSize = 18f * u
             text.color = t.onSurfaceVariant
-            drawLine(canvas, "You're all caught up", l.frame.left.toFloat(), l.frame.right.toFloat(), l.frame.top + l.frame.height / 2f - 12f * u, 24f * u, true)
+            drawLine(canvas, "You're all caught up", left, right, middle - if (label == null) 12f * u else 24f * u, 24f * u, true)
+            if (label != null) {
+                // An app's own list only has what its notifications hold.
+                text.textSize = 14f * u
+                drawLine(canvas, "New messages from $label show up here", left, right, middle + 4f * u, 20f * u, true)
+            }
         }
     }
 

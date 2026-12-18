@@ -9,6 +9,7 @@ import android.util.Log
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 
 /**
  * A layer whose pixels come from whoever draws into [surface]: a car app in
@@ -55,6 +56,16 @@ open class SurfaceLayer(
 
     @Volatile
     var offsetY: Int = 0
+
+    /** How much the layer is scaled, about ([pivotX], [pivotY]) in [dest]'s pixels, before it's moved: for transitions. */
+    @Volatile
+    var scale: Float = 1f
+
+    @Volatile
+    var pivotX: Int = 0
+
+    @Volatile
+    var pivotY: Int = 0
 
     /** Frames the producer has posted so far. */
     val framesProduced: Long get() = frames.get()
@@ -111,9 +122,7 @@ open class SurfaceLayer(
             if (!hasImage) hasImage = frames.get() > 0L || surfaceTexture.timestamp != 0L
             if (!shown() || !hasImage || alpha <= 0f) return
             surfaceTexture.getTransformMatrix(texMatrix)
-            val at = dest
-            val moved = if (offsetX == 0 && offsetY == 0) at else PixelRect(at.left + offsetX, at.top + offsetY, at.width, at.height)
-            renderer.drawExternal(texture, texMatrix, moved, alpha)
+            renderer.drawExternal(texture, texMatrix, placed(dest), alpha)
         }
     }
 
@@ -148,6 +157,19 @@ open class SurfaceLayer(
 
     /** Whether [draw] puts the layer in the frame: [visible], or still on its way out for a subclass. */
     protected open fun shown(): Boolean = visible
+
+    /** Where [at] is drawn after [scale] and the offset. */
+    private fun placed(at: PixelRect): PixelRect {
+        val s = scale
+        if (s == 1f) {
+            return if (offsetX == 0 && offsetY == 0) at else PixelRect(at.left + offsetX, at.top + offsetY, at.width, at.height)
+        }
+        val left = at.left + pivotX * (1f - s) + offsetX
+        val top = at.top + pivotY * (1f - s) + offsetY
+        val width = (at.width * s).roundToInt().coerceAtLeast(1)
+        val height = (at.height * s).roundToInt().coerceAtLeast(1)
+        return PixelRect(left.roundToInt(), top.roundToInt(), width, height)
+    }
 
     /**
      * Draws with a software canvas into [surface] and posts the result.
@@ -208,8 +230,18 @@ class CanvasLayer(
         fun lingering(nowMs: Long): Boolean = false
     }
 
-    /** A whole layer's opacity (0 to 1) and offset in pixels. */
-    data class LayerMotion(val alpha: Float, val dx: Int = 0, val dy: Int = 0) {
+    /**
+     * A whole layer's opacity (0 to 1) and offset in pixels, and its [scale]
+     * about ([pivotX], [pivotY]) in the layer's pixels, applied first.
+     */
+    data class LayerMotion(
+        val alpha: Float,
+        val dx: Int = 0,
+        val dy: Int = 0,
+        val scale: Float = 1f,
+        val pivotX: Int = 0,
+        val pivotY: Int = 0,
+    ) {
         companion object {
             val NONE = LayerMotion(1f)
         }
@@ -228,6 +260,9 @@ class CanvasLayer(
             alpha = motion.alpha
             offsetX = motion.dx
             offsetY = motion.dy
+            scale = motion.scale
+            pivotX = motion.pivotX
+            pivotY = motion.pivotY
         }
         super.draw(renderer)
     }
