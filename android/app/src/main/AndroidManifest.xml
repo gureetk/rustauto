@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
@@ -12,6 +13,22 @@
     <!-- Runtime permission requested on Android 13+ so the foreground notification is shown. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- The car screen's phone (see phone/CallCenter): the call's state, recents, contacts,
+         placing calls, and answering or ending them. All runtime permissions, asked for in the
+         car screen settings; calls themselves still go through the car's Bluetooth. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <!-- signature|appop: lets Android bind CarInCallService for mute and touch tones once the
+         user allows it over adb (appops set ca.gureet.rustauto MANAGE_ONGOING_CALLS allow). -->
+    <uses-permission
+        android:name="android.permission.MANAGE_ONGOING_CALLS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
     <uses-feature
         android:name="android.hardware.usb.accessory"
         android:required="false" />
@@ -83,6 +100,15 @@
             </intent-filter>
         </service>
 
+        <!-- No UI: the phone's own dialer still shows calls; this only lets the car screen drive them. -->
+        <service
+            android:name=".phone.CarInCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
         <service
             android:name=".RustAutoService"
             android:exported="false"
