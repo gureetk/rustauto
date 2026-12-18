@@ -300,6 +300,9 @@ class VideoEncoder(
         val pixels = width.toLong() * height.toLong()
         return when {
             pixels <= 1280L * 720L && fps <= 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel31
+            // 720p60 fits Level 3.2 exactly; asking for more than the stream
+            // needs can make a head unit's decoder refuse or struggle.
+            pixels <= 1280L * 720L -> MediaCodecInfo.CodecProfileLevel.AVCLevel32
             pixels <= 1920L * 1080L && fps <= 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
             else -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
         }

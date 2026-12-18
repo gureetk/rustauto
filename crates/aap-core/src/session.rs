@@ -640,6 +640,8 @@ pub struct Session {
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
+    /// When the head unit last sent anything other than a `PING_RESPONSE`.
+    last_heard_at: Option<Instant>,
     shutdown_deadline: Option<Instant>,
     night: Option<bool>,
 }
@@ -674,6 +676,7 @@ impl Session {
             ready_at: None,
             next_ping_at: None,
             pending_ping: None,
+            last_heard_at: None,
             shutdown_deadline: None,
             night: None,
         }
@@ -876,6 +879,11 @@ impl Session {
             SessionState::OpeningChannels => self.on_message_opening_channels(msg, now),
             SessionState::Ready => {
                 let channel = msg.channel;
+                let is_pong = channel == CONTROL_CHANNEL_ID
+                    && peek_msg_id(&msg.payload).ok() == Some(msg_id::PING_RESPONSE);
+                if !is_pong {
+                    self.last_heard_at = Some(now);
+                }
                 match self.on_message_ready(msg, now) {
                     // Once projecting, one odd message from the head unit must
                     // not end the session: the car keeps showing the last
@@ -1533,7 +1541,21 @@ impl Session {
         match self.state {
             SessionState::Ready => {
                 if let Some(pending) = self.pending_ping {
-                    if now >= pending.deadline {
+                    let heard_recently = self.last_heard_at.is_some_and(|heard| {
+                        now.saturating_duration_since(heard) < self.config.ping_timeout
+                    });
+                    if now >= pending.deadline && heard_recently {
+                        // The head unit is still talking (its own pings, video
+                        // ACKs) but didn't answer ours, or answered with a
+                        // timestamp we don't recognise. It's alive, so ping
+                        // again rather than end a working session.
+                        tracing::warn!(
+                            timestamp = pending.timestamp,
+                            "no PING_RESPONSE in time but the head unit is still sending; pinging again"
+                        );
+                        self.pending_ping = None;
+                        self.next_ping_at = Some(now);
+                    } else if now >= pending.deadline {
                         self.close_with(CloseCause::PingTimeout, &mut outputs);
                     }
                 } else if self.next_ping_at.is_some_and(|next| now >= next) {
