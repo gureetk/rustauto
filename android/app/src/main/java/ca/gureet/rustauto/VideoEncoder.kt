@@ -277,7 +277,7 @@ class VideoEncoder(
                 MediaFormat.KEY_COLOR_FORMAT,
                 MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
             )
-            setInteger(MediaFormat.KEY_BIT_RATE, TARGET_BITRATE_BPS)
+            setInteger(MediaFormat.KEY_BIT_RATE, chooseBitrate(config.width, config.height, config.fps))
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_I_FRAME_INTERVAL_SECS)
             // Baseline has no B-frames; also set KEY_MAX_B_FRAMES = 0 explicitly (API 29+).
@@ -296,16 +296,30 @@ class VideoEncoder(
         }
     }
 
+    /**
+     * The lowest H.264 level that fits the stream, so a head unit's decoder
+     * is never asked for more than it needs. Levels are limited by
+     * macroblocks per frame and per second (ITU-T H.264 Table A-1).
+     */
     private fun chooseAvcLevel(width: Int, height: Int, fps: Int): Int {
-        val pixels = width.toLong() * height.toLong()
+        val mbs = ((width + 15) / 16).toLong() * ((height + 15) / 16).toLong()
+        val mbps = mbs * fps
         return when {
-            pixels <= 1280L * 720L && fps <= 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel31
-            // 720p60 fits Level 3.2 exactly; asking for more than the stream
-            // needs can make a head unit's decoder refuse or struggle.
-            pixels <= 1280L * 720L -> MediaCodecInfo.CodecProfileLevel.AVCLevel32
-            pixels <= 1920L * 1080L && fps <= 30 -> MediaCodecInfo.CodecProfileLevel.AVCLevel4
-            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel42
+            mbs <= 3_600 && mbps <= 108_000 -> MediaCodecInfo.CodecProfileLevel.AVCLevel31 // 720p30
+            mbs <= 5_120 && mbps <= 216_000 -> MediaCodecInfo.CodecProfileLevel.AVCLevel32 // 720p60
+            mbs <= 8_192 && mbps <= 245_760 -> MediaCodecInfo.CodecProfileLevel.AVCLevel4 // 1080p30
+            mbs <= 8_704 && mbps <= 522_240 -> MediaCodecInfo.CodecProfileLevel.AVCLevel42 // 1080p60
+            mbs <= 22_080 && mbps <= 589_824 -> MediaCodecInfo.CodecProfileLevel.AVCLevel5 // 1440p30
+            mbs <= 36_864 && mbps <= 983_040 -> MediaCodecInfo.CodecProfileLevel.AVCLevel51 // 2160p30
+            else -> MediaCodecInfo.CodecProfileLevel.AVCLevel52 // 2160p60
         }
+    }
+
+    /** About 4 Mbit/s at 720p30, scaled with pixels per second and capped. */
+    private fun chooseBitrate(width: Int, height: Int, fps: Int): Int {
+        val perSecond = width.toLong() * height.toLong() * fps
+        val scaled = BASE_BITRATE_BPS * perSecond / (1280L * 720L * 30L)
+        return scaled.coerceIn(BASE_BITRATE_BPS, MAX_BITRATE_BPS).toInt()
     }
 
     private fun requestSyncFrame(codec: MediaCodec) {
@@ -445,7 +459,8 @@ class VideoEncoder(
 
     companion object {
         private const val TAG = "rustauto"
-        private const val TARGET_BITRATE_BPS = 4_000_000
+        private const val BASE_BITRATE_BPS = 4_000_000L
+        private const val MAX_BITRATE_BPS = 10_000_000L
         private const val KEY_I_FRAME_INTERVAL_SECS = 1
         private const val DEQUEUE_TIMEOUT_US = 10_000L
     }

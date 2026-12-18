@@ -515,9 +515,14 @@ impl ChannelType {
     /// this channel type during startup.
     #[must_use]
     pub const fn should_open(&self) -> bool {
-        // Opens every advertised channel except vendor extensions and unknown
-        // descriptors. DHU 2.0 accepted all of them.
-        !matches!(self, Self::VendorExtension { .. } | Self::Unknown { .. })
+        // Opens every advertised channel except vendor extensions, unknown
+        // descriptors, and the Bluetooth and Wi-Fi setup channels. We never
+        // drive pairing or wireless setup, and opening those channels on a
+        // car can start flows on its side that then wait on us forever.
+        !matches!(
+            self,
+            Self::VendorExtension { .. } | Self::Unknown { .. } | Self::Bluetooth | Self::Wifi
+        )
     }
 }
 
