@@ -469,6 +469,35 @@ class TouchMappingTest {
     }
 
     @Test
+    fun theDebugSettingForcesEitherReading() {
+        // A 1280x720 video with 1192x480 shown, and a touch screen the size of the shown area.
+        val touch = TouchMapping().apply {
+            touchWidth = 1192
+            touchHeight = 480
+            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+        }
+        assertFalse(touch.touchesIncludeMargins)
+        touch.mode = TouchMode.FRAME
+        assertTrue(touch.touchesIncludeMargins)
+        // Touches are scaled up to the frame, then lose the margins: the frame's middle is the shown area's.
+        assertEquals(596, touch.mapX(596, 1192))
+        assertEquals(240, touch.mapY(240, 480))
+        // The frame's top-left corner is off the shown area.
+        assertTrue(touch.mapY(0, 480) < 0)
+
+        // A frame-sized touch screen read as the shown area: scaled, not shifted.
+        val frame = TouchMapping().apply {
+            touchWidth = 1280
+            touchHeight = 720
+            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+            mode = TouchMode.SHOWN
+        }
+        assertFalse(frame.touchesIncludeMargins)
+        assertEquals(240, frame.mapY(360, 480))
+        assertEquals(596, frame.mapX(640, 1192))
+    }
+
+    @Test
     fun otherFingersAndUnknownActionsAreIgnored() {
         val touch = TouchMapping()
         assertNull(touch.onTouch(5, 20, 20, 800, 480, ::hit))

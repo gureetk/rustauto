@@ -58,6 +58,7 @@ fn test_config() -> SessionConfig {
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
+        keycodes: Vec::new(),
     }
 }
 
@@ -2405,10 +2406,11 @@ fn touch_body(action: i32, x: u32, y: u32) -> Vec<u8> {
     .encode_to_vec()
 }
 
-#[test]
-fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
+/// Drives a session with [`SessionConfig`] `config` to service discovery,
+/// opens its input channel, and returns the `BINDING_REQUEST` it sends.
+fn input_channel_binding(config: SessionConfig) -> Vec<u8> {
     let now = Instant::now();
-    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let mut session = Session::new(config, test_backend(), new_shared_tls());
     let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, now);
     session
         .handle(
@@ -2462,9 +2464,29 @@ fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
     assert_eq!(binding.channel, CH_INPUT);
     assert_eq!(binding.priority, Priority::Input);
     assert!(binding.flags.encrypted && !binding.flags.control);
+    binding.payload.to_vec()
+}
+
+#[test]
+fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
+    // No keys configured: touches only, every key stays with the car.
     assert_eq!(
-        binding.payload.as_ref(),
-        aap_core::input::binding_request().as_ref()
+        input_channel_binding(test_config()),
+        aap_core::input::binding_request(&[]).as_ref()
+    );
+}
+
+#[test]
+fn unit_wheel_keys_are_bound_where_the_head_unit_has_them() {
+    let config = SessionConfig {
+        keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
+        ..test_config()
+    };
+    // The head unit lists 1, 3, 4, 5, 6, 85, 87 and 88: only the call and
+    // media keys are wheel keys.
+    assert_eq!(
+        input_channel_binding(config),
+        aap_core::input::binding_request(&[5, 6, 85, 87, 88]).as_ref()
     );
 }
 
@@ -2501,6 +2523,47 @@ fn unit_touches_become_events_and_bad_input_never_closes_the_session() {
             .expect("input never errors");
         assert!(out.is_empty(), "0x{id:04x} should be dropped: {out:?}");
     }
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+#[test]
+fn unit_wheel_key_presses_become_events() {
+    use prost::Message as _;
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, now);
+
+    let body = wifi::InputEventIndication {
+        timestamp: 7,
+        disp_channel: None,
+        touch_event: None,
+        button_event: Some(wifi::ButtonEvents {
+            button_events: vec![wifi::ButtonEvent {
+                scan_code: aap_core::input::keycode::MEDIA_NEXT,
+                is_pressed: true,
+                meta: None,
+                long_press: Some(false),
+            }],
+        }),
+        absolute_input_event: None,
+        relative_input_event: None,
+    }
+    .encode_to_vec();
+    let out = session
+        .handle(
+            SessionInput::Message(input_msg(CH_INPUT, 0x8001, &body)),
+            now,
+        )
+        .expect("key");
+    let events = events_only(&out);
+    let [SessionEvent::Keys(keys)] = events.as_slice() else {
+        panic!("expected one key event, got {events:?}");
+    };
+    assert_eq!(keys.keys.len(), 1);
+    assert_eq!(
+        keys.keys.first().map(|k| (k.code, k.down)),
+        Some((87, true))
+    );
     assert_eq!(session.state(), SessionState::Ready);
 }
 

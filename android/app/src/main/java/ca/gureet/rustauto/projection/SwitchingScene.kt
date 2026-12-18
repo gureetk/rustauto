@@ -74,6 +74,10 @@ class SwitchingScene(
         if (!switching) current.onTouch(action, actionIndex, pointers, timeMs)
     }
 
+    override fun onKey(code: Int, down: Boolean, longPress: Boolean) {
+        if (!switching) current.onKey(code, down, longPress)
+    }
+
     override fun onCarNight(night: Boolean) {
         carNight = night
         if (!switching) current.onCarNight(night)

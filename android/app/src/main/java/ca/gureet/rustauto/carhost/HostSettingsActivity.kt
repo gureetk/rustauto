@@ -29,6 +29,7 @@ import androidx.core.view.WindowInsetsCompat
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
+import ca.gureet.rustauto.dashboard.TouchMode
 import ca.gureet.rustauto.theme.ThemeChoice
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
@@ -78,12 +79,15 @@ class HostSettingsActivity : AppCompatActivity() {
 
         addNavigationSection(content)
         addThemeSection(content)
+        addVoiceSection(content)
+        addWheelSection(content)
         addPlayerSection(content)
         addPortraitPlayerSection(content)
         addMessagesSection(content)
         addPhoneSection(content)
         addMediaSection(content)
         addMediaAppsSection(content)
+        addTouchDebugSection(content)
 
         setContentView(root)
     }
@@ -161,6 +165,45 @@ class HostSettingsActivity : AppCompatActivity() {
                 HostSettings.savePlayerOpacity(this, it)
             },
         )
+    }
+
+    private fun addVoiceSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_voice_heading))
+        val available = VoiceAssistant.available(this)
+        content.addView(hint(if (available) R.string.host_settings_voice_hint else R.string.host_settings_voice_unavailable))
+        content.addView(switch(R.string.host_settings_voice_button, available && HostSettings.voiceButton(this)) {
+            HostSettings.saveVoiceButton(this, it)
+        }.apply { isEnabled = available })
+    }
+
+    private fun addWheelSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_wheel_heading))
+        content.addView(hint(R.string.host_settings_wheel_hint))
+        content.addView(switch(R.string.host_settings_wheel_keys, HostSettings.wheelKeys(this)) {
+            HostSettings.saveWheelKeys(this, it)
+        })
+    }
+
+    /** Debugging a car whose taps land in the wrong place. */
+    private fun addTouchDebugSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_touch_heading))
+        content.addView(hint(R.string.host_settings_touch_hint))
+        val group = RadioGroup(this)
+        content.addView(group)
+        val current = HostSettings.touchMode(this)
+        val choices = listOf(
+            TouchMode.AUTO to R.string.host_settings_touch_auto,
+            TouchMode.SHOWN to R.string.host_settings_touch_shown,
+            TouchMode.FRAME to R.string.host_settings_touch_frame,
+        )
+        for ((mode, label) in choices) {
+            group.addView(option(getString(label), checked = mode == current, enabled = true) {
+                HostSettings.saveTouchMode(this, mode)
+            })
+        }
+        content.addView(switch(R.string.host_settings_show_touches, HostSettings.showTouches(this)) {
+            HostSettings.saveShowTouches(this, it)
+        })
     }
 
     private fun addPlayerSection(content: LinearLayout) {

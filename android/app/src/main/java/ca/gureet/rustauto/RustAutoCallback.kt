@@ -23,6 +23,13 @@ interface RustAutoCallback {
     fun onTouch(action: Int, actionIndex: Int, pointers: IntArray)
 
     /**
+     * A steering wheel key the session bound went down ([down]) or up:
+     * [code] is its Android `KeyEvent` key code. [longPress] is the head
+     * unit saying it's being held.
+     */
+    fun onKey(code: Int, down: Boolean, longPress: Boolean)
+
+    /**
      * The car switched between day and night ([night] true), from its light
      * sensor or headlights, or reported it for the first time. Head units
      * that don't report night mode never call this.
