@@ -49,7 +49,10 @@ enum class Control {
     /** Rail: switch between split and full screen. */
     TOGGLE,
 
-    /** Rail: show the car's own screen. */
+    /** Rail: open the app launcher (a grid of the maps and music apps), or close it. */
+    APPS,
+
+    /** Show the car's own screen (a tile in the app launcher). */
     EXIT,
     PREVIOUS,
     PLAY_PAUSE,
@@ -633,7 +636,7 @@ data class DashboardLayout(
             val gap = px(RAIL_GAP_DP)
             val pad = px(RAIL_PADDING_DP)
             val start = mutableListOf(Control.MAPS, Control.MUSIC, Control.MESSAGES)
-            val end = listOf(Control.TOGGLE, Control.EXIT)
+            val end = listOf(Control.TOGGLE, Control.APPS)
 
             val length = if (portrait) rail.width else rail.height
             val clockLength = if (portrait) px(CLOCK_WIDTH_PORTRAIT_DP) else px(CLOCK_DP)
