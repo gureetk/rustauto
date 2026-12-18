@@ -24,6 +24,9 @@ import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.media.MediaApps
+import ca.gureet.rustauto.messages.MessageSettings
+import ca.gureet.rustauto.messages.MessagingApp
+import ca.gureet.rustauto.messages.MessagingApps
 import ca.gureet.rustauto.phone.PhoneIcon
 import ca.gureet.rustauto.theme.AppIcons
 import ca.gureet.rustauto.theme.CarTheme
@@ -39,11 +42,18 @@ import kotlin.math.roundToInt
 
 /**
  * The app launcher: a grid of the phone's car apps (navigation apps first),
- * the phone, the media apps, and the car's own screen, opened from the
- * rail's apps button. Picking a car app switches the session's map to it,
- * picking a media app opens it on the media screen, and the phone tile opens
- * the phone screen ([onPick] does each, given the tile's icon so the screen
- * can grow out of it).
+ * the phone, the messaging apps, the media apps, and the car's own screen,
+ * opened from the rail's apps button. Picking a car app switches the
+ * session's map to it, picking a media app opens it on the media screen, a
+ * messaging app opens its conversations in the message panel, and the phone
+ * tile opens the phone screen ([onPick] does each, given the tile's icon so
+ * the screen can grow out of it). A messaging app's tile shows how many of
+ * its conversations are unread ([unread]).
+ *
+ * Finding the messaging apps reads every installed app's metadata, so it
+ * runs on a background thread when the launcher is made and each time it
+ * opens; the grid shows the last list found, and takes a new one in if the
+ * apps changed.
  *
  * A grid with more apps than fit scrolls, and flings, under one finger
  * ([DragScroll]).
@@ -60,6 +70,10 @@ class AppLauncher(
     private val scroller = DragScroll()
     private val hasPhone = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
     private var entries: List<LauncherEntry> = emptyList()
+    private var carEntries: List<LauncherEntry.CarApp> = emptyList()
+    private var mediaEntries: List<LauncherEntry.MediaApp> = emptyList()
+    private var messagingApps: List<MessagingApp> = emptyList()
+    private var findingMessagingApps = false
     private var area: PixelRect? = null
     private var density = 1f
     private var uiScale = 1f
@@ -92,6 +106,18 @@ class AppLauncher(
     /** A call is on: the phone tile gets the ring. */
     var inCall = false
 
+    /** Unread conversations per messaging app, for the tiles' badges. */
+    var unread: Map<String, Int> = emptyMap()
+        set(value) {
+            if (value == field) return
+            field = value
+            render()
+        }
+
+    init {
+        findMessagingApps()
+    }
+
     /**
      * Opens the grid, growing out of [from] (the rail's apps button); reads
      * the package manager for the apps installed now.
@@ -100,21 +126,57 @@ class AppLauncher(
         isOpen = true
         currentCarApp = carApp
         currentMedia = mediaApp
-        val car = CarApps.installed(context).map { LauncherEntry.CarApp(it.component, it.label) }
-        val media = MediaApps.find(context).map { LauncherEntry.MediaApp(it.packageName, it.label) }
-        entries = buildList {
-            addAll(car)
-            if (hasPhone) add(LauncherEntry.Phone(PHONE_LABEL))
-            addAll(media)
-            add(LauncherEntry.CarScreen(CAR_SCREEN_LABEL))
-        }
+        carEntries = CarApps.installed(context).map { LauncherEntry.CarApp(it.component, it.label) }
+        mediaEntries = MediaApps.find(context).map { LauncherEntry.MediaApp(it.packageName, it.label) }
+        entries = buildEntries()
         pressed = null
         scroller.reset()
         main.removeCallbacks(flingStep)
         openedAt = SystemClock.uptimeMillis()
         painter.openFrom(from)
-        Log.i(TAG, "launcher: open, ${car.size} car apps, ${media.size} media apps${if (hasPhone) ", phone" else ""}")
+        Log.i(
+            TAG,
+            "launcher: open, ${carEntries.size} car apps, ${entries.count { it is LauncherEntry.MessagingApp }} messaging apps, " +
+                "${mediaEntries.size} media apps${if (hasPhone) ", phone" else ""}",
+        )
         relayout()
+        // An app installed, or seen posting a message, since the last look.
+        findMessagingApps()
+    }
+
+    private fun buildEntries(): List<LauncherEntry> = LauncherEntry.list(
+        car = carEntries,
+        phone = if (hasPhone) LauncherEntry.Phone(PHONE_LABEL) else null,
+        messaging = messagingApps.map { LauncherEntry.MessagingApp(it.packageName, it.label) },
+        media = mediaEntries,
+        muted = MessageSettings.mutedApps(context),
+        carScreen = LauncherEntry.CarScreen(CAR_SCREEN_LABEL),
+    )
+
+    /** Looks for the messaging apps on a background thread; the grid takes the result in if it's open. */
+    private fun findMessagingApps() {
+        if (findingMessagingApps) return
+        findingMessagingApps = true
+        val appContext = context.applicationContext
+        Thread({
+            val found = try {
+                MessagingApps.find(appContext)
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "launcher: couldn't look for messaging apps", e)
+                null
+            }
+            main.post {
+                findingMessagingApps = false
+                if (found == null || found == messagingApps) return@post
+                messagingApps = found
+                Log.i(TAG, "launcher: ${found.size} messaging apps")
+                if (!isOpen) return@post
+                // Tiles move: a finger on one lets go of it.
+                pressed = null
+                entries = buildEntries()
+                relayout()
+            }
+        }, "rustauto-messaging-apps").start()
     }
 
     /** Puts the grid away: shrinking back, or, with [forApp], growing as the app it opened takes over. */
@@ -219,6 +281,13 @@ class AppLauncher(
                     icons.circle(entry.packageName, iconSize),
                     current = entry.packageName == currentMedia,
                 )
+                is LauncherEntry.MessagingApp -> LauncherPainter.Tile(
+                    tile,
+                    entry.label,
+                    icons.circle(entry.packageName, iconSize),
+                    current = false,
+                    badge = unread[entry.packageName] ?: 0,
+                )
                 is LauncherEntry.Phone -> LauncherPainter.Tile(tile, entry.label, null, current = inCall, glyph = LauncherPainter.Glyph.PHONE)
                 is LauncherEntry.CarScreen -> LauncherPainter.Tile(tile, entry.label, null, current = false, glyph = LauncherPainter.Glyph.CAR_SCREEN)
             }
@@ -253,6 +322,8 @@ class LauncherPainter : CanvasLayer.Painter {
         val icon: Bitmap?,
         val current: Boolean,
         val glyph: Glyph = Glyph.INITIAL,
+        /** Unread conversations, shown on the icon's corner when there are any. */
+        val badge: Int = 0,
     )
 
     data class Frame(
@@ -286,6 +357,10 @@ class LauncherPainter : CanvasLayer.Painter {
         strokeJoin = Paint.Join.ROUND
     }
     private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
     private val path = Path()
     private val rect = RectF()
 
@@ -426,6 +501,7 @@ class LauncherPainter : CanvasLayer.Painter {
             ring.strokeWidth = 3f * u
             canvas.drawCircle(cx, cy, radius + 5f * u, ring)
         }
+        if (t.badge > 0) drawBadge(canvas, t.badge, cx, cy, radius, theme, u, appear)
         canvas.restore()
         labelPaint.color = scaleAlpha(theme.onSurface, appear)
         val width = s.label.width.toFloat()
@@ -464,6 +540,29 @@ class LauncherPainter : CanvasLayer.Painter {
         fill.color = scaleAlpha(theme.onSurfaceVariant, 0.5f)
         rect.set(x - 2f * u, top, x + 2f * u, top + thumb)
         canvas.drawRoundRect(rect, 2f * u, 2f * u, fill)
+    }
+
+    /**
+     * The rail's unread badge on the icon's top right corner, with a ring of
+     * the card's colour so it stands off the icon.
+     */
+    private fun drawBadge(canvas: Canvas, count: Int, cx: Float, cy: Float, radius: Float, theme: CarTheme, u: Float, appear: Float) {
+        val label = if (count > 9) "9+" else count.toString()
+        badgePaint.textSize = 14f * u
+        val height = 24f * u
+        val width = max(height, badgePaint.measureText(label) + 12f * u)
+        // Its centre on the circle, at 45 degrees.
+        val bx = cx + radius * 0.71f
+        val by = cy - radius * 0.71f
+        val edge = 2.5f * u
+        rect.set(bx - width / 2f - edge, by - height / 2f - edge, bx + width / 2f + edge, by + height / 2f + edge)
+        fill.color = scaleAlpha(theme.surface or (0xFF shl 24), appear)
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fill)
+        rect.inset(edge, edge)
+        fill.color = scaleAlpha(theme.error, appear)
+        canvas.drawRoundRect(rect, height / 2f, height / 2f, fill)
+        badgePaint.color = scaleAlpha(theme.onError, appear)
+        canvas.drawText(label, bx, by - (badgePaint.ascent() + badgePaint.descent()) / 2f, badgePaint)
     }
 
     private fun drawInitial(canvas: Canvas, label: String, cx: Float, cy: Float, radius: Float, color: Int) {

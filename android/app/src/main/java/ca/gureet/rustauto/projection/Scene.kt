@@ -147,8 +147,9 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * button again, the navigation button or the split/full toggle closes it.
  *
  * The rail's apps button opens the app launcher ([AppLauncher]) in the same
- * place: the car apps, the phone, the media apps and the car's own screen.
- * A media app or the phone opens out of its tile. The phone screen
+ * place: the car apps, the phone, the messaging apps, the media apps and the
+ * car's own screen. A media app, the phone or a messaging app's
+ * conversations (in the message panel) open out of the tile. The phone screen
  * ([PhoneScreen]) also opens from the rail's clock, and by itself when a
  * call rings; while a call is on with the phone screen closed, the clock
  * becomes a green call chip that opens it again.
@@ -640,6 +641,7 @@ class CarAppScene(
         closePhoneScreen()
         launcher.theme = theme
         launcher.inCall = phoneScreen.inCall
+        launcher.unread = messages.unreadByApp
         val button = layout?.railButtons?.firstOrNull { it.control == Control.APPS }?.rect
         launcher.open(app.component, nowPlaying?.packageName ?: HostSettings.mediaApp(context), from = button)
         launcherLayer?.visible = true
@@ -654,7 +656,7 @@ class CarAppScene(
         relayout()
     }
 
-    /** Opens what the launcher's tile stands for; the media and phone screens grow out of the tile's [icon]. */
+    /** Opens what the launcher's tile stands for; the screen or panel it opens grows out of the tile's [icon]. */
     private fun launch(entry: LauncherEntry, icon: PixelRect?) {
         when (entry) {
             is LauncherEntry.CarApp -> {
@@ -674,6 +676,11 @@ class CarAppScene(
             is LauncherEntry.Phone -> {
                 closeLauncher(forApp = true)
                 openPhoneScreen(from = icon)
+            }
+            is LauncherEntry.MessagingApp -> {
+                closeLauncher(forApp = true)
+                panelPainter.openFrom(icon)
+                messages.openApp(entry.packageName, entry.label)
             }
             is LauncherEntry.CarScreen -> {
                 closeLauncher()
@@ -854,6 +861,7 @@ class CarAppScene(
         mediaScreen.render()
         launcher.theme = theme
         launcher.inCall = phoneScreen.inCall
+        if (launcher.isOpen) launcher.unread = messages.unreadByApp
         launcher.render()
         phoneScreen.theme = theme
         phoneScreen.render()

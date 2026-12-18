@@ -17,8 +17,39 @@ sealed interface LauncherEntry {
     /** rustauto's phone screen: the call, recents, contacts and a keypad. */
     data class Phone(override val label: String) : LauncherEntry
 
+    /** A messaging app: its conversations open in the message panel. */
+    data class MessagingApp(val packageName: String, override val label: String) : LauncherEntry
+
     /** The car's own screen. */
     data class CarScreen(override val label: String) : LauncherEntry
+
+    companion object {
+        /**
+         * The launcher's tiles in order: the car apps, the phone (on a phone
+         * that makes calls), the messaging apps but the ones turned off in
+         * the settings ([muted]), the media apps, and the car's screen. An
+         * app that's also a car or media app keeps only that tile.
+         */
+        fun list(
+            car: List<CarApp>,
+            phone: Phone?,
+            messaging: List<MessagingApp>,
+            media: List<MediaApp>,
+            muted: Set<String>,
+            carScreen: CarScreen,
+        ): List<LauncherEntry> {
+            val taken = HashSet<String>()
+            car.mapTo(taken) { it.component.packageName }
+            media.mapTo(taken) { it.packageName }
+            return buildList {
+                addAll(car)
+                if (phone != null) add(phone)
+                messaging.filterTo(this) { it.packageName !in muted && it.packageName !in taken }
+                addAll(media)
+                add(carScreen)
+            }
+        }
+    }
 }
 
 /** A tile in the launcher's grid: [icon] is the round icon, [label] the name under it. */

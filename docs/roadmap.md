@@ -275,10 +275,11 @@ night themes that follow the car, and motion that's cheap to draw. See
       repaints only its own line.
 - [ ] Motion still to do: the split/full switch, the turn card changing,
       and a stagger as the widgets appear.
-- [x] An app launcher behind the rail's apps button (car apps, Phone, media
-      apps, the car's own screen) that grows out of the button with its
-      tiles coming in one after another, scrolls and flings, and opens a
-      media app or the phone out of the tile.
+- [x] An app launcher behind the rail's apps button (car apps, Phone,
+      messaging apps with unread badges, media apps, the car's own screen)
+      that grows out of the button with its tiles coming in one after
+      another, scrolls and flings, and opens a media app, the phone or a
+      messaging app's conversations out of the tile.
 - [x] A phone screen: the call (answer, decline, mute, keypad, end), recents,
       contacts and a keypad, opening by itself for calls, with a call chip
       on the rail's clock while it's closed.

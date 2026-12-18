@@ -309,12 +309,12 @@ class MessageLayoutTest {
 
     @Test
     fun inboxRowsFitThePanel() {
-        val l = MessageLayout.compute(dashboard(), MessageView.Inbox, rows = 12)
+        val l = MessageLayout.compute(dashboard(), MessageView.Inbox(), rows = 12)
         val rows = l.targets.filter { it.first is MessageTarget.Row }
         assertTrue(rows.isNotEmpty() && rows.size < 12)
         assertNotNull(l.rectOf(MessageTarget.MarkAllRead))
         assertTargetsApart(l)
-        val empty = MessageLayout.compute(dashboard(), MessageView.Inbox, rows = 0)
+        val empty = MessageLayout.compute(dashboard(), MessageView.Inbox(), rows = 0)
         assertNull(empty.rectOf(MessageTarget.MarkAllRead))
     }
 
