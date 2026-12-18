@@ -499,8 +499,8 @@ class CarAppScene(
             )
             TouchOwner.PHONE -> phoneScreen.onTouch(
                 action,
-                TouchMapping.scale(rawX, touch.touchWidth, current.width),
-                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                touch.mapX(rawX, current.width),
+                touch.mapY(rawY, current.height),
                 timeMs,
             )
             TouchOwner.CLOCK -> if (action == TouchMapping.ACTION_RELEASE) togglePhoneScreen()
@@ -512,8 +512,8 @@ class CarAppScene(
             TouchOwner.MAP -> onMapTouch(action, actionIndex, fingers(pointers, current), timeMs)
             TouchOwner.LAUNCHER -> launcher.onTouch(
                 action,
-                TouchMapping.scale(rawX, touch.touchWidth, current.width),
-                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                touch.mapX(rawX, current.width),
+                touch.mapY(rawY, current.height),
                 timeMs,
             )
             TouchOwner.NONE -> Unit
