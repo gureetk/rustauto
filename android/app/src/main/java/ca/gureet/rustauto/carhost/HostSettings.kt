@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
+import ca.gureet.rustauto.dashboard.TouchMode
 import ca.gureet.rustauto.theme.ThemeChoice
 
 /** What the car screen shows during a session. */
@@ -42,6 +43,9 @@ object HostSettings {
     const val MIN_OPACITY_PERCENT = 30
     const val MAX_OPACITY_PERCENT = 100
     private const val KEY_VOICE = "voice_button"
+    private const val KEY_WHEEL_KEYS = "wheel_keys"
+    private const val KEY_TOUCH_MODE = "touch_mode"
+    private const val KEY_SHOW_TOUCHES = "show_touches"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -118,6 +122,32 @@ object HostSettings {
 
     fun saveVoiceButton(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_VOICE, on).apply()
+    }
+
+    /**
+     * Whether the car's steering wheel media, call and voice keys come to
+     * rustauto (on) or stay with the car (off, where media keys go over
+     * Bluetooth). Read when the car connects.
+     */
+    fun wheelKeys(context: Context): Boolean = prefs(context).getBoolean(KEY_WHEEL_KEYS, true)
+
+    fun saveWheelKeys(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_WHEEL_KEYS, on).apply()
+    }
+
+    /** Debugging: how to read the car's touch coordinates. Read on every touch, so it applies at once. */
+    fun touchMode(context: Context): TouchMode =
+        enumOrNull<TouchMode>(prefs(context).getString(KEY_TOUCH_MODE, null)) ?: TouchMode.AUTO
+
+    fun saveTouchMode(context: Context, mode: TouchMode) {
+        prefs(context).edit().putString(KEY_TOUCH_MODE, mode.name).apply()
+    }
+
+    /** Debugging: mark where each touch lands on the car screen. Read when the car connects. */
+    fun showTouches(context: Context): Boolean = prefs(context).getBoolean(KEY_SHOW_TOUCHES, false)
+
+    fun saveShowTouches(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_TOUCHES, on).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */

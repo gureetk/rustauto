@@ -23,7 +23,7 @@ use crate::av::{self, AvMessage};
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
-use crate::input::{self, InputMessage, TouchInput};
+use crate::input::{self, InputMessage, KeyInput, TouchInput};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
@@ -71,6 +71,11 @@ pub struct SessionConfig {
     pub ping_timeout: Duration,
     /// Maximum time to wait for a `SHUTDOWN_RESPONSE` after phone-initiated shutdown.
     pub shutdown_timeout: Duration,
+    /// Hardware keys (Android key codes) to ask the head unit for, such as
+    /// [`input::WHEEL_KEYCODES`]. Only the ones its input channel lists are
+    /// bound ([`input::keys_to_bind`]); empty binds none, leaving every key
+    /// with the car.
+    pub keycodes: Vec<u32>,
 }
 
 impl Default for SessionConfig {
@@ -83,6 +88,7 @@ impl Default for SessionConfig {
             ping_interval: DEFAULT_PING_INTERVAL,
             ping_timeout: DEFAULT_PING_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
+            keycodes: Vec::new(),
         }
     }
 }
@@ -299,6 +305,8 @@ pub enum SessionEvent {
     /// A touch on the head unit's screen, in its touch screen's coordinates
     /// ([`HeadUnitInfo::touch_screen`]).
     Touch(TouchInput),
+    /// Presses of the hardware keys bound with [`SessionConfig::keycodes`].
+    Keys(KeyInput),
     /// The car switched between day and night (its light sensor or
     /// headlights), or reported it for the first time. Sent only when the
     /// value changes.
@@ -546,6 +554,8 @@ pub struct ChannelInfo {
     pub video_configs: Vec<VideoConfigInfo>,
     /// Touch screen size advertised on an input channel, if it has one.
     pub touch_screen: Option<TouchScreenSize>,
+    /// Hardware keys (Android key codes) advertised on an input channel.
+    pub keycodes: Vec<u32>,
     /// Sensors advertised on a sensor channel (empty for other channels).
     pub sensors: Vec<SensorKind>,
 }
@@ -597,6 +607,16 @@ impl HeadUnitInfo {
         self.channels
             .iter()
             .find(|ch| matches!(ch.kind, ChannelType::Video))
+    }
+
+    /// Returns the hardware keys (Android key codes) of every input channel.
+    #[must_use]
+    pub fn keycodes(&self) -> Vec<u32> {
+        self.channels
+            .iter()
+            .filter(|ch| matches!(ch.kind, ChannelType::Input))
+            .flat_map(|ch| ch.keycodes.iter().copied())
+            .collect()
     }
 
     /// Returns the touch screen size of the first input channel that has one.
@@ -802,6 +822,16 @@ impl Session {
     }
 
     /// Whether the head unit advertised `kind` on sensor channel `channel`.
+    /// The configured keys that input channel `channel` lists.
+    fn keys_to_bind(&self, channel: u8) -> Vec<u32> {
+        let supported = self
+            .head_unit
+            .as_ref()
+            .and_then(|hu| hu.channels.iter().find(|ch| ch.id == channel))
+            .map_or(&[][..], |ch| ch.keycodes.as_slice());
+        input::keys_to_bind(supported, &self.config.keycodes)
+    }
+
     fn advertises_sensor(&self, channel: u8, kind: SensorKind) -> bool {
         self.head_unit.as_ref().is_some_and(|hu| {
             hu.channels
@@ -862,9 +892,14 @@ impl Session {
             Ok(InputMessage::Touch(touch)) => {
                 vec![SessionOutput::Event(SessionEvent::Touch(touch))]
             }
-            Ok(InputMessage::Buttons { keys }) => {
-                tracing::debug!(channel, keys, "ignoring button events (no keys bound)");
-                Vec::new()
+            Ok(InputMessage::Keys(keys)) => {
+                if keys.other > 0 {
+                    tracing::debug!(channel, events = keys.other, "ignoring knob events");
+                }
+                if keys.keys.is_empty() {
+                    return Vec::new();
+                }
+                vec![SessionOutput::Event(SessionEvent::Keys(keys))]
             }
             Ok(InputMessage::BindingResponse { status }) => {
                 if status == wifi::status::Enum::Ok as i32 {
@@ -1337,11 +1372,15 @@ impl Session {
                         channel: msg.channel,
                     }));
                     if is_input {
+                        let keys = self.keys_to_bind(msg.channel);
+                        if !keys.is_empty() {
+                            tracing::info!(channel = msg.channel, ?keys, "binding the car's keys");
+                        }
                         outputs.push(SessionOutput::Send(OutgoingMessage {
                             channel: msg.channel,
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Input,
-                            payload: input::binding_request(),
+                            payload: input::binding_request(&keys),
                         }));
                     }
                     if is_sensor && self.advertises_sensor(msg.channel, SensorKind::Night) {
@@ -1891,6 +1930,11 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
             kind,
             video_configs,
             touch_screen,
+            keycodes: desc
+                .input_channel
+                .as_ref()
+                .map(|input| input.supported_keycodes.clone())
+                .unwrap_or_default(),
             sensors: desc
                 .sensor_channel
                 .as_ref()

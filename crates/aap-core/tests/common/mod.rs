@@ -357,7 +357,7 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                 sensor_channel: None,
                 av_channel: None,
                 input_channel: Some(wifi::InputChannel {
-                    supported_keycodes: vec![1, 3, 4],
+                    supported_keycodes: vec![1, 3, 4, 5, 6, 85, 87, 88],
                     touch_screen_config: Some(wifi::TouchConfig {
                         width: 1280,
                         height: 720,

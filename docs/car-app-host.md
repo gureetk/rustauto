@@ -225,12 +225,31 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   and sends Previous, Play/Pause and Next through its `TransportControls`. Art is
   scaled to at most 320 px once per track. Without access, the panel says
   where to allow it.
-- Touch: the head unit's input channel is opened with an empty key binding,
-  so steering wheel buttons stay with Bluetooth. Touch events go from Rust to
-  `Scene.onTouch()`. `TouchMapping` scales them from the head unit's touch
-  screen size (from service discovery) to the visible area. A tap is a press
-  and a release on the same button, with 8 dp of slop. Everything else was
-  ignored until Milestone 5 (below) sent touches on the app's screen to it.
+- Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
+  scales them from the head unit's touch screen size (from service
+  discovery) to the visible area, or, when the touch screen is exactly the
+  video frame's size, shifts them by the margins. The phone's settings have
+  a Touch debugging section that forces either reading (Shown area or Full
+  video resolution) from the next touch, and can mark each touch on the car
+  screen (`TouchMarker`, its own layer at `Z_DEBUG`) with the car's raw
+  coordinates and where they landed; each press is logged as
+  `touch: car x,y -> x,y (mode: reading)`. A tap is a press and a release on
+  the same button, with 8 dp of slop. Everything else was ignored until
+  Milestone 5 (below) sent touches on the app's screen to it.
+- Steering wheel buttons: with the setting on (the default), the session
+  binds the wheel keys the head unit lists in its input channel's
+  `supported_keycodes` (`input::WHEEL_KEYCODES`: call, end call, headset
+  hook, search, voice assist and the media keys; never the rotary knob or
+  the D-pad). The head unit then sends their presses over USB instead of
+  handling them itself: `SessionEvent::Keys`, `RustAutoCallback.onKey()`,
+  `Scene.onKey()`. `WheelKeys` turns each press into one action, on the way
+  down: the media keys drive the music app playing (`MediaWatcher`), Call
+  answers a ringing call or opens the phone screen, End call hangs up or
+  declines, and Search or Voice assist opens the phone's assistant
+  (`VoiceAssistant`). Log: `head unit keys: [...]` at discovery, `binding the
+  car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
+  With the setting off, no keys are bound and they stay with the car (media
+  keys over Bluetooth).
 - Day and night: when the head unit's sensor channel advertises `NIGHT_DATA`,
   the phone sends a `SENSOR_START_REQUEST` for it as the channel opens. Night
   mode readings (`SensorEventIndication.night_mode`, from the car's light

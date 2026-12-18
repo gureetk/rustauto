@@ -8,6 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.format.DateFormat
 import android.util.Log
+import android.view.KeyEvent
 import ca.gureet.rustauto.carhost.CarAppBridge
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
@@ -26,6 +27,7 @@ import ca.gureet.rustauto.dashboard.DashboardPainter
 import ca.gureet.rustauto.dashboard.PhoneStatus
 import ca.gureet.rustauto.dashboard.RailIcons
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.dashboard.TouchMarker
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaWatcher
 import ca.gureet.rustauto.media.NowPlaying
@@ -38,6 +40,7 @@ import ca.gureet.rustauto.messages.MessagePainter
 import ca.gureet.rustauto.messages.MessageScreen
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.OverlayParts
+import ca.gureet.rustauto.phone.CallCenter
 import ca.gureet.rustauto.phone.PhonePainter
 import ca.gureet.rustauto.phone.PhoneScreen
 import ca.gureet.rustauto.template.CarScreen
@@ -74,6 +77,9 @@ interface Scene {
 
     /** The car reported day ([night] false) or night, from its light sensor or headlights. */
     fun onCarNight(night: Boolean) {}
+
+    /** A steering wheel key went down or up ([ca.gureet.rustauto.RustAutoCallback.onKey]). */
+    fun onKey(code: Int, down: Boolean, longPress: Boolean) {}
 
     /**
      * The session is ending. Tell whoever draws to stop; [onStopped] runs on
@@ -232,6 +238,9 @@ class CarAppScene(
     private val statusReader = PhoneStatusReader(context)
     private var phoneStatus: PhoneStatus? = null
     private val touch = TouchMapping()
+    /** Debugging: a marker where each touch lands, when the setting is on. */
+    private val touchMarker = if (HostSettings.showTouches(context)) TouchMarker() else null
+    private var touchMarkerLayer: CanvasLayer? = null
     private var owner = TouchOwner.NONE
     private val mapGestures = MapGestures()
     private val confirmMapTap = Runnable {
@@ -264,6 +273,7 @@ class CarAppScene(
     private var navigation: NavDisplay? = null
     private var nowPlaying: NowPlaying? = null
     private var media: MediaWatcher? = null
+    private val wheelKeys = WheelKeys()
     private var mediaAccess = false
     private var layout: DashboardLayout? = null
     private var bridge: CarAppBridge? = null
@@ -385,6 +395,11 @@ class CarAppScene(
             banner.visible = false
             bannerLayer = banner
             layers.add(banner, LayerStack.Z_MESSAGES)
+            touchMarker?.let { marker ->
+                val markerLayer = CanvasLayer(content.width, content.height, content, marker)
+                touchMarkerLayer = markerLayer
+                layers.add(markerLayer, LayerStack.Z_DEBUG)
+            }
             val newBridge = CarAppBridge(context, app.component, bridgeListener)
             bridge = newBridge
             startMedia()
@@ -412,8 +427,32 @@ class CarAppScene(
             dashboardLayer?.resize(content.width, content.height, content)
             panelLayer?.resize(content.width, content.height, content)
             bannerLayer?.resize(content.width, content.height, content)
+            touchMarkerLayer?.resize(content.width, content.height, content)
             relayout()
             bridge?.setSurface(surfaceLayer.surface, geometry)
+        }
+    }
+
+    /**
+     * The steering wheel's media, call and voice keys ([WheelKeys]), bound
+     * when the setting is on: the music app playing, the phone's call or the
+     * phone screen, and the voice assistant.
+     */
+    override fun onKey(code: Int, down: Boolean, longPress: Boolean) {
+        if (stopped) return
+        val action = wheelKeys.onKey(code, down, CallCenter.current?.state) ?: return
+        Log.i(TAG, "wheel key ${KeyEvent.keyCodeToString(code)}${if (longPress) " (long press)" else ""}: ${action.name.lowercase()}")
+        when (action) {
+            WheelAction.PLAY_PAUSE -> media?.playPause()
+            WheelAction.PLAY -> media?.play()
+            WheelAction.PAUSE -> media?.pause()
+            WheelAction.NEXT -> media?.next()
+            WheelAction.PREVIOUS -> media?.previous()
+            WheelAction.ANSWER -> CallCenter.answer(context)
+            WheelAction.HANG_UP -> CallCenter.hangUp(context)
+            // During a call it shows the call; otherwise it opens and closes the phone screen.
+            WheelAction.PHONE -> if (phoneScreen.inCall) openPhoneScreen() else togglePhoneScreen()
+            WheelAction.VOICE -> VoiceAssistant.launch(context)
         }
     }
 
@@ -452,6 +491,31 @@ class CarAppScene(
         val current = layout ?: return
         val rawX = pointers.getOrNull(1) ?: return
         val rawY = pointers.getOrNull(2) ?: return
+        if (action == TouchMapping.ACTION_PRESS) {
+            // The debug setting applies from the next finger, without reconnecting.
+            val mode = HostSettings.touchMode(context)
+            if (mode != touch.mode) {
+                touch.mode = mode
+                geometry?.let { logTouchMapping(it) }
+            }
+        }
+        touchMarker?.let { marker ->
+            val lifted = action == TouchMapping.ACTION_RELEASE
+            val mark = TouchMarker.Mark(
+                x = touch.mapX(rawX, current.width),
+                y = touch.mapY(rawY, current.height),
+                rawX = rawX,
+                rawY = rawY,
+                how = touchReading(),
+                down = !lifted,
+                unit = current.px(1f),
+                liftedAt = if (lifted) SystemClock.uptimeMillis() else 0L,
+            )
+            if (action == TouchMapping.ACTION_PRESS) {
+                Log.i(TAG, "touch: car ${mark.rawX},${mark.rawY} -> ${mark.x},${mark.y} (${mark.how})")
+            }
+            marker.show(mark)
+        }
         if (action == TouchMapping.ACTION_PRESS) {
             val x = touch.mapX(rawX, current.width)
             val y = touch.mapY(rawY, current.height)
@@ -910,9 +974,15 @@ class CarAppScene(
         val content = geom.content
         Log.i(
             TAG,
-            "touch: head unit ${touch.touchWidth}x${touch.touchHeight} -> visible area ${content.width}x${content.height}" +
-                if (touch.touchesIncludeMargins) " (whole frame: shifting by the margins)" else " (scaling)",
+            "touch: head unit ${touch.touchWidth}x${touch.touchHeight} -> visible area ${content.width}x${content.height} " +
+                "in a ${geom.width}x${geom.height} frame at ${content.left},${content.top} (${touchReading()})",
         )
+    }
+
+    /** How touches are read now, for the log and the debug marker. */
+    private fun touchReading(): String {
+        val how = if (touch.touchesIncludeMargins) "whole frame" else "shown area"
+        return "${touch.mode.name.lowercase()}: $how"
     }
 
     override fun stop(onStopped: () -> Unit) {
@@ -950,6 +1020,7 @@ class CarAppScene(
         dashboardLayer?.let { layers.remove(it) }
         panelLayer?.let { layers.remove(it) }
         bannerLayer?.let { layers.remove(it) }
+        touchMarkerLayer?.let { layers.remove(it) }
     }
 
     override fun release() {
@@ -962,6 +1033,7 @@ class CarAppScene(
         dashboardLayer?.release()
         panelLayer?.release()
         bannerLayer?.release()
+        touchMarkerLayer?.release()
     }
 
     /** Who a finger belongs to, decided where it lands. */

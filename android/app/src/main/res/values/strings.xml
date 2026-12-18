@@ -53,6 +53,15 @@
     <string name="host_settings_voice_hint">Adds a microphone button to the car screen\'s rail that opens this phone\'s voice assistant. Takes effect the next time the car connects.</string>
     <string name="host_settings_voice_unavailable">No voice assistant is installed on this phone, so the button is unavailable.</string>
     <string name="host_settings_voice_button">Voice assistant button</string>
+    <string name="host_settings_wheel_heading">Steering wheel buttons</string>
+    <string name="host_settings_wheel_hint">Play/pause, next and previous control the music app that\'s playing. Call answers a ringing call or opens the phone screen, End call hangs up, and the voice button opens this phone\'s assistant. Turn this off to leave the buttons to the car (media buttons then go over Bluetooth). Takes effect the next time the car connects.</string>
+    <string name="host_settings_wheel_keys">Steering wheel buttons control rustauto</string>
+    <string name="host_settings_touch_heading">Touch debugging</string>
+    <string name="host_settings_touch_hint">For a car whose taps land in the wrong place. The car sends a video size (for example 1280x720) but may show only part of it (for example 480 lines), and its touch coordinates can cover either. Changes apply from the next touch, without reconnecting.</string>
+    <string name="host_settings_touch_auto">Automatic\nThe whole video only when the car\'s touch screen is exactly the video\'s size</string>
+    <string name="host_settings_touch_shown">Shown area\nTouches cover only the part of the video the car shows</string>
+    <string name="host_settings_touch_frame">Full video resolution\nTouches cover the whole video, including the parts the car crops off</string>
+    <string name="host_settings_show_touches">Show touches on the car screen\nA marker where each tap lands, with the car\'s coordinates. Takes effect the next time the car connects.</string>
     <string name="host_settings_player_heading">Mini player in full screen</string>
     <string name="host_settings_player_hint">Where the small music player floats over the map when the map is full screen. Choose Hidden for a car with its own media screen. Split screen always shows the music player (on the right, or along the bottom of a portrait screen).</string>
     <string name="host_settings_player_right">Right</string>

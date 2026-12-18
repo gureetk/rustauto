@@ -21,21 +21,23 @@ object RustAuto {
 
     /**
      * Binds `127.0.0.1:port`, accepts one head-unit TCP connection, and runs an
-     * AAP session.
+     * AAP session. With [wheelKeys] it asks the head unit for its steering
+     * wheel's media, call and voice keys ([RustAutoCallback.onKey]).
      *
      * @return opaque non-zero handle on success, or `0` on failure.
      */
-    external fun nativeStartTcp(port: Int, callback: RustAutoCallback): Long
+    external fun nativeStartTcp(port: Int, wheelKeys: Boolean, callback: RustAutoCallback): Long
 
     /**
      * Takes sole ownership of a detached USB accessory `fd` obtained from
      * `ParcelFileDescriptor.detachFd()` and runs an AAP session over USB.
      *
      * Rust always closes `fd` exactly once (including if startup fails).
+     * [wheelKeys] as for [nativeStartTcp].
      *
      * @return opaque non-zero handle on success, or `0` on failure.
      */
-    external fun nativeStartUsb(fd: Int, callback: RustAutoCallback): Long
+    external fun nativeStartUsb(fd: Int, wheelKeys: Boolean, callback: RustAutoCallback): Long
 
     /**
      * Copies one encoded H.264 access unit (or codec config) once out of a

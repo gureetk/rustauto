@@ -163,6 +163,14 @@ class MediaWatcher(
         }
     }
 
+    fun play() {
+        controller?.transportControls?.play()
+    }
+
+    fun pause() {
+        controller?.transportControls?.pause()
+    }
+
     fun next() {
         controller?.transportControls?.skipToNext()
     }
