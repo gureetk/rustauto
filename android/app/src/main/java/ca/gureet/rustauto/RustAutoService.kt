@@ -159,10 +159,15 @@ class RustAutoService : Service() {
             stopServiceCleanly()
             return
         }
-        if (activeSession != null) {
-            Log.w(TAG, "Ignoring USB attach while another session is active; closing rejected fd")
-            closeDetachedFd(fd)
-            return
+        val stale = activeSession
+        if (stale != null) {
+            // A new accessory connection means the car started over (it
+            // restarts projection after a failure). The old connection is
+            // dead even if its session hasn't noticed yet, so replace it;
+            // turning the new one away would leave the car talking to nobody.
+            Log.w(TAG, "USB attached while a session was active; replacing the old session")
+            activeSession = null
+            teardownSession(stale)
         }
         if (!ensureIdentityLoaded()) {
             closeDetachedFd(fd)

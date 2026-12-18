@@ -2086,6 +2086,56 @@ fn unit_opening_channels_ignores_malformed_and_unencrypted_messages() {
 }
 
 #[test]
+fn unit_audio_channel_open_is_followed_by_a_setup_request() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[]);
+
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_AUDIO,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0,
+        )
+        .expect("audio open response");
+    let sent = sent_messages(&out);
+    let setup = sent.first().expect("audio setup request");
+    assert_eq!(setup.channel, CH_AUDIO);
+    assert!(!setup.flags.control && setup.flags.encrypted);
+    assert!(matches!(
+        aap_core::av::decode(&setup.payload),
+        Ok(aap_core::av::AvMessage::SetupRequest(req))
+            if req.config_index == aap_core::av::media_codec::AUDIO_PCM
+    ));
+
+    // The head unit's answer is ignored without ending the session.
+    let response = aap_core::av::encode(&aap_core::av::AvMessage::SetupResponse(
+        wifi::AvChannelSetupResponse {
+            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+            max_unacked: 1,
+            configs: vec![0],
+        },
+    ));
+    let out = session
+        .handle(
+            SessionInput::Message(Message {
+                channel: CH_AUDIO,
+                flags: MessageFlags::new(false, true),
+                payload: response,
+            }),
+            t0,
+        )
+        .expect("audio setup response");
+    assert!(out.is_empty());
+}
+
+#[test]
 fn unit_goodbye_is_only_offered_once_the_head_unit_can_read_it() {
     let t0 = Instant::now();
     let mut session = Session::new(test_config(), test_backend(), new_shared_tls());

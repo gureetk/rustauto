@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use aap_proto::wifi;
 use bytes::Bytes;
 
+use crate::av::{self, AvMessage};
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
@@ -1329,6 +1330,7 @@ impl Session {
                 let is_video = matches!(tracked.kind, ChannelType::Video);
                 let is_input = matches!(tracked.kind, ChannelType::Input);
                 let is_sensor = matches!(tracked.kind, ChannelType::Sensor);
+                let is_audio = matches!(tracked.kind, ChannelType::Audio { .. });
                 if resp.status == wifi::status::Enum::Ok as i32 {
                     tracked.state = ChannelState::Open;
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelOpened {
@@ -1349,6 +1351,22 @@ impl Session {
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Input,
                             payload: sensor::start_request(SensorKind::Night),
+                        }));
+                    }
+                    if is_audio {
+                        // A phone sets up every audio channel it opens, even
+                        // if it never plays through it, so the head unit is
+                        // not left with a half-open audio sink. rustauto sends
+                        // no audio; the SETUP_RESPONSE is logged and ignored.
+                        outputs.push(SessionOutput::Send(OutgoingMessage {
+                            channel: msg.channel,
+                            flags: MessageFlags::new(false, true),
+                            priority: Priority::Control,
+                            payload: av::encode(&AvMessage::SetupRequest(
+                                wifi::AvChannelSetupRequest {
+                                    config_index: av::media_codec::AUDIO_PCM,
+                                },
+                            )),
                         }));
                     }
                     if is_video && self.video.is_none() {
