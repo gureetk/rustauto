@@ -874,7 +874,27 @@ impl Session {
             SessionState::AwaitingAuthComplete => self.on_message_awaiting_auth_complete(msg),
             SessionState::ServiceDiscovery => self.on_message_service_discovery(msg, now),
             SessionState::OpeningChannels => self.on_message_opening_channels(msg, now),
-            SessionState::Ready => self.on_message_ready(msg, now),
+            SessionState::Ready => {
+                let channel = msg.channel;
+                match self.on_message_ready(msg, now) {
+                    // Once projecting, one odd message from the head unit must
+                    // not end the session: the car keeps showing the last
+                    // frame, gives up on the phone and restarts its projection
+                    // stack. Log it and carry on, as a phone would.
+                    Err(
+                        err
+                        @ (SessionError::UnexpectedMessage { .. } | SessionError::Decode { .. }),
+                    ) => {
+                        tracing::warn!(
+                            channel,
+                            error = %err,
+                            "ignoring a head unit message we can't handle while Ready"
+                        );
+                        Ok(Vec::new())
+                    }
+                    other => other,
+                }
+            }
             SessionState::ShuttingDown => self.on_message_shutting_down(msg),
             SessionState::Closed => {
                 let id = peek_msg_id(&msg.payload)?;

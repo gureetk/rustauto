@@ -21,6 +21,8 @@ import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.projection.Scene
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -142,7 +144,8 @@ class RustAutoService : Service() {
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus,
                 framesSent = 0L,
-                lastError = null,
+                // Keep the previous session's error: when the car restarts
+                // projection after a failure, it's the only clue left.
             )
         }
         updateNotification(stateText)
@@ -197,7 +200,8 @@ class RustAutoService : Service() {
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus,
                 framesSent = 0L,
-                lastError = null,
+                // Keep the previous session's error: when the car restarts
+                // projection after a failure, it's the only clue left.
             )
         }
         updateNotification(stateText)
@@ -366,6 +370,9 @@ class RustAutoService : Service() {
         override fun onClosed(cause: String) {
             // Immediately tell encoder to stop drawing/draining on its own threads.
             session.encoder.onClosed()
+            Log.w(TAG, "Session closed: $cause")
+            val appContext = applicationContext
+            Thread({ LogExport.saveSessionLog(appContext, cause) }, "rustauto-log-save").start()
             mainHandler.post {
                 val current = activeSession
                 if (current != null && current.id == sessionId) {
@@ -376,7 +383,11 @@ class RustAutoService : Service() {
                         it.copy(
                             isRunning = false,
                             sessionState = "Closed",
-                            lastError = if (isNormalLocalStop) it.lastError else cause,
+                            lastError = if (isNormalLocalStop) {
+                                it.lastError
+                            } else {
+                                "${LocalTime.now().format(ERROR_TIME)} $cause"
+                            },
                         )
                     }
                     stopServiceCleanly()
@@ -523,6 +534,7 @@ class RustAutoService : Service() {
 
     companion object {
         private const val TAG = "rustauto"
+        private val ERROR_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
         private const val NOTIFICATION_CHANNEL_ID = "rustauto_session"
         private const val NOTIFICATION_ID = 1001
         private const val FRAME_UI_THROTTLE_MS = 200L
