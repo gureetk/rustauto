@@ -1,0 +1,291 @@
+package ca.gureet.rustauto.phone
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.telecom.Call
+import android.telecom.CallAudioState
+import android.telecom.InCallService
+import android.telecom.TelecomManager
+import android.telephony.PhoneStateListener
+import android.telephony.TelephonyManager
+import android.util.Log
+
+/** What the car screen shows about the phone's call. Holds a number but is never logged. */
+data class CallInfo(
+    val state: CallState,
+    /** The other party's number, if Android tells rustauto (see [CallCenter]). */
+    val number: String?,
+    /** The name the phone's dialer shows, if any; [PhoneBook.nameFor] fills it in otherwise. */
+    val name: String?,
+    /** When the call connected (`SystemClock.elapsedRealtime()`), or null before it does. */
+    val connectedAt: Long?,
+    val muted: Boolean,
+    /** Mute and the in-call keypad need [CarInCallService]; without it only answer and hang up work. */
+    val fullControl: Boolean,
+) {
+    override fun toString(): String = "CallInfo(${state.name.lowercase()}, fullControl=$fullControl)"
+}
+
+enum class CallState { RINGING, DIALING, ACTIVE, ON_HOLD }
+
+/**
+ * The phone's call, from whichever of two sources rustauto has:
+ *
+ * - [CarInCallService], when Android binds it: every call's number and state,
+ *   answer, hang up, mute and touch tones. Android binds a third-party
+ *   in-call service that isn't the default dialer only if the app holds
+ *   `MANAGE_ONGOING_CALLS`, a signature|appop permission the user grants
+ *   once over adb (see the settings screen).
+ * - Otherwise [CallStateWatcher]: ringing, in a call or idle from the
+ *   telephony service (the number only with call log access), answer and
+ *   hang up through [TelecomManager] with `ANSWER_PHONE_CALLS`.
+ *
+ * Calls go through the car's Bluetooth either way; this only drives them.
+ * Main thread only.
+ */
+object CallCenter {
+    private const val TAG = "rustauto"
+    private val listeners = mutableListOf<() -> Unit>()
+
+    internal var service: CarInCallService? = null
+        set(value) {
+            field = value
+            changed()
+        }
+
+    /** The telephony service's view of the call, used while [service] isn't bound. */
+    internal var fallback: CallInfo? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            changed()
+        }
+
+    val current: CallInfo? get() = service?.info() ?: fallback
+
+    val serviceBound: Boolean get() = service != null
+
+    fun addListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
+    internal fun changed() {
+        for (listener in listeners.toList()) listener()
+    }
+
+    fun answer(context: Context) {
+        service?.let { it.answer(); return }
+        withTelecom(context) { it.acceptRingingCall() }
+    }
+
+    fun hangUp(context: Context) {
+        service?.let { it.hangUp(); return }
+        @Suppress("DEPRECATION")
+        withTelecom(context) { it.endCall() }
+    }
+
+    fun setMuted(muted: Boolean) {
+        service?.setMuted(muted)
+    }
+
+    fun tone(digit: Char) {
+        service?.tone(digit)
+    }
+
+    /** Dials [number] through the phone's own dialer and SIM; needs `CALL_PHONE`. */
+    fun call(context: Context, number: String): Boolean {
+        if (number.isBlank()) return false
+        if (!granted(context, Manifest.permission.CALL_PHONE)) {
+            Log.w(TAG, "phone: no permission to place calls")
+            return false
+        }
+        return try {
+            context.getSystemService(TelecomManager::class.java)
+                ?.placeCall(Uri.fromParts("tel", number, null), Bundle())
+            Log.i(TAG, "phone: placing a call")
+            true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "phone: couldn't place the call (${e.javaClass.simpleName})")
+            false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun withTelecom(context: Context, action: (TelecomManager) -> Unit) {
+        if (!granted(context, Manifest.permission.ANSWER_PHONE_CALLS)) {
+            Log.w(TAG, "phone: no permission to answer or end calls")
+            return
+        }
+        try {
+            context.getSystemService(TelecomManager::class.java)?.let(action)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "phone: call action failed (${e.javaClass.simpleName})")
+        }
+    }
+
+    fun granted(context: Context, permission: String): Boolean =
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+}
+
+/**
+ * A non-UI in-call service: Android binds it during calls when rustauto
+ * holds `MANAGE_ONGOING_CALLS` (and never shows anything from it on the
+ * phone; the phone's own dialer still does that).
+ */
+class CarInCallService : InCallService() {
+    private val calls = mutableListOf<Call>()
+    private val connectedAt = mutableMapOf<Call, Long>()
+
+    private val callback = object : Call.Callback() {
+        override fun onStateChanged(call: Call, state: Int) = update()
+        override fun onDetailsChanged(call: Call, details: Call.Details) = update()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        CallCenter.service = this
+    }
+
+    override fun onDestroy() {
+        if (CallCenter.service === this) CallCenter.service = null
+        super.onDestroy()
+    }
+
+    override fun onCallAdded(call: Call) {
+        calls += call
+        call.registerCallback(callback)
+        update()
+    }
+
+    override fun onCallRemoved(call: Call) {
+        call.unregisterCallback(callback)
+        calls -= call
+        connectedAt.remove(call)
+        update()
+    }
+
+    @Deprecated("Still delivered on every supported version")
+    override fun onCallAudioStateChanged(audioState: CallAudioState?) = update()
+
+    private fun update() {
+        for (call in calls) {
+            if (stateOf(call) == Call.STATE_ACTIVE && call !in connectedAt) connectedAt[call] = SystemClock.elapsedRealtime()
+        }
+        CallCenter.changed()
+    }
+
+    /** The call the driver cares about: one ringing, else one connecting or connected, else one on hold. */
+    private fun primary(): Call? =
+        calls.firstOrNull { stateOf(it) == Call.STATE_RINGING }
+            ?: calls.firstOrNull { stateOf(it) in LIVE }
+            ?: calls.firstOrNull { stateOf(it) == Call.STATE_HOLDING }
+
+    fun info(): CallInfo? {
+        val call = primary() ?: return null
+        val state = when (stateOf(call)) {
+            Call.STATE_RINGING -> CallState.RINGING
+            Call.STATE_ACTIVE -> CallState.ACTIVE
+            Call.STATE_HOLDING -> CallState.ON_HOLD
+            else -> CallState.DIALING
+        }
+        val details = call.details
+        val name = details.callerDisplayName?.takeIf { it.isNotBlank() }
+            ?: if (Build.VERSION.SDK_INT >= 30) details.contactDisplayName?.takeIf { it.isNotBlank() } else null
+        @Suppress("DEPRECATION")
+        val muted = callAudioState?.isMuted == true
+        return CallInfo(
+            state = state,
+            number = details.handle?.schemeSpecificPart?.takeIf { it.isNotBlank() },
+            name = name,
+            connectedAt = connectedAt[call],
+            muted = muted,
+            fullControl = true,
+        )
+    }
+
+    fun answer() {
+        calls.firstOrNull { stateOf(it) == Call.STATE_RINGING }?.answer(0)
+    }
+
+    /** Declines a ringing call, otherwise ends the current one. */
+    fun hangUp() {
+        val ringing = calls.firstOrNull { stateOf(it) == Call.STATE_RINGING }
+        if (ringing != null) ringing.reject(false, null) else primary()?.disconnect()
+    }
+
+    fun tone(digit: Char) {
+        val call = calls.firstOrNull { stateOf(it) == Call.STATE_ACTIVE } ?: return
+        call.playDtmfTone(digit)
+        call.stopDtmfTone()
+    }
+
+    private companion object {
+        val LIVE = setOf(Call.STATE_ACTIVE, Call.STATE_DIALING, Call.STATE_CONNECTING, Call.STATE_NEW, Call.STATE_PULLING_CALL)
+
+        fun stateOf(call: Call): Int =
+            if (Build.VERSION.SDK_INT >= 31) call.details.state else @Suppress("DEPRECATION") call.state
+    }
+}
+
+/**
+ * The fallback: the call's state from the telephony service, which needs
+ * `READ_PHONE_STATE` (and gives the number only with `READ_CALL_LOG`).
+ */
+class CallStateWatcher(private val context: Context) {
+    private var listening = false
+    private var number: String? = null
+
+    @Suppress("DEPRECATION")
+    private val listener = object : PhoneStateListener(context.mainExecutor) {
+        @Deprecated("The replacement doesn't give the number")
+        override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+            phoneNumber?.takeIf { it.isNotBlank() }?.let { number = it }
+            CallCenter.fallback = when (state) {
+                TelephonyManager.CALL_STATE_RINGING -> CallInfo(CallState.RINGING, number, null, null, muted = false, fullControl = false)
+                TelephonyManager.CALL_STATE_OFFHOOK -> CallInfo(
+                    CallState.ACTIVE,
+                    number,
+                    null,
+                    CallCenter.fallback?.connectedAt.takeIf { CallCenter.fallback?.state == CallState.ACTIVE }
+                        ?: SystemClock.elapsedRealtime(),
+                    muted = false,
+                    fullControl = false,
+                )
+                else -> {
+                    number = null
+                    null
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    fun start() {
+        if (listening || !CallCenter.granted(context, Manifest.permission.READ_PHONE_STATE)) return
+        try {
+            context.getSystemService(TelephonyManager::class.java)?.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
+            listening = true
+        } catch (e: RuntimeException) {
+            Log.w("rustauto", "phone: can't watch the call state (${e.javaClass.simpleName})")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun stop() {
+        if (!listening) return
+        context.getSystemService(TelephonyManager::class.java)?.listen(listener, PhoneStateListener.LISTEN_NONE)
+        listening = false
+        CallCenter.fallback = null
+    }
+}
