@@ -1912,8 +1912,9 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
         )
         .expect("sd");
 
-    // Unopened channel (vendor channel 5) -> UnexpectedMessage.
-    let err = session2
+    // Unopened channel (vendor channel 5): logged and ignored, since the car
+    // may already be projecting by now.
+    let out = session2
         .handle(
             SessionInput::Message(incoming_msg(
                 CH_VENDOR,
@@ -1925,14 +1926,8 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
             )),
             t0,
         )
-        .expect_err("unrequested channel must error");
-    assert!(matches!(
-        err,
-        SessionError::UnexpectedMessage {
-            state: SessionState::OpeningChannels,
-            id: msg_id::CHANNEL_OPEN_RESPONSE,
-        }
-    ));
+        .expect("unrequested channel is ignored");
+    assert!(out.is_empty());
 
     // Open CH_SENSOR once, then send a duplicate response -> UnexpectedMessage.
     session2
@@ -1960,14 +1955,197 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
             )),
             t0,
         )
-        .expect_err("duplicate channel open response must error");
+        .expect("duplicate channel open response is ignored");
+    assert!(dup.is_empty());
+    assert_eq!(session2.state(), SessionState::OpeningChannels);
+}
+
+/// Drives a fresh session to `OpeningChannels` and answers only `answered`.
+fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered: &[u8]) {
+    let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
+    for msg in [
+        ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+            status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+        }),
+        ControlMessage::ServiceDiscoveryResponse(Box::new(realistic_service_discovery_response())),
+    ] {
+        session
+            .handle(
+                SessionInput::Message(incoming_msg(CONTROL_CHANNEL_ID, false, true, &msg)),
+                now,
+            )
+            .expect("startup message");
+    }
+    for &ch in answered {
+        session
+            .handle(
+                SessionInput::Message(incoming_msg(
+                    ch,
+                    true,
+                    true,
+                    &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                        status: wifi::status::Enum::Ok as i32,
+                    }),
+                )),
+                now,
+            )
+            .expect("channel open response");
+    }
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+fn is_shutdown_request(msg: &OutgoingMessage) -> bool {
+    matches!(
+        control::decode(&msg.payload),
+        Ok(ControlMessage::ShutdownRequest(_))
+    )
+}
+
+#[test]
+fn unit_silent_non_video_channel_is_written_off_and_session_becomes_ready() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    // The audio channel never answers its open request.
+    drive_unit_to_opening_channels(&mut session, t0, &[CH_SENSOR, CH_VIDEO, CH_INPUT]);
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(1))
+        .expect("tick");
+    assert!(out.is_empty());
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(4))
+        .expect("tick");
+    assert_eq!(session.state(), SessionState::Ready);
+    assert_eq!(session.channel_state(CH_AUDIO), Some(ChannelState::Failed));
+    assert!(
+        events_only(&out)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ChannelFailed { channel } if *channel == CH_AUDIO))
+    );
+
+    // A late answer for the written-off channel is ignored, not fatal.
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_AUDIO,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0 + Duration::from_secs(5),
+        )
+        .expect("late open response");
+    assert!(out.is_empty());
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+#[test]
+fn unit_silent_video_channel_ends_the_session_with_a_goodbye() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[CH_SENSOR, CH_AUDIO, CH_INPUT]);
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(4))
+        .expect("tick");
+    assert_eq!(session.state(), SessionState::Closed);
+    assert!(sent_messages(&out).iter().any(|m| is_shutdown_request(m)));
     assert!(matches!(
-        dup,
-        SessionError::UnexpectedMessage {
-            state: SessionState::OpeningChannels,
-            id: msg_id::CHANNEL_OPEN_RESPONSE,
-        }
+        close_causes(&out).first(),
+        Some(CloseCause::VideoChannelFailed { channel }) if *channel == CH_VIDEO
     ));
+}
+
+#[test]
+fn unit_opening_channels_ignores_malformed_and_unencrypted_messages() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[CH_SENSOR]);
+
+    for flags in [
+        MessageFlags::new(false, true),
+        MessageFlags::new(false, false),
+    ] {
+        let out = session
+            .handle(
+                SessionInput::Message(Message {
+                    channel: CONTROL_CHANNEL_ID,
+                    flags,
+                    payload: Bytes::from_static(&[0x00, 0x0b, 0xFF, 0xFF, 0xFF, 0xFF]),
+                }),
+                t0,
+            )
+            .expect("odd message is ignored while opening channels");
+        assert!(out.is_empty());
+    }
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+#[test]
+fn unit_audio_channel_open_is_followed_by_a_setup_request() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[]);
+
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_AUDIO,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0,
+        )
+        .expect("audio open response");
+    let sent = sent_messages(&out);
+    let setup = sent.first().expect("audio setup request");
+    assert_eq!(setup.channel, CH_AUDIO);
+    assert!(!setup.flags.control && setup.flags.encrypted);
+    assert!(matches!(
+        aap_core::av::decode(&setup.payload),
+        Ok(aap_core::av::AvMessage::SetupRequest(req))
+            if req.config_index == aap_core::av::media_codec::AUDIO_PCM
+    ));
+
+    // The head unit's answer is ignored without ending the session.
+    let response = aap_core::av::encode(&aap_core::av::AvMessage::SetupResponse(
+        wifi::AvChannelSetupResponse {
+            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+            max_unacked: 1,
+            configs: vec![0],
+        },
+    ));
+    let out = session
+        .handle(
+            SessionInput::Message(Message {
+                channel: CH_AUDIO,
+                flags: MessageFlags::new(false, true),
+                payload: response,
+            }),
+            t0,
+        )
+        .expect("audio setup response");
+    assert!(out.is_empty());
+}
+
+#[test]
+fn unit_goodbye_is_only_offered_once_the_head_unit_can_read_it() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    assert!(session.goodbye().is_none());
+    drive_unit_to_ready(&mut session, t0);
+    assert!(session.goodbye().is_some_and(|m| is_shutdown_request(&m)));
+    session
+        .handle(SessionInput::Shutdown, t0)
+        .expect("local shutdown");
+    assert!(session.goodbye().is_none());
 }
 
 #[cfg(unix)]

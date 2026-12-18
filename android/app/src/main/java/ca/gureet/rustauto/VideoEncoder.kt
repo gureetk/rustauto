@@ -250,22 +250,40 @@ class VideoEncoder(
     }
 
     private fun configureEncoder(encoder: MediaCodec, config: StartConfig) {
-        val primary = buildVideoFormat(config, includeProfile = true, includeLatency = true)
-        try {
-            encoder.configure(primary, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            return
-        } catch (err: Throwable) {
-            Log.w(TAG, "Primary MediaCodec Baseline/latency config rejected; retrying fallback", err)
+        // Head units are only required to decode Baseline, so give that up
+        // last: first drop the level and latency hints, and only if the phone
+        // refuses Baseline altogether let it pick its own profile.
+        val attempts = listOf(
+            "Baseline with level and latency" to
+                buildVideoFormat(config, includeProfile = true, includeLevel = true, includeLatency = true),
+            "Baseline without level or latency" to
+                buildVideoFormat(config, includeProfile = true, includeLevel = false, includeLatency = false),
+            "the encoder's default profile" to
+                buildVideoFormat(config, includeProfile = false, includeLevel = false, includeLatency = false),
+        )
+        var lastError: Throwable? = null
+        for ((index, attempt) in attempts.withIndex()) {
+            val (name, format) = attempt
+            try {
+                encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                if (index == attempts.lastIndex) {
+                    Log.w(TAG, "Encoder refused Baseline; using $name, which the car may not decode")
+                } else if (index > 0) {
+                    Log.w(TAG, "Encoder configured with $name")
+                }
+                return
+            } catch (err: Throwable) {
+                Log.w(TAG, "MediaCodec rejected $name", err)
+                lastError = err
+            }
         }
-
-        // Fallback if a device HAL rejects KEY_LATENCY or explicit profile/level hints.
-        val fallback = buildVideoFormat(config, includeProfile = false, includeLatency = false)
-        encoder.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        throw lastError ?: IllegalStateException("MediaCodec configure failed")
     }
 
     private fun buildVideoFormat(
         config: StartConfig,
         includeProfile: Boolean,
+        includeLevel: Boolean,
         includeLatency: Boolean,
     ): MediaFormat {
         return MediaFormat.createVideoFormat(
@@ -288,6 +306,8 @@ class VideoEncoder(
                     MediaFormat.KEY_PROFILE,
                     MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
                 )
+            }
+            if (includeLevel) {
                 setInteger(MediaFormat.KEY_LEVEL, chooseAvcLevel(config.width, config.height, config.fps))
             }
             if (includeLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -461,7 +481,10 @@ class VideoEncoder(
         private const val TAG = "rustauto"
         private const val BASE_BITRATE_BPS = 4_000_000L
         private const val MAX_BITRATE_BPS = 10_000_000L
-        private const val KEY_I_FRAME_INTERVAL_SECS = 1
+        // No frame is ever dropped between the encoder and the car, and a
+        // keyframe is requested whenever the car gives video focus, so
+        // periodic keyframes only add a large frame to push over USB.
+        private const val KEY_I_FRAME_INTERVAL_SECS = 60
         private const val DEQUEUE_TIMEOUT_US = 10_000L
     }
 }

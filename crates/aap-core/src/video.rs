@@ -201,6 +201,13 @@ impl VideoChannel {
         self.in_flight
     }
 
+    /// Whether the stream is focused with every credit in flight, so no frame
+    /// can go out until the head unit acknowledges one.
+    #[must_use]
+    pub const fn window_is_full(&self) -> bool {
+        matches!(self.state, VideoState::Focused) && self.in_flight >= self.max_unacked
+    }
+
     /// Number of free frame credits currently available (`0` when not focused).
     #[must_use]
     pub const fn available_credits(&self) -> u32 {
@@ -593,7 +600,12 @@ impl VideoChannel {
             }
         }
 
-        if ack.value > self.in_flight {
+        // An ACK always acknowledges at least one frame. A head unit that
+        // leaves the count out (it decodes as 0) would otherwise never hand a
+        // credit back, and the stream would stop for good once the window
+        // filled.
+        let acked = ack.value.max(1);
+        if acked > self.in_flight {
             tracing::warn!(
                 channel = self.channel,
                 session = ack.session,
@@ -603,7 +615,7 @@ impl VideoChannel {
             );
         }
 
-        self.in_flight = self.in_flight.saturating_sub(ack.value);
+        self.in_flight = self.in_flight.saturating_sub(acked);
         let mut outputs = Vec::new();
         self.emit_window_if_changed(&mut outputs);
         VideoStep {
@@ -1166,6 +1178,26 @@ mod tests {
             .expect("matching ack");
         assert_eq!(video.in_flight(), 0);
         assert_eq!(video.available_credits(), 2);
+    }
+
+    #[test]
+    fn ack_without_a_count_frees_one_credit() {
+        // A head unit that leaves the count out sends a value that decodes as 0.
+        let (mut video, session_id) = setup_and_focus(1);
+        video
+            .submit_frame(Bytes::from_static(&[0, 0, 1, 0x65, 0x88]), 100, false)
+            .expect("frame");
+        assert!(video.window_is_full());
+
+        let ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session: session_id,
+            value: 0,
+        }));
+        video
+            .handle_message(&ack, SessionState::Ready)
+            .expect("ack without a count");
+        assert_eq!(video.in_flight(), 0);
+        assert!(!video.window_is_full());
     }
 
     #[test]

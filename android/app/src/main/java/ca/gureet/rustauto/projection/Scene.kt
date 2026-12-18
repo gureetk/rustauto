@@ -306,6 +306,14 @@ class CarAppScene(
         val content = geometry.content
         val previous = this.geometry
         this.geometry = geometry
+        touch.setVideoFrame(
+            geometry.width,
+            geometry.height,
+            content.left,
+            content.top,
+            content.width,
+            content.height,
+        )
         val surfaceLayer = appLayer
         if (surfaceLayer == null) {
             val created = SurfaceLayer(content.width, content.height, content)
@@ -398,8 +406,8 @@ class CarAppScene(
         val rawX = pointers.getOrNull(1) ?: return
         val rawY = pointers.getOrNull(2) ?: return
         if (action == TouchMapping.ACTION_PRESS) {
-            val x = TouchMapping.scale(rawX, touch.touchWidth, current.width)
-            val y = TouchMapping.scale(rawY, touch.touchHeight, current.height)
+            val x = touch.mapX(rawX, current.width)
+            val y = touch.mapY(rawY, current.height)
             val onRail = current.hitTest(x, y, withPlayer = false, railOnly = true) != null || inside(current.rail, x, y)
             owner = when {
                 onRail -> TouchOwner.DASHBOARD
@@ -431,18 +439,18 @@ class CarAppScene(
             }
             TouchOwner.APP_SCREEN -> templates.onTouch(
                 action,
-                TouchMapping.scale(rawX, touch.touchWidth, current.width),
-                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                touch.mapX(rawX, current.width),
+                touch.mapY(rawY, current.height),
             )
             TouchOwner.MEDIA -> mediaScreen.onTouch(
                 action,
-                TouchMapping.scale(rawX, touch.touchWidth, current.width),
-                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                touch.mapX(rawX, current.width),
+                touch.mapY(rawY, current.height),
             )
             TouchOwner.MESSAGES -> messages.onTouch(
                 action,
-                TouchMapping.scale(rawX, touch.touchWidth, current.width),
-                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+                touch.mapX(rawX, current.width),
+                touch.mapY(rawY, current.height),
             )
             TouchOwner.MAP -> onMapTouch(action, actionIndex, fingers(pointers, current), timeMs)
             TouchOwner.NONE -> Unit
@@ -478,8 +486,8 @@ class CarAppScene(
         (0 until pointers.size / 3).map { i ->
             Finger(
                 id = pointers[i * 3],
-                x = TouchMapping.scale(pointers[i * 3 + 1], touch.touchWidth, current.width).toFloat(),
-                y = TouchMapping.scale(pointers[i * 3 + 2], touch.touchHeight, current.height).toFloat(),
+                x = touch.mapX(pointers[i * 3 + 1], current.width).toFloat(),
+                y = touch.mapY(pointers[i * 3 + 2], current.height).toFloat(),
             )
         }
 
@@ -699,7 +707,8 @@ class CarAppScene(
         val content = geom.content
         Log.i(
             TAG,
-            "touch: head unit ${touch.touchWidth}x${touch.touchHeight} -> visible area ${content.width}x${content.height}",
+            "touch: head unit ${touch.touchWidth}x${touch.touchHeight} -> visible area ${content.width}x${content.height}" +
+                if (touch.touchesIncludeMargins) " (whole frame: shifting by the margins)" else " (scaling)",
         )
     }
 
