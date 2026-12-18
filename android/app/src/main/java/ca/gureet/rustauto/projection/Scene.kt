@@ -37,6 +37,8 @@ import ca.gureet.rustauto.messages.MessagePainter
 import ca.gureet.rustauto.messages.MessageScreen
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.OverlayParts
+import ca.gureet.rustauto.phone.PhonePainter
+import ca.gureet.rustauto.phone.PhoneScreen
 import ca.gureet.rustauto.template.CarScreen
 import ca.gureet.rustauto.template.Finger
 import ca.gureet.rustauto.template.MapGesture
@@ -180,6 +182,8 @@ class CarAppScene(
     private val mediaScreen = MediaScreen(context, mediaPainter)
     private val launcherPainter = LauncherPainter()
     private val launcher = AppLauncher(context, launcherPainter) { entry -> main.post { if (!stopped) launch(entry) } }
+    private val phonePainter = PhonePainter()
+    private val phoneScreen = PhoneScreen(context, phonePainter) { open -> if (!stopped) onPhoneOpenChanged(open) }
     private val bannerPainter = MessagePainter(MessagePainter.Part.BANNER)
     private val panelPainter = MessagePainter(MessagePainter.Part.PANEL)
     private val messages = MessageScreen(
@@ -196,6 +200,7 @@ class CarAppScene(
             main.removeCallbacks(confirmMapTap)
             closeMediaScreen()
             closeLauncher()
+            closePhoneScreen()
         },
     )
     /** The message panel's area as the app was last told it's covered, and the one it will be told next. */
@@ -233,6 +238,7 @@ class CarAppScene(
     private var templateLayer: CanvasLayer? = null
     private var mediaLayer: CanvasLayer? = null
     private var launcherLayer: CanvasLayer? = null
+    private var phoneLayer: CanvasLayer? = null
     private var panelLayer: CanvasLayer? = null
     private var bannerLayer: CanvasLayer? = null
     private var statusLayer: CanvasLayer? = null
@@ -303,6 +309,7 @@ class CarAppScene(
             // So can its animation setting: off makes every transition a short fade.
             Motion.reduced = !ValueAnimator.areAnimatorsEnabled()
             mediaScreen.tick()
+            phoneScreen.tick()
             if (ticks % STATUS_TICKS == 1) phoneStatus = statusReader.read()
             render()
             val now = System.currentTimeMillis()
@@ -342,6 +349,10 @@ class CarAppScene(
             launcherCard.visible = false
             launcherLayer = launcherCard
             layers.add(launcherCard, LayerStack.Z_MEDIA)
+            val phone = CanvasLayer(content.width, content.height, content, phonePainter)
+            phone.visible = false
+            phoneLayer = phone
+            layers.add(phone, LayerStack.Z_MEDIA)
             val dashboard = CanvasLayer(content.width, content.height, content, dashboardPainter)
             dashboardLayer = dashboard
             layers.add(dashboard, LayerStack.Z_DASHBOARD)
@@ -358,6 +369,7 @@ class CarAppScene(
             bridge = newBridge
             startMedia()
             messages.start()
+            phoneScreen.start()
             relayout()
             Log.i(
                 TAG,
@@ -376,6 +388,7 @@ class CarAppScene(
             templateLayer?.resize(content.width, content.height, content)
             mediaLayer?.resize(content.width, content.height, content)
             launcherLayer?.resize(content.width, content.height, content)
+            phoneLayer?.resize(content.width, content.height, content)
             dashboardLayer?.resize(content.width, content.height, content)
             panelLayer?.resize(content.width, content.height, content)
             bannerLayer?.resize(content.width, content.height, content)
@@ -424,8 +437,11 @@ class CarAppScene(
             val y = touch.mapY(rawY, current.height)
             val onRail = current.hitTest(x, y, withPlayer = false, railOnly = true) != null || inside(current.rail, x, y)
             owner = when {
+                // The clock and the phone's status above the rail's buttons open the phone screen.
+                inside(current.clock, x, y) -> TouchOwner.CLOCK
                 onRail -> TouchOwner.DASHBOARD
                 messages.press(x, y) -> TouchOwner.MESSAGES
+                phoneScreen.isOpen -> if (phoneScreen.press(x, y)) TouchOwner.PHONE else TouchOwner.NONE
                 mediaScreen.isOpen -> if (mediaScreen.press(x, y)) TouchOwner.MEDIA else TouchOwner.NONE
                 launcher.press(x, y) -> TouchOwner.LAUNCHER
                 dashboardOwns(current, x, y) -> TouchOwner.DASHBOARD
@@ -440,6 +456,7 @@ class CarAppScene(
             if (owner == TouchOwner.MEDIA) mediaScreen.cancel()
             if (owner == TouchOwner.MESSAGES) messages.cancel()
             if (owner == TouchOwner.LAUNCHER) launcher.cancel()
+            if (owner == TouchOwner.PHONE) phoneScreen.cancel()
             owner = TouchOwner.NONE
             render()
             return
@@ -448,7 +465,7 @@ class CarAppScene(
             TouchOwner.DASHBOARD -> {
                 val before = touch.pressed
                 val tapped = touch.onTouch(action, rawX, rawY, current.width, current.height) { px, py ->
-                    current.hitTest(px, py, withPlayer = nowPlaying != null, railOnly = mediaScreen.isOpen || launcher.isOpen)
+                    current.hitTest(px, py, withPlayer = nowPlaying != null, railOnly = mediaScreen.isOpen || launcher.isOpen || phoneScreen.isOpen)
                 }
                 if (touch.pressed != before) render()
                 tapped?.let { perform(it) }
@@ -463,6 +480,12 @@ class CarAppScene(
                 touch.mapX(rawX, current.width),
                 touch.mapY(rawY, current.height),
             )
+            TouchOwner.PHONE -> phoneScreen.onTouch(
+                action,
+                TouchMapping.scale(rawX, touch.touchWidth, current.width),
+                TouchMapping.scale(rawY, touch.touchHeight, current.height),
+            )
+            TouchOwner.CLOCK -> if (action == TouchMapping.ACTION_RELEASE) togglePhoneScreen()
             TouchOwner.MESSAGES -> messages.onTouch(
                 action,
                 touch.mapX(rawX, current.width),
@@ -534,6 +557,7 @@ class CarAppScene(
             Control.MAPS -> {
                 closeLauncher()
                 closeMediaScreen()
+                closePhoneScreen()
                 messages.close()
                 setMode(DashboardMode.FULL)
             }
@@ -545,10 +569,11 @@ class CarAppScene(
             Control.APPS -> if (launcher.isOpen) closeLauncher() else openLauncher()
             Control.OPEN_PLAYER -> openMediaScreen()
             Control.END_NAVIGATION -> templates.endNavigation()
-            Control.TOGGLE -> if (mediaScreen.isOpen || launcher.isOpen) {
+            Control.TOGGLE -> if (mediaScreen.isOpen || launcher.isOpen || phoneScreen.isOpen) {
                 closeLauncher()
                 // Its icon is split screen while the music screen fills the car screen.
                 closeMediaScreen()
+                closePhoneScreen()
                 setMode(DashboardMode.SPLIT)
             } else {
                 setMode(if (mode == DashboardMode.FULL) DashboardMode.SPLIT else DashboardMode.FULL)
@@ -569,6 +594,7 @@ class CarAppScene(
         mapGestures.cancel()
         main.removeCallbacks(confirmMapTap)
         messages.close()
+        closePhoneScreen()
         mediaScreen.open(playingPackage = pkg)
         mediaLayer?.visible = true
         // A banner moves over the media screen.
@@ -625,6 +651,36 @@ class CarAppScene(
         }
     }
 
+    /** The clock's tap: the phone screen (recents, contacts, keypad), or back from it. */
+    private fun togglePhoneScreen() {
+        if (phoneScreen.isOpen) {
+            closePhoneScreen()
+        } else {
+            phoneScreen.open()
+            onPhoneOpenChanged(true)
+        }
+    }
+
+    private fun closePhoneScreen() {
+        if (!phoneScreen.isOpen) return
+        phoneScreen.close()
+        onPhoneOpenChanged(false)
+    }
+
+    /** The phone screen opened or closed (by the driver, or by itself for a call). */
+    private fun onPhoneOpenChanged(open: Boolean) {
+        if (open) {
+            // Like the media screen, it cuts off fingers on the map and covers what's under it.
+            templates.cancel()
+            mapGestures.cancel()
+            main.removeCallbacks(confirmMapTap)
+            messages.close()
+            closeMediaScreen()
+        }
+        phoneLayer?.visible = open
+        relayout()
+    }
+
     private fun setMode(next: DashboardMode) {
         if (next == mode) return
         mode = next
@@ -663,7 +719,7 @@ class CarAppScene(
             // The mini player would cover the app's lists and keyboard.
             hasMedia = nowPlaying != null && !templates.coversMap,
         )
-        val covered = mediaScreen.isOpen || launcher.isOpen
+        val covered = mediaScreen.isOpen || launcher.isOpen || phoneScreen.isOpen
         val next = messages.place(base, playerPosition, mediaArea = if (covered) mediaArea(base) else null)
         if (next != layout) {
             // Buttons may have moved under the finger.
@@ -674,6 +730,7 @@ class CarAppScene(
         mapGestures.density = next.density
         mediaScreen.place(mediaArea(next), next.density, next.uiScale)
         launcher.place(mediaArea(next), next.density, next.uiScale)
+        phoneScreen.place(mediaArea(next), next.density, next.uiScale)
         // The map's areas come from the dashboard without the banner, so it doesn't shift for one.
         val cards = dashboardCards(base)
         templates.place(base.map, base.density, base.uiScale, cards, endInCard = base.nav.end != null)
@@ -743,6 +800,8 @@ class CarAppScene(
         mediaScreen.render()
         launcher.theme = theme
         launcher.render()
+        phoneScreen.theme = theme
+        phoneScreen.render()
         messages.theme = theme
         messages.render()
     }
@@ -797,6 +856,7 @@ class CarAppScene(
         templates.stop()
         mediaScreen.stop()
         launcher.close()
+        phoneScreen.stop()
         messages.stop()
         media?.stop()
         media = null
@@ -818,6 +878,7 @@ class CarAppScene(
         templateLayer?.let { layers.remove(it) }
         mediaLayer?.let { layers.remove(it) }
         launcherLayer?.let { layers.remove(it) }
+        phoneLayer?.let { layers.remove(it) }
         dashboardLayer?.let { layers.remove(it) }
         panelLayer?.let { layers.remove(it) }
         bannerLayer?.let { layers.remove(it) }
@@ -829,13 +890,14 @@ class CarAppScene(
         templateLayer?.release()
         mediaLayer?.release()
         launcherLayer?.release()
+        phoneLayer?.release()
         dashboardLayer?.release()
         panelLayer?.release()
         bannerLayer?.release()
     }
 
     /** Who a finger belongs to, decided where it lands. */
-    private enum class TouchOwner { NONE, DASHBOARD, APP_SCREEN, MEDIA, MESSAGES, MAP, LAUNCHER }
+    private enum class TouchOwner { NONE, DASHBOARD, APP_SCREEN, MEDIA, PHONE, CLOCK, MESSAGES, MAP, LAUNCHER }
 
     private companion object {
         const val TAG = "rustauto"
