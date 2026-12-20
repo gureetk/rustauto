@@ -410,6 +410,8 @@ pub fn run_desk_listener(
             ping_interval: config.ping_interval,
             ping_timeout: config.ping_timeout,
             shutdown_timeout: config.shutdown_timeout,
+            // The wheel keys, so presses on the DHU (or a car) show in the log.
+            keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
         };
         let session = Session::new(
             session_cfg,
@@ -703,6 +705,18 @@ fn collect_session_events(
                                 touch.action,
                                 p.x,
                                 p.y
+                            );
+                        }
+                    }
+                    SessionEvent::Keys(keys) => {
+                        for key in &keys.keys {
+                            tracing::info!(
+                                code = key.code,
+                                down = key.down,
+                                long_press = key.long_press,
+                                "key {} {}",
+                                key.code,
+                                if key.down { "down" } else { "up" }
                             );
                         }
                     }

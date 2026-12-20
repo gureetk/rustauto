@@ -1,5 +1,6 @@
 package ca.gureet.rustauto.theme
 
+import ca.gureet.rustauto.compositor.PixelRect
 import kotlin.math.abs
 
 /**
@@ -81,9 +82,120 @@ object Motion {
     /** How much a pressed button shrinks. */
     const val PRESSED_SCALE = 0.94f
 
+    /** A finger landing on a tile or row, and lifting off it: the press shows quickly and fades a little slower. */
+    const val PRESS_MS = 90L
+    const val RELEASE_MS = 160L
+
+    /** A screen growing out of the launcher tile that opened it. */
+    const val ZOOM_MS = 350L
+
+    /**
+     * The launcher's tiles coming in one after another as it opens: each
+     * rises [APPEAR_SLIDE_DP] and fades in over [CASCADE_MS], starting
+     * [CASCADE_STEP_MS] after the one before, and the last no more than
+     * [CASCADE_SPREAD_MS] after the first however many there are.
+     */
+    const val CASCADE_MS = 260L
+    const val CASCADE_STEP_MS = 22L
+    const val CASCADE_SPREAD_MS = 180L
+
+    /** The launcher's size as it starts to open, and as it finishes going: smaller when put away, larger when an app opens from it. */
+    const val OPEN_SCALE = 0.94f
+    const val DISMISS_SCALE = 0.96f
+    const val LAUNCH_SCALE = 1.04f
+
     /** The phone's animations are off (developer options, or accessibility's "Remove animations"). */
     @Volatile
     var reduced: Boolean = false
+
+    /**
+     * When tile [index] of [count] starts coming in, in ms after the
+     * launcher opened: [CASCADE_STEP_MS] apart, squeezed to fit in
+     * [CASCADE_SPREAD_MS].
+     */
+    fun cascadeDelay(index: Int, count: Int): Long {
+        if (index <= 0 || count <= 1) return 0L
+        val step = minOf(CASCADE_STEP_MS, CASCADE_SPREAD_MS / (count - 1))
+        return index * step
+    }
+
+    /**
+     * A card growing out of a launcher tile: at [value] 0 the card [to] is
+     * shrunk to fit inside [from] and centred on it, at 1 it's in place.
+     * Returns the scale about [to]'s centre and how far that centre is moved.
+     */
+    fun zoom(from: PixelRect, to: PixelRect, value: Float): Zoom {
+        val v = value.coerceIn(0f, 1f)
+        if (to.width <= 0 || to.height <= 0) return Zoom(1f, 0f, 0f)
+        val start = minOf(from.width.toFloat() / to.width, from.height.toFloat() / to.height).coerceIn(0.01f, 1f)
+        val away = 1f - v
+        return Zoom(
+            scale = start + (1f - start) * v,
+            dx = away * (from.left + from.width / 2f - (to.left + to.width / 2f)),
+            dy = away * (from.top + from.height / 2f - (to.top + to.height / 2f)),
+        )
+    }
+}
+
+/** A card scaled by [scale] about its own centre, which is moved by ([dx], [dy]) pixels. */
+data class Zoom(val scale: Float, val dx: Float, val dy: Float)
+
+/**
+ * A press on a tile, a row or a button that eases in when the finger lands
+ * and out when it lifts or slides off, instead of snapping: [value] is 0
+ * (not pressed) to 1 (pressed), for the pressed tint and the
+ * [Motion.PRESSED_SCALE] shrink. Holds only the target that was pressed
+ * last and the one before it, which is all a single finger needs.
+ *
+ * Times are `SystemClock.uptimeMillis()`. Pure Kotlin; keep it to the
+ * thread that paints.
+ */
+class PressMotion<T : Any> {
+    private var current: T? = null
+    private var currentFrom = 0f
+    private var currentAt = 0L
+    private var released: T? = null
+    private var releasedFrom = 0f
+    private var releasedAt = 0L
+
+    /** [target] is pressed from [nowMs] (null: nothing is). */
+    fun set(target: T?, nowMs: Long) {
+        if (target == current) return
+        val previous = current
+        // Both carry on from where they are, so a quick re-press never jumps.
+        val previousValue = previous?.let { value(it, nowMs) } ?: 0f
+        val targetValue = target?.let { value(it, nowMs) } ?: 0f
+        if (target != null && target == released) released = null
+        if (previous != null) {
+            released = previous
+            releasedFrom = previousValue
+            releasedAt = nowMs
+        }
+        current = target
+        currentFrom = targetValue
+        currentAt = nowMs
+    }
+
+    /** How pressed [target] looks at [nowMs], 0 to 1. */
+    fun value(target: T, nowMs: Long): Float = when (target) {
+        current -> ease(currentFrom, 1f, nowMs - currentAt, Motion.PRESS_MS)
+        released -> ease(releasedFrom, 0f, nowMs - releasedAt, Motion.RELEASE_MS)
+        else -> 0f
+    }
+
+    /** Something is still easing in or out at [nowMs]. */
+    fun running(nowMs: Long): Boolean =
+        (current != null && nowMs - currentAt < duration(Motion.PRESS_MS)) ||
+            (released != null && nowMs - releasedAt < duration(Motion.RELEASE_MS))
+
+    private fun duration(ms: Long) = if (Motion.reduced) 0L else ms
+
+    private fun ease(from: Float, to: Float, elapsed: Long, ms: Long): Float {
+        val total = duration(ms)
+        if (total <= 0L || elapsed >= total) return to
+        val t = (elapsed.toFloat() / total).coerceIn(0f, 1f)
+        return from + (to - from) * Motion.STANDARD.at(t)
+    }
 }
 
 /**
@@ -110,11 +222,11 @@ class Appearance(
     /** Whether it's (going) in. */
     val shown: Boolean get() = to == 1f
 
-    /** Starts coming in at [nowMs], unless it's already in or on its way. */
-    fun show(nowMs: Long) = go(1f, nowMs)
+    /** Starts coming in at [nowMs] over [ms], unless it's already in or on its way. */
+    fun show(nowMs: Long, ms: Long = enterMs) = go(1f, nowMs, ms)
 
-    /** Starts going out at [nowMs], unless it's already out or on its way. */
-    fun hide(nowMs: Long) = go(0f, nowMs)
+    /** Starts going out at [nowMs] over [ms], unless it's already out or on its way. */
+    fun hide(nowMs: Long, ms: Long = exitMs) = go(0f, nowMs, ms)
 
     /** Shows or hides. */
     fun set(visible: Boolean, nowMs: Long) = if (visible) show(nowMs) else hide(nowMs)
@@ -126,12 +238,12 @@ class Appearance(
         durationMs = 0L
     }
 
-    private fun go(target: Float, nowMs: Long) {
+    private fun go(target: Float, nowMs: Long, ms: Long) {
         if (to == target) return
         from = value(nowMs)
         to = target
         startMs = nowMs
-        val full = if (Motion.reduced) Motion.REDUCED_MS else if (target == 1f) enterMs else exitMs
+        val full = if (Motion.reduced) Motion.REDUCED_MS else ms
         // A turn-around midway takes the part of the time that's left to cover.
         durationMs = (full * abs(target - from)).toLong().coerceAtLeast(1L)
     }

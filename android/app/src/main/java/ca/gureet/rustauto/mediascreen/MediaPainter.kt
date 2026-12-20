@@ -24,9 +24,9 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.media.PlaybackPosition
 import ca.gureet.rustauto.template.Key
 import ca.gureet.rustauto.template.TextMeasure
-import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.ArtBackdrop
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.CardMotion
 import ca.gureet.rustauto.theme.WidgetCards
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
@@ -99,37 +99,41 @@ class MediaPainter : CanvasLayer.Painter {
     }
 
     /**
-     * Opening fades the screen in and slides it up; closing fades it out and
-     * down with the last frame still in the buffer. Both move the whole layer
-     * on the GPU, so nothing is repainted for them. GL thread.
+     * Opening fades the screen in and slides it up (or grows it out of the
+     * launcher tile that opened it); closing fades it out and down with the
+     * last frame still in the buffer. Both move the whole layer on the GPU,
+     * so nothing is repainted for them. GL thread, except [openFrom].
      */
-    private val appearance = Appearance()
+    private val cardMotion = CardMotion(CardMotion.Style.SLIDE)
 
     /** The layout last painted, for the size of the slide once the frame is gone. */
     private var lastLayout: MediaLayout? = null
 
+    /** The next time the screen opens, it grows out of [tile] (a launcher tile's icon). Main thread, before [show]. */
+    fun openFrom(tile: PixelRect?) {
+        cardMotion.openFrom(tile)
+    }
+
     private fun sync(nowMs: Long) {
-        val wanted = frame.get() != null
-        if (wanted != appearance.shown) appearance.set(wanted, nowMs)
+        cardMotion.sync(frame.get() != null, nowMs)
     }
 
     override fun needsPaint(): Boolean {
         val next = frame.get()
         // Keep the closing screen's pixels until it has faded out.
-        if (next == null && appearance.running(SystemClock.uptimeMillis())) return false
+        if (next == null && cardMotion.running(SystemClock.uptimeMillis())) return false
         return painted.get() != next
     }
 
     override fun lingering(nowMs: Long): Boolean {
         sync(nowMs)
-        return frame.get() == null && appearance.running(nowMs)
+        return frame.get() == null && cardMotion.running(nowMs)
     }
 
     override fun motion(nowMs: Long): CanvasLayer.LayerMotion {
         sync(nowMs)
-        if (!appearance.running(nowMs)) return CanvasLayer.LayerMotion(appearance.value(nowMs))
-        val px = (frame.get()?.layout ?: lastLayout)?.px(appearance.slideDp(nowMs)) ?: 0f
-        return CanvasLayer.LayerMotion(appearance.value(nowMs), dy = px.toInt())
+        val l = frame.get()?.layout ?: lastLayout
+        return cardMotion.motion(nowMs, l?.area, l?.px(1f) ?: 1f)
     }
 
     override fun paint(canvas: Canvas) {

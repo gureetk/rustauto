@@ -101,8 +101,11 @@ Works on the DHU (2026-12-16); in-car test pending. See
 - [x] Setting for the full-screen mini player: Right, Left or Hidden (for
       cars with their own media screen).
 - [x] Input channel: head unit touches reach the app; rustauto handles taps
-      on its own buttons only. The steering wheel's media keys keep working
-      over Bluetooth, because rustauto binds no keys.
+      on its own buttons only.
+- [x] Steering wheel buttons: the media, call and voice keys the car has are
+      bound and drive the music app, the phone's call and the assistant (a
+      setting turns this off, leaving them to the car over Bluetooth). The
+      rotary knob is still to do.
 - [x] Sensor channel: the car's day and night signal reaches the app
       (`NIGHT_DATA`), for the car screen's day and night themes.
 - [x] The map area nothing covers is reported to the car app, so the vehicle
@@ -275,10 +278,17 @@ night themes that follow the car, and motion that's cheap to draw. See
       repaints only its own line.
 - [ ] Motion still to do: the split/full switch, the turn card changing,
       and a stagger as the widgets appear.
+- [x] An app launcher behind the rail's apps button (car apps, Phone,
+      messaging apps with unread badges, media apps, the car's own screen)
+      that grows out of the button with its tiles coming in one after
+      another, scrolls and flings, and opens a media app, the phone or a
+      messaging app's conversations out of the tile.
+- [x] A phone screen: the call (answer, decline, mute, keypad, end), recents,
+      contacts and a keypad, opening by itself for calls, with a call chip
+      on the rail's clock while it's closed.
 - [ ] Confirmed on the DHU (landscape, portrait and wide).
 - [ ] Confirmed in the car.
 
 ## Later
 
-- An app launcher behind the rail's apps button.
 - Wireless projection.

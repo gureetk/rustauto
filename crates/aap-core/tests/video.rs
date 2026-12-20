@@ -48,6 +48,7 @@ fn test_config() -> SessionConfig {
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
+        keycodes: Vec::new(),
     }
 }
 

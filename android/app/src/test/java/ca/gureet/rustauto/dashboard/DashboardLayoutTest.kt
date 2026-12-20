@@ -58,7 +58,7 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(96, 12, 280, 240), l.nav.bounds)
         assertEquals(PixelRect(104, 20, 264, 108), l.nav.turnCard)
         assertEquals(PixelRect(84, 264, 440, 216), l.clear)
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
     }
 
     @Test
@@ -111,7 +111,7 @@ class DashboardLayoutTest {
         assertNull(l.player)
         assertEquals(PixelRect(84, 0, 716, 480), l.map)
         // The rail keeps every button, so split screen is one tap away.
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
         // A wide map gets the wider card, and the clear area beside it.
         assertEquals(PixelRect(96, 12, 300, 240), l.nav.bounds)
         assertEquals(PixelRect(408, 0, 392, 480), l.clear)
@@ -215,7 +215,7 @@ class DashboardLayoutTest {
         assertInside(l.map, l.nav.bounds!!)
         assertInside(l.map, l.clear)
         assertFalse(overlaps(l.clear, l.nav.bounds!!))
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
         // The clock on the left, the apps centred, toggle and exit on the right.
         assertEquals(PixelRect(20, 656, 64, 72), l.clock)
         assertEquals(PixelRect(292, 664, 56, 56), l.railButtons.first().rect)
@@ -308,7 +308,7 @@ class DashboardLayoutTest {
         // 800x480 at 240 dpi is only 320 dp tall.
         val l = layout(dpi = 240, mode = DashboardMode.FULL)
         val buttons = l.railButtons
-        assertTrue(Control.EXIT in controls(l))
+        assertTrue(Control.APPS in controls(l))
         assertTrue(Control.TOGGLE in controls(l))
         buttons.forEach { assertInside(l.rail, it.rect) }
         for (a in buttons) for (b in buttons) if (a !== b) assertFalse(overlaps(a.rect, b.rect))
@@ -318,9 +318,9 @@ class DashboardLayoutTest {
     @Test
     fun hitTestFindsButtonsWithSomeSlop() {
         val l = layout()
-        val exit = l.railButtons.first { it.control == Control.EXIT }.rect
-        assertEquals(Control.EXIT, l.hitTest(exit.left + 5, exit.top + 5, withPlayer = true))
-        assertEquals(Control.EXIT, l.hitTest(exit.left - 6, exit.top + 5, withPlayer = true))
+        val exit = l.railButtons.first { it.control == Control.APPS }.rect
+        assertEquals(Control.APPS, l.hitTest(exit.left + 5, exit.top + 5, withPlayer = true))
+        assertEquals(Control.APPS, l.hitTest(exit.left - 6, exit.top + 5, withPlayer = true))
         assertNull(l.hitTest(exit.left - 20, exit.top + 5, withPlayer = true))
 
         val play = l.player!!.playPause
@@ -430,6 +430,71 @@ class TouchMappingTest {
         assertEquals(Control.EXIT, touch.pressed)
         assertEquals(400, TouchMapping.scale(800, 1600, 800))
         assertEquals(123, TouchMapping.scale(123, 0, 800))
+    }
+
+    @Test
+    fun touchesCoveringTheWholeFrameAreShiftedByTheMargins() {
+        // A 1280x720 frame whose visible area is 1192x480, centred.
+        val touch = TouchMapping().apply {
+            touchWidth = 1280
+            touchHeight = 720
+            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+        }
+        assertTrue(touch.touchesIncludeMargins)
+        assertEquals(0, touch.mapX(44, 1192))
+        assertEquals(0, touch.mapY(120, 480))
+        assertEquals(1191, touch.mapX(1235, 1192))
+        assertEquals(479, touch.mapY(599, 480))
+    }
+
+    @Test
+    fun touchesCoveringOnlyTheVisibleAreaAreNotShifted() {
+        val touch = TouchMapping().apply {
+            touchWidth = 1192
+            touchHeight = 480
+            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+        }
+        assertFalse(touch.touchesIncludeMargins)
+        assertEquals(44, touch.mapX(44, 1192))
+        assertEquals(120, touch.mapY(120, 480))
+
+        // No margins: a frame-sized touch screen is the visible area.
+        val full = TouchMapping().apply {
+            touchWidth = 1280
+            touchHeight = 720
+            setVideoFrame(1280, 720, 0, 0, 1280, 720)
+        }
+        assertFalse(full.touchesIncludeMargins)
+        assertEquals(640, full.mapX(640, 1280))
+    }
+
+    @Test
+    fun theDebugSettingForcesEitherReading() {
+        // A 1280x720 video with 1192x480 shown, and a touch screen the size of the shown area.
+        val touch = TouchMapping().apply {
+            touchWidth = 1192
+            touchHeight = 480
+            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+        }
+        assertFalse(touch.touchesIncludeMargins)
+        touch.mode = TouchMode.FRAME
+        assertTrue(touch.touchesIncludeMargins)
+        // Touches are scaled up to the frame, then lose the margins: the frame's middle is the shown area's.
+        assertEquals(596, touch.mapX(596, 1192))
+        assertEquals(240, touch.mapY(240, 480))
+        // The frame's top-left corner is off the shown area.
+        assertTrue(touch.mapY(0, 480) < 0)
+
+        // A frame-sized touch screen read as the shown area: scaled, not shifted.
+        val frame = TouchMapping().apply {
+            touchWidth = 1280
+            touchHeight = 720
+            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+            mode = TouchMode.SHOWN
+        }
+        assertFalse(frame.touchesIncludeMargins)
+        assertEquals(240, frame.mapY(360, 480))
+        assertEquals(596, frame.mapX(640, 1192))
     }
 
     @Test

@@ -54,7 +54,8 @@ use jni::vm::JavaVM;
 use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
 
 use crate::host::{
-    HostConfig, HostEvents, IdentityStore, SessionHost, TouchInput, TouchPointer, VideoStart,
+    HostConfig, HostEvents, IdentityStore, KeyPress, SessionHost, TouchInput, TouchPointer,
+    VideoStart,
 };
 
 /// Return codes for `nativeSubmitVideo`.
@@ -211,6 +212,22 @@ impl HostEvents for JniEvents {
         });
     }
 
+    fn on_key(&mut self, key: &KeyPress) {
+        self.invoke("onKey", |env, cb| {
+            env.call_method(
+                cb,
+                jni_str!("onKey"),
+                jni_sig!((code: jint, down: jboolean, long_press: jboolean) -> void),
+                &[
+                    JValue::Int(clamp_u32_to_jint(key.code)),
+                    JValue::Bool(key.down),
+                    JValue::Bool(key.long_press),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
     fn on_night_mode(&mut self, night: bool) {
         self.invoke("onNightMode", |env, cb| {
             env.call_method(
@@ -322,6 +339,15 @@ fn prepare_jni_events<'caller>(
     Ok(JniEvents::new(jvm, global_cb))
 }
 
+/// The steering wheel keys to bind when Kotlin asks for them.
+fn wheel_keycodes(wheel_keys: jboolean) -> Vec<u32> {
+    if wheel_keys {
+        aap_core::input::WHEEL_KEYCODES.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
 fn rotation_hook() -> host::AuthRejectionHook {
     Box::new(|failed_index| {
         lock_identities().rotate_after_auth_rejection(failed_index);
@@ -414,6 +440,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     port: jint,
+    wheel_keys: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
@@ -445,6 +472,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
 
             let config = HostConfig {
                 identity_index,
+                keycodes: wheel_keycodes(wheel_keys),
                 ..HostConfig::default()
             };
 
@@ -482,6 +510,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     fd: jint,
+    wheel_keys: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
@@ -492,7 +521,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
 
         #[cfg(not(unix))]
         {
-            let _ = (&mut unowned_env, &callback);
+            let _ = (&mut unowned_env, &callback, wheel_keys);
             tracing::error!("nativeStartUsb is only supported on Unix/Android targets");
             return 0;
         }
@@ -524,6 +553,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
 
                 let config = HostConfig {
                     identity_index,
+                    keycodes: wheel_keycodes(wheel_keys),
                     ..HostConfig::default()
                 };
 

@@ -318,8 +318,11 @@ sealed interface MessageView {
     /** A reply about to go, with a few seconds to undo it, then sent. */
     data class Sending(override val key: String, val text: String) : MessageView
 
-    /** The unread conversations, from the rail's messages button. */
-    data object Inbox : MessageView {
+    /**
+     * A list of conversations: the unread ones, from the rail's messages
+     * button, or one messaging [app]'s (titled [label]), from its launcher tile.
+     */
+    data class Inbox(val app: String? = null, val label: String? = null) : MessageView {
         override val key: String? get() = null
     }
 }
@@ -519,7 +522,7 @@ data class MessageLayout(
                     )
                     bubbles = PixelRect(left, contentTop, inner, (sendingBar.top - px(GAP_DP) - contentTop).coerceAtLeast(0))
                 }
-                MessageView.Inbox -> {
+                is MessageView.Inbox -> {
                     targets += MessageTarget.Back to back
                     if (canMarkRead && rows > 0) {
                         val width = px(MARK_ALL_WIDTH_DP).coerceAtMost(inner / 2)

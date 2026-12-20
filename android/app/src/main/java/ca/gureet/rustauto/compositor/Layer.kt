@@ -79,5 +79,8 @@ class LayerStack {
          * rail, which they're laid out beside.
          */
         const val Z_MESSAGES = 320
+
+        /** Debugging aids over everything, such as where a touch landed. */
+        const val Z_DEBUG = 400
     }
 }

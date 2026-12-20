@@ -58,6 +58,7 @@ fn test_config() -> SessionConfig {
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
+        keycodes: Vec::new(),
     }
 }
 
@@ -972,6 +973,118 @@ fn unit_negative_ping_timeout_and_mismatched_pong_ignored() {
 }
 
 #[test]
+fn unit_ready_ignores_unexpected_and_malformed_head_unit_messages() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, t0);
+
+    // A known control message that makes no sense once Ready.
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0,
+        )
+        .expect("unexpected message is ignored while Ready");
+    assert!(out.is_empty());
+
+    // A ping request whose protobuf body is garbage.
+    let out = session
+        .handle(
+            SessionInput::Message(Message {
+                channel: CONTROL_CHANNEL_ID,
+                flags: MessageFlags::new(false, true),
+                payload: Bytes::from_static(&[0x00, 0x0b, 0xFF, 0xFF, 0xFF, 0xFF]),
+            }),
+            t0,
+        )
+        .expect("malformed message is ignored while Ready");
+    assert!(out.is_empty());
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // The session still answers pings afterwards.
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::PingRequest(wifi::PingRequest { timestamp: 42 }),
+            )),
+            t0,
+        )
+        .expect("ping");
+    assert!(matches!(
+        control::decode(&sent_messages(&out).first().expect("pong").payload),
+        Ok(ControlMessage::PingResponse(wifi::PingResponse {
+            timestamp: 42
+        }))
+    ));
+}
+
+#[test]
+fn unit_unanswered_ping_does_not_close_while_head_unit_keeps_sending() {
+    let t0 = Instant::now();
+    let cfg = test_config();
+    let mut session = Session::new(cfg.clone(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, t0);
+
+    let t_ping = t0 + cfg.ping_interval;
+    let out = session
+        .handle(SessionInput::Tick, t_ping)
+        .expect("send ping");
+    assert_eq!(sent_messages(&out).len(), 1);
+
+    // The head unit never answers our ping but keeps pinging us.
+    let t_heard = t_ping + cfg.ping_timeout - Duration::from_millis(500);
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::PingRequest(wifi::PingRequest { timestamp: 9 }),
+            )),
+            t_heard,
+        )
+        .expect("head unit ping");
+
+    let t_deadline = t_ping + cfg.ping_timeout;
+    let out = session
+        .handle(SessionInput::Tick, t_deadline)
+        .expect("deadline tick");
+    assert!(close_causes(&out).is_empty());
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // The next tick pings again.
+    let out = session
+        .handle(SessionInput::Tick, t_deadline + Duration::from_millis(10))
+        .expect("re-ping");
+    assert!(matches!(
+        control::decode(&sent_messages(&out).first().expect("ping").payload),
+        Ok(ControlMessage::PingRequest(_))
+    ));
+
+    // Silence for a whole timeout still closes the session.
+    let out = session
+        .handle(
+            SessionInput::Tick,
+            t_deadline + Duration::from_millis(10) + cfg.ping_timeout,
+        )
+        .expect("timeout tick");
+    assert!(matches!(
+        close_causes(&out).as_slice(),
+        [CloseCause::PingTimeout]
+    ));
+}
+
+#[test]
 fn unit_negative_channel_open_fail_non_video_vs_video() {
     let t0 = Instant::now();
 
@@ -1800,8 +1913,9 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
         )
         .expect("sd");
 
-    // Unopened channel (vendor channel 5) -> UnexpectedMessage.
-    let err = session2
+    // Unopened channel (vendor channel 5): logged and ignored, since the car
+    // may already be projecting by now.
+    let out = session2
         .handle(
             SessionInput::Message(incoming_msg(
                 CH_VENDOR,
@@ -1813,14 +1927,8 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
             )),
             t0,
         )
-        .expect_err("unrequested channel must error");
-    assert!(matches!(
-        err,
-        SessionError::UnexpectedMessage {
-            state: SessionState::OpeningChannels,
-            id: msg_id::CHANNEL_OPEN_RESPONSE,
-        }
-    ));
+        .expect("unrequested channel is ignored");
+    assert!(out.is_empty());
 
     // Open CH_SENSOR once, then send a duplicate response -> UnexpectedMessage.
     session2
@@ -1848,14 +1956,197 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
             )),
             t0,
         )
-        .expect_err("duplicate channel open response must error");
+        .expect("duplicate channel open response is ignored");
+    assert!(dup.is_empty());
+    assert_eq!(session2.state(), SessionState::OpeningChannels);
+}
+
+/// Drives a fresh session to `OpeningChannels` and answers only `answered`.
+fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered: &[u8]) {
+    let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
+    for msg in [
+        ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+            status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+        }),
+        ControlMessage::ServiceDiscoveryResponse(Box::new(realistic_service_discovery_response())),
+    ] {
+        session
+            .handle(
+                SessionInput::Message(incoming_msg(CONTROL_CHANNEL_ID, false, true, &msg)),
+                now,
+            )
+            .expect("startup message");
+    }
+    for &ch in answered {
+        session
+            .handle(
+                SessionInput::Message(incoming_msg(
+                    ch,
+                    true,
+                    true,
+                    &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                        status: wifi::status::Enum::Ok as i32,
+                    }),
+                )),
+                now,
+            )
+            .expect("channel open response");
+    }
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+fn is_shutdown_request(msg: &OutgoingMessage) -> bool {
+    matches!(
+        control::decode(&msg.payload),
+        Ok(ControlMessage::ShutdownRequest(_))
+    )
+}
+
+#[test]
+fn unit_silent_non_video_channel_is_written_off_and_session_becomes_ready() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    // The audio channel never answers its open request.
+    drive_unit_to_opening_channels(&mut session, t0, &[CH_SENSOR, CH_VIDEO, CH_INPUT]);
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(1))
+        .expect("tick");
+    assert!(out.is_empty());
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(4))
+        .expect("tick");
+    assert_eq!(session.state(), SessionState::Ready);
+    assert_eq!(session.channel_state(CH_AUDIO), Some(ChannelState::Failed));
+    assert!(
+        events_only(&out)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::ChannelFailed { channel } if *channel == CH_AUDIO))
+    );
+
+    // A late answer for the written-off channel is ignored, not fatal.
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_AUDIO,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0 + Duration::from_secs(5),
+        )
+        .expect("late open response");
+    assert!(out.is_empty());
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+#[test]
+fn unit_silent_video_channel_ends_the_session_with_a_goodbye() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[CH_SENSOR, CH_AUDIO, CH_INPUT]);
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(4))
+        .expect("tick");
+    assert_eq!(session.state(), SessionState::Closed);
+    assert!(sent_messages(&out).iter().any(|m| is_shutdown_request(m)));
     assert!(matches!(
-        dup,
-        SessionError::UnexpectedMessage {
-            state: SessionState::OpeningChannels,
-            id: msg_id::CHANNEL_OPEN_RESPONSE,
-        }
+        close_causes(&out).first(),
+        Some(CloseCause::VideoChannelFailed { channel }) if *channel == CH_VIDEO
     ));
+}
+
+#[test]
+fn unit_opening_channels_ignores_malformed_and_unencrypted_messages() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[CH_SENSOR]);
+
+    for flags in [
+        MessageFlags::new(false, true),
+        MessageFlags::new(false, false),
+    ] {
+        let out = session
+            .handle(
+                SessionInput::Message(Message {
+                    channel: CONTROL_CHANNEL_ID,
+                    flags,
+                    payload: Bytes::from_static(&[0x00, 0x0b, 0xFF, 0xFF, 0xFF, 0xFF]),
+                }),
+                t0,
+            )
+            .expect("odd message is ignored while opening channels");
+        assert!(out.is_empty());
+    }
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+#[test]
+fn unit_audio_channel_open_is_followed_by_a_setup_request() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_opening_channels(&mut session, t0, &[]);
+
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CH_AUDIO,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0,
+        )
+        .expect("audio open response");
+    let sent = sent_messages(&out);
+    let setup = sent.first().expect("audio setup request");
+    assert_eq!(setup.channel, CH_AUDIO);
+    assert!(!setup.flags.control && setup.flags.encrypted);
+    assert!(matches!(
+        aap_core::av::decode(&setup.payload),
+        Ok(aap_core::av::AvMessage::SetupRequest(req))
+            if req.config_index == aap_core::av::media_codec::AUDIO_PCM
+    ));
+
+    // The head unit's answer is ignored without ending the session.
+    let response = aap_core::av::encode(&aap_core::av::AvMessage::SetupResponse(
+        wifi::AvChannelSetupResponse {
+            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+            max_unacked: 1,
+            configs: vec![0],
+        },
+    ));
+    let out = session
+        .handle(
+            SessionInput::Message(Message {
+                channel: CH_AUDIO,
+                flags: MessageFlags::new(false, true),
+                payload: response,
+            }),
+            t0,
+        )
+        .expect("audio setup response");
+    assert!(out.is_empty());
+}
+
+#[test]
+fn unit_goodbye_is_only_offered_once_the_head_unit_can_read_it() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    assert!(session.goodbye().is_none());
+    drive_unit_to_ready(&mut session, t0);
+    assert!(session.goodbye().is_some_and(|m| is_shutdown_request(&m)));
+    session
+        .handle(SessionInput::Shutdown, t0)
+        .expect("local shutdown");
+    assert!(session.goodbye().is_none());
 }
 
 #[cfg(unix)]
@@ -2115,10 +2406,11 @@ fn touch_body(action: i32, x: u32, y: u32) -> Vec<u8> {
     .encode_to_vec()
 }
 
-#[test]
-fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
+/// Drives a session with [`SessionConfig`] `config` to service discovery,
+/// opens its input channel, and returns the `BINDING_REQUEST` it sends.
+fn input_channel_binding(config: SessionConfig) -> Vec<u8> {
     let now = Instant::now();
-    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let mut session = Session::new(config, test_backend(), new_shared_tls());
     let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, now);
     session
         .handle(
@@ -2172,9 +2464,29 @@ fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
     assert_eq!(binding.channel, CH_INPUT);
     assert_eq!(binding.priority, Priority::Input);
     assert!(binding.flags.encrypted && !binding.flags.control);
+    binding.payload.to_vec()
+}
+
+#[test]
+fn unit_input_channel_open_sends_key_binding_and_records_touch_screen() {
+    // No keys configured: touches only, every key stays with the car.
     assert_eq!(
-        binding.payload.as_ref(),
-        aap_core::input::binding_request().as_ref()
+        input_channel_binding(test_config()),
+        aap_core::input::binding_request(&[]).as_ref()
+    );
+}
+
+#[test]
+fn unit_wheel_keys_are_bound_where_the_head_unit_has_them() {
+    let config = SessionConfig {
+        keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
+        ..test_config()
+    };
+    // The head unit lists 1, 3, 4, 5, 6, 85, 87 and 88: only the call and
+    // media keys are wheel keys.
+    assert_eq!(
+        input_channel_binding(config),
+        aap_core::input::binding_request(&[5, 6, 85, 87, 88]).as_ref()
     );
 }
 
@@ -2211,6 +2523,47 @@ fn unit_touches_become_events_and_bad_input_never_closes_the_session() {
             .expect("input never errors");
         assert!(out.is_empty(), "0x{id:04x} should be dropped: {out:?}");
     }
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+#[test]
+fn unit_wheel_key_presses_become_events() {
+    use prost::Message as _;
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, now);
+
+    let body = wifi::InputEventIndication {
+        timestamp: 7,
+        disp_channel: None,
+        touch_event: None,
+        button_event: Some(wifi::ButtonEvents {
+            button_events: vec![wifi::ButtonEvent {
+                scan_code: aap_core::input::keycode::MEDIA_NEXT,
+                is_pressed: true,
+                meta: None,
+                long_press: Some(false),
+            }],
+        }),
+        absolute_input_event: None,
+        relative_input_event: None,
+    }
+    .encode_to_vec();
+    let out = session
+        .handle(
+            SessionInput::Message(input_msg(CH_INPUT, 0x8001, &body)),
+            now,
+        )
+        .expect("key");
+    let events = events_only(&out);
+    let [SessionEvent::Keys(keys)] = events.as_slice() else {
+        panic!("expected one key event, got {events:?}");
+    };
+    assert_eq!(keys.keys.len(), 1);
+    assert_eq!(
+        keys.keys.first().map(|k| (k.code, k.down)),
+        Some((87, true))
+    );
     assert_eq!(session.state(), SessionState::Ready);
 }
 

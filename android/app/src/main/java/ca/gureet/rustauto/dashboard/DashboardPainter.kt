@@ -4,10 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.CornerPathEffect
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -22,6 +24,7 @@ import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.media.PlaybackPosition
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.overlay.TurnCardPainter
+import ca.gureet.rustauto.phone.PhoneIcon
 import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.ArtBackdrop
 import ca.gureet.rustauto.theme.CarTheme
@@ -66,6 +69,16 @@ data class DashboardFrame(
     val pressed: Control?,
     /** The media app is full screen: only the rail is painted, with the music button lit. */
     val mediaOpen: Boolean = false,
+    /** The app launcher is open: only the rail is painted, with the apps button lit. */
+    val launcherOpen: Boolean = false,
+    /** The phone screen is open: only the rail is painted, with the apps button lit (the phone is one of its tiles). */
+    val phoneOpen: Boolean = false,
+    /**
+     * A call is on and the phone screen isn't showing: the clock gives way
+     * to a green chip with the call's time ([call], empty while it rings or
+     * dials), which opens the phone screen. Null with no call.
+     */
+    val call: String? = null,
     /** Conversations with unread messages, shown on the rail's messages button (Milestone 6). */
     val unread: Int = 0,
     /** The message panel is open: the messages button is lit. */
@@ -113,6 +126,10 @@ class DashboardPainter : CanvasLayer.Painter {
     private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
     private val rect = RectF()
+    private val bounds = Rect()
+    private val fan = Path()
+    private var fanCorners = CornerPathEffect(1f)
+    private var fanCornersUnit = 0f
     private val regular = Typeface.create(Typeface.DEFAULT, 400, false)
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
     private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
@@ -212,7 +229,7 @@ class DashboardPainter : CanvasLayer.Painter {
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
-        if (f.mediaOpen) {
+        if (f.mediaOpen || f.launcherOpen || f.phoneOpen) {
             drawRail(canvas, f)
             return
         }
@@ -241,14 +258,13 @@ class DashboardPainter : CanvasLayer.Painter {
         text.fontFeatureSettings = "tnum"
         val clock = layout.clock
         val status = f.status
-        val statusHeight = layout.px(14f).roundToInt()
-        if (status == null) {
+        val call = f.call
+        if (call != null) {
+            drawCallChip(canvas, layout, call, clock)
+        } else if (status == null) {
             drawCentred(canvas, f.clock, clock)
         } else {
-            val timeHeight = (clock.height - statusHeight).coerceAtLeast(1)
-            val top = clock.top + (clock.height - timeHeight - statusHeight) / 2
-            drawCentred(canvas, f.clock, PixelRect(clock.left, top + layout.px(4f).roundToInt(), clock.width, timeHeight))
-            drawStatus(canvas, status, clock.left + clock.width / 2f, top + timeHeight + statusHeight / 2f, layout.px(1f), theme)
+            drawClockWithStatus(canvas, layout, f.clock, status, clock, theme)
         }
         text.fontFeatureSettings = null
 
@@ -258,6 +274,7 @@ class DashboardPainter : CanvasLayer.Painter {
             val cy = area.centerY()
             val cell = min(area.width(), area.height()) / 2f
             val active = when {
+                f.launcherOpen || f.phoneOpen -> hit.control == Control.APPS
                 f.messagesOpen -> hit.control == Control.MESSAGES
                 f.mediaOpen -> hit.control == Control.MUSIC
                 else -> hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
@@ -277,8 +294,14 @@ class DashboardPainter : CanvasLayer.Painter {
                 Control.MESSAGES -> drawAppIcon(canvas, f.icons.messages, Icon.MESSAGES, cx, cy, appIcon, theme, active)
                 // The music screen is full screen too, so the toggle leads back to split screen.
                 Control.TOGGLE -> {
-                    val icon = if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                    val icon = if (f.mediaOpen || f.launcherOpen || f.phoneOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                     drawIcon(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
+                }
+                Control.APPS -> drawIcon(canvas, Icon.APPS, cx, cy, layout.px(26f), theme.onSurface)
+                Control.VOICE -> {
+                    fill.color = theme.surfaceTonal
+                    canvas.drawCircle(cx, cy, appIcon / 2f, fill)
+                    drawIcon(canvas, Icon.MIC, cx, cy, appIcon * 0.55f, theme.onSurface)
                 }
                 Control.EXIT -> drawIcon(canvas, Icon.EXIT, cx, cy, layout.px(26f), theme.onSurface)
                 Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER, Control.END_NAVIGATION -> continue
@@ -560,53 +583,121 @@ class DashboardPainter : CanvasLayer.Painter {
         canvas.drawText(shown, x, baseline, text)
     }
 
-    /** Signal bars (or a Wi-Fi fan) and a battery, side by side, centred on ([cx], [cy]), as in the design. */
+    /**
+     * The time over the phone's signal and battery, as one block centred in
+     * the clock's place: the digits, [STATUS_GAP_DP], then a row of icons
+     * [STATUS_ICON_DP] tall sharing one centre line.
+     */
+    private fun drawClockWithStatus(canvas: Canvas, layout: DashboardLayout, time: String, s: PhoneStatus, clock: PixelRect, theme: CarTheme) {
+        val u = layout.px(1f)
+        text.getTextBounds(time, 0, time.length, bounds)
+        val digits = bounds.height().toFloat()
+        val icons = STATUS_ICON_DP * u
+        val gap = STATUS_GAP_DP * u
+        val top = clock.top + (clock.height - (digits + gap + icons)) / 2f
+        canvas.drawText(time, clock.left + (clock.width - text.measureText(time)) / 2f, top - bounds.top, text)
+        drawStatus(canvas, s, clock.left + clock.width / 2f, top + digits + gap + icons / 2f, u, theme)
+    }
+
+    /**
+     * The signal (a Wi-Fi fan, or four mobile bars) and the battery, centred
+     * on ([cx], [cy]) with [STATUS_ICON_GAP_DP] between them, each in its own
+     * width so neither runs into the other.
+     */
     private fun drawStatus(canvas: Canvas, s: PhoneStatus, cx: Float, cy: Float, u: Float, theme: CarTheme) {
         val on = theme.onSurfaceVariant
         val off = (on and 0x00FFFFFF) or 0x55000000
-        val signalW = 13f * u
-        val batteryW = 18f * u
-        val gap = 5f * u
+        val h = STATUS_ICON_DP * u
+        val wifi = s.network == PhoneStatus.Network.WIFI
+        // A 90 degree fan r tall is r * sqrt(2) wide.
+        val signalW = if (wifi) h * 1.414f else 4 * BAR_DP * u + 3 * BAR_GAP_DP * u
+        val batteryW = BATTERY_DP * u
+        val gap = STATUS_ICON_GAP_DP * u
         val left = cx - (signalW + gap + batteryW) / 2f
+        val bottom = cy + h / 2f
         fill.style = Paint.Style.FILL
-        if (s.network == PhoneStatus.Network.WIFI) {
-            // Three arcs and a dot, lit up to the signal's level.
-            iconStroke.strokeWidth = 1.6f * u
+        if (wifi) {
+            // A fan from its point at the bottom, as Android's status bar draws it: dim, lit out to the signal's level.
             val ox = left + signalW / 2f
-            val oy = cy + 5f * u
-            for (i in 1..3) {
-                iconStroke.color = if (s.bars >= i + 1) on else off
-                val r = (3.5f + 3.5f * i) * u
-                rect.set(ox - r, oy - r, ox + r, oy + r)
-                canvas.drawArc(rect, 225f, 90f, false, iconStroke)
+            // Softly rounded corners, as the status bar's.
+            if (fanCornersUnit != u) {
+                fanCorners = CornerPathEffect(1.2f * u)
+                fanCornersUnit = u
             }
-            fill.color = if (s.bars >= 1) on else off
-            canvas.drawCircle(ox, oy - 0.8f * u, 1.5f * u, fill)
+            fill.pathEffect = fanCorners
+            fill.color = off
+            drawFan(canvas, ox, bottom, h)
+            val bars = s.bars.coerceIn(0, 4)
+            if (bars > 0) {
+                fill.color = on
+                drawFan(canvas, ox, bottom, h * (0.2f + 0.2f * bars))
+            }
+            fill.pathEffect = null
         } else {
-            val barW = 2.2f * u
+            val barW = BAR_DP * u
             for (i in 0 until 4) {
                 fill.color = if (s.network == PhoneStatus.Network.MOBILE && s.bars > i) on else off
-                val h = (3f + 2.5f * i) * u
-                val x = left + i * 3.6f * u
-                rect.set(x, cy + 5f * u - h, x + barW, cy + 5f * u)
+                val x = left + i * (BAR_DP + BAR_GAP_DP) * u
+                rect.set(x, bottom - h * (0.4f + 0.2f * i), x + barW, bottom)
                 canvas.drawRoundRect(rect, 0.6f * u, 0.6f * u, fill)
             }
         }
         // The battery: an outline, its tip, and the charge inside.
         val bl = left + signalW + gap
         val bh = 9f * u
+        val body = batteryW - 2f * u
         iconStroke.color = on
         iconStroke.strokeWidth = 1.2f * u
-        rect.set(bl, cy - bh / 2f, bl + batteryW - 2f * u, cy + bh / 2f)
+        rect.set(bl, cy - bh / 2f, bl + body, cy + bh / 2f)
         canvas.drawRoundRect(rect, 2f * u, 2f * u, iconStroke)
         fill.color = on
-        rect.set(bl + batteryW - 1.6f * u, cy - 2f * u, bl + batteryW, cy + 2f * u)
+        rect.set(bl + body + 0.4f * u, cy - 2f * u, bl + batteryW, cy + 2f * u)
         canvas.drawRoundRect(rect, 0.8f * u, 0.8f * u, fill)
         val level = (s.battery ?: 0).coerceIn(0, 100) / 100f
-        val inner = batteryW - 2f * u - 3.2f * u
+        val inner = body - 3.2f * u
         fill.color = if (!s.charging && (s.battery ?: 100) <= 15) theme.error else on
         rect.set(bl + 1.6f * u, cy - bh / 2f + 1.6f * u, bl + 1.6f * u + inner * level, cy + bh / 2f - 1.6f * u)
         if (level > 0f) canvas.drawRoundRect(rect, 1f * u, 1f * u, fill)
+    }
+
+    /** A 90 degree fan of radius [r] pointing down at ([ox], [oy]). */
+    private fun drawFan(canvas: Canvas, ox: Float, oy: Float, r: Float) {
+        fan.rewind()
+        fan.moveTo(ox, oy)
+        rect.set(ox - r, oy - r, ox + r, oy + r)
+        fan.arcTo(rect, 225f, 90f)
+        fan.close()
+        canvas.drawPath(fan, fill)
+    }
+
+    /**
+     * The clock's place during a call the phone screen isn't showing: a green
+     * chip with a handset over the call's time ([time], or just a bigger
+     * handset while it rings or dials). Tapping it opens the phone screen.
+     */
+    private fun drawCallChip(canvas: Canvas, layout: DashboardLayout, time: String, clock: PixelRect) {
+        val inset = layout.px(6f)
+        rect.set(clock.left + inset, clock.top + inset, clock.right - inset, clock.bottom - inset)
+        if (rect.width() <= 0f || rect.height() <= 0f) return
+        fill.color = PhoneIcon.GREEN
+        canvas.drawRoundRect(rect, layout.px(16f), layout.px(16f), fill)
+        fill.color = Color.WHITE
+        val cx = rect.centerX()
+        if (time.isEmpty()) {
+            PhoneIcon.CALL.draw(canvas, cx, rect.centerY(), layout.px(22f), fill)
+            return
+        }
+        val glyph = layout.px(16f)
+        val lineHeight = layout.px(18f)
+        val top = rect.centerY() - (glyph + lineHeight) / 2f
+        PhoneIcon.CALL.draw(canvas, cx, top + glyph / 2f, glyph, fill)
+        val size = text.textSize
+        val colour = text.color
+        text.textSize = layout.px(14f)
+        text.color = Color.WHITE
+        drawLine(canvas, time, rect.left, rect.right, top + glyph, lineHeight, center = true)
+        text.textSize = size
+        text.color = colour
     }
 
     private fun drawCentred(canvas: Canvas, value: String, area: PixelRect) {
@@ -627,7 +718,17 @@ class DashboardPainter : CanvasLayer.Painter {
         EXPAND("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", filled = false),
         SPLIT("M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM15 5v14", filled = false),
         EXIT("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9", filled = false),
+        APPS(
+            "M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z" +
+                "M4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z",
+            filled = true,
+        ),
         MESSAGES("M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-8.5L5 21v-3.5a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z", filled = true),
+        MIC(
+            "M12 3a3 3 0 0 0 -3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0 -3 -3z" +
+                "M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6",
+            filled = false,
+        ),
         PLAY("M8 5.5v13l11-6.5z", filled = true),
         PAUSE("M7 5h4v14H7zM13 5h4v14h-4z", filled = true),
         NEXT("M6 5l9 7-9 7zM17 5h2v14h-2z", filled = true),
@@ -638,6 +739,14 @@ class DashboardPainter : CanvasLayer.Painter {
     }
 
     private companion object {
+        /** The rail's signal and battery icons: their height, the space above them, between them, and their parts. */
+        const val STATUS_ICON_DP = 11f
+        const val STATUS_GAP_DP = 7f
+        const val STATUS_ICON_GAP_DP = 6f
+        const val BAR_DP = 2.4f
+        const val BAR_GAP_DP = 1.2f
+        const val BATTERY_DP = 19f
+
         const val TAG = "rustauto"
         const val ICON_UNITS = 24f
         const val ICON_STROKE = 2f

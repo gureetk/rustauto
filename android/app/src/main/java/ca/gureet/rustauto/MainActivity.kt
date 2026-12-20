@@ -151,6 +151,22 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, HostSettingsActivity::class.java))
         }
 
+        val btnExportLogs = findViewById<Button>(R.id.btnExportLogs)
+        btnExportLogs.setOnClickListener {
+            btnExportLogs.isEnabled = false
+            Thread({
+                val file = LogExport.buildExport(applicationContext)
+                runOnUiThread {
+                    btnExportLogs.isEnabled = true
+                    if (file == null) {
+                        Toast.makeText(this, R.string.export_logs_failed, Toast.LENGTH_SHORT).show()
+                    } else {
+                        startActivity(LogExport.shareIntent(this, file))
+                    }
+                }
+            }, "rustauto-log-export").start()
+        }
+
         requestNotificationPermissionIfNeeded()
         reloadSavedIdentity()
     }

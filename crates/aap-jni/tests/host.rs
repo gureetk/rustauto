@@ -138,6 +138,7 @@ fn test_host_config() -> HostConfig {
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_millis(300),
+        keycodes: Vec::new(),
     }
 }
 

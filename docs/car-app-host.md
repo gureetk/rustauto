@@ -162,9 +162,32 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
     launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
-    the split/full toggle and exit at the far end. Every button is 56 dp
-    with 8 dp between them; the lit one gets a round tonal highlight, and
-    unread conversations a badge.
+    the split/full toggle and the apps button at the far end. Every button is
+    56 dp with 8 dp between them; the lit one gets a round tonal highlight,
+    and unread conversations a badge. Tapping the clock opens the phone
+    screen; during a call with the phone screen closed, the clock becomes a
+    green chip with the call's time.
+  - The apps button opens the launcher (`launcher/`) where the media screen
+    goes: the car apps (navigation first), Phone, the messaging apps, the
+    media apps and Car screen (the car's own screen), as tiles of 88 to
+    128 dp. A car app switches the session to it, a media app opens on the
+    media screen, and Phone opens the phone screen (`phone/`). A messaging
+    app opens its conversations still on the phone (unread first) in the
+    message panel, and its tile carries a badge with its unread
+    conversations. The messaging apps are the ones whose
+    `automotive_app_desc` has `<uses name="notification"/>` (Signal, Molly,
+    WhatsApp, Google Messages) plus any app rustauto has seen post a message
+    (`MessagingApps`, read on a background thread), less the ones turned
+    off in the settings. More tiles than fit scroll and fling (`DragScroll`).
+  - Motion (`theme/Motion.kt`, `theme/CardMotion.kt`): the launcher grows
+    out of the apps button with its tiles coming in one after another, and a
+    pressed tile dims and shrinks. A media app, the phone or a messaging
+    app's conversations opened from a tile grow out of the tile's icon, as
+    phones open apps; opened any other way they rise or slide into place.
+    Card transitions move whole layers on the GPU, so only the tile
+    cascade, presses, the phone's tab pill and its ringing pulse repaint,
+    and only while they move. With the phone's animations off everything is
+    a 100 ms fade.
   - The navigation card is one widget card in the map's top-left corner:
     the turn block (maneuver, distance, road) on the turn card colour, the
     "Then" row, lanes and the ETA block, 4 dp apart. It's 280 dp wide (300
@@ -202,12 +225,31 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   and sends Previous, Play/Pause and Next through its `TransportControls`. Art is
   scaled to at most 320 px once per track. Without access, the panel says
   where to allow it.
-- Touch: the head unit's input channel is opened with an empty key binding,
-  so steering wheel buttons stay with Bluetooth. Touch events go from Rust to
-  `Scene.onTouch()`. `TouchMapping` scales them from the head unit's touch
-  screen size (from service discovery) to the visible area. A tap is a press
-  and a release on the same button, with 8 dp of slop. Everything else was
-  ignored until Milestone 5 (below) sent touches on the app's screen to it.
+- Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
+  scales them from the head unit's touch screen size (from service
+  discovery) to the visible area, or, when the touch screen is exactly the
+  video frame's size, shifts them by the margins. The phone's settings have
+  a Touch debugging section that forces either reading (Shown area or Full
+  video resolution) from the next touch, and can mark each touch on the car
+  screen (`TouchMarker`, its own layer at `Z_DEBUG`) with the car's raw
+  coordinates and where they landed; each press is logged as
+  `touch: car x,y -> x,y (mode: reading)`. A tap is a press and a release on
+  the same button, with 8 dp of slop. Everything else was ignored until
+  Milestone 5 (below) sent touches on the app's screen to it.
+- Steering wheel buttons: with the setting on (the default), the session
+  binds the wheel keys the head unit lists in its input channel's
+  `supported_keycodes` (`input::WHEEL_KEYCODES`: call, end call, headset
+  hook, search, voice assist and the media keys; never the rotary knob or
+  the D-pad). The head unit then sends their presses over USB instead of
+  handling them itself: `SessionEvent::Keys`, `RustAutoCallback.onKey()`,
+  `Scene.onKey()`. `WheelKeys` turns each press into one action, on the way
+  down: the media keys drive the music app playing (`MediaWatcher`), Call
+  answers a ringing call or opens the phone screen, End call hangs up or
+  declines, and Search or Voice assist opens the phone's assistant
+  (`VoiceAssistant`). Log: `head unit keys: [...]` at discovery, `binding the
+  car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
+  With the setting off, no keys are bound and they stay with the car (media
+  keys over Bluetooth).
 - Day and night: when the head unit's sensor channel advertises `NIGHT_DATA`,
   the phone sends a `SENSOR_START_REQUEST` for it as the channel opens. Night
   mode readings (`SensorEventIndication.night_mode`, from the car's light

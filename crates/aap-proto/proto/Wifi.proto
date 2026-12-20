@@ -391,11 +391,15 @@ message VideoResolution
 
 message VideoFPS
 {
+    // Android Auto's VideoFrameRateType numbers 60 fps as 1 and 30 fps as 2
+    // (recovered in opencardev/aasdk and aa-proxy-rs). The old aasdk proto
+    // this file started from had them the other way round, which sent a
+    // 30 fps car twice the frames it asked for.
     enum Enum
     {
         NONE = 0;
-        _30 = 1;
-        _60 = 2;
+        _60 = 1;
+        _30 = 2;
     }
 }
 

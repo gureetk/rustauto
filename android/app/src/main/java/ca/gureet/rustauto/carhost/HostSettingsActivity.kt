@@ -1,5 +1,7 @@
 package ca.gureet.rustauto.carhost
 
+import android.Manifest
+import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -27,11 +29,13 @@ import androidx.core.view.WindowInsetsCompat
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
+import ca.gureet.rustauto.dashboard.TouchMode
 import ca.gureet.rustauto.theme.ThemeChoice
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
 import ca.gureet.rustauto.media.MediaApps
 import ca.gureet.rustauto.messages.MessageSettings
+import ca.gureet.rustauto.phone.CallCenter
 
 /**
  * Car screen settings: which navigation app rustauto shows (or the test
@@ -44,6 +48,7 @@ import ca.gureet.rustauto.messages.MessageSettings
 class HostSettingsActivity : AppCompatActivity() {
     private var pad = 0
     private lateinit var mediaStatus: TextView
+    private lateinit var phoneStatus: TextView
     private var appCheck: MediaAppCheck? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,11 +79,15 @@ class HostSettingsActivity : AppCompatActivity() {
 
         addNavigationSection(content)
         addThemeSection(content)
+        addVoiceSection(content)
+        addWheelSection(content)
         addPlayerSection(content)
         addPortraitPlayerSection(content)
         addMessagesSection(content)
+        addPhoneSection(content)
         addMediaSection(content)
         addMediaAppsSection(content)
+        addTouchDebugSection(content)
 
         setContentView(root)
     }
@@ -94,6 +103,8 @@ class HostSettingsActivity : AppCompatActivity() {
         mediaStatus.setText(
             if (MediaAccess.granted(this)) R.string.host_settings_media_granted else R.string.host_settings_media_missing,
         )
+        // Back from the permission dialog.
+        refreshPhoneStatus()
     }
 
     private fun addNavigationSection(content: LinearLayout) {
@@ -154,6 +165,45 @@ class HostSettingsActivity : AppCompatActivity() {
                 HostSettings.savePlayerOpacity(this, it)
             },
         )
+    }
+
+    private fun addVoiceSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_voice_heading))
+        val available = VoiceAssistant.available(this)
+        content.addView(hint(if (available) R.string.host_settings_voice_hint else R.string.host_settings_voice_unavailable))
+        content.addView(switch(R.string.host_settings_voice_button, available && HostSettings.voiceButton(this)) {
+            HostSettings.saveVoiceButton(this, it)
+        }.apply { isEnabled = available })
+    }
+
+    private fun addWheelSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_wheel_heading))
+        content.addView(hint(R.string.host_settings_wheel_hint))
+        content.addView(switch(R.string.host_settings_wheel_keys, HostSettings.wheelKeys(this)) {
+            HostSettings.saveWheelKeys(this, it)
+        })
+    }
+
+    /** Debugging a car whose taps land in the wrong place. */
+    private fun addTouchDebugSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_touch_heading))
+        content.addView(hint(R.string.host_settings_touch_hint))
+        val group = RadioGroup(this)
+        content.addView(group)
+        val current = HostSettings.touchMode(this)
+        val choices = listOf(
+            TouchMode.AUTO to R.string.host_settings_touch_auto,
+            TouchMode.SHOWN to R.string.host_settings_touch_shown,
+            TouchMode.FRAME to R.string.host_settings_touch_frame,
+        )
+        for ((mode, label) in choices) {
+            group.addView(option(getString(label), checked = mode == current, enabled = true) {
+                HostSettings.saveTouchMode(this, mode)
+            })
+        }
+        content.addView(switch(R.string.host_settings_show_touches, HostSettings.showTouches(this)) {
+            HostSettings.saveShowTouches(this, it)
+        })
     }
 
     private fun addPlayerSection(content: LinearLayout) {
@@ -289,6 +339,42 @@ class HostSettingsActivity : AppCompatActivity() {
         val value = android.util.TypedValue()
         theme.resolveAttribute(android.R.attr.selectableItemBackground, value, true)
         return value.resourceId
+    }
+
+    private fun addPhoneSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_phone_heading))
+        content.addView(hint(R.string.host_settings_phone_hint))
+        phoneStatus = TextView(this).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, pad / 4, 0, pad / 4)
+        }
+        content.addView(phoneStatus)
+        content.addView(Button(this).apply {
+            setText(R.string.host_settings_phone_button)
+            setOnClickListener {
+                val missing = PHONE_PERMISSIONS.keys.filter { !CallCenter.granted(this@HostSettingsActivity, it) }
+                if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), PHONE_REQUEST)
+            }
+        })
+    }
+
+    private fun refreshPhoneStatus() {
+        val missing = PHONE_PERMISSIONS.filterKeys { !CallCenter.granted(this, it) }.values
+        val access = if (missing.isEmpty()) {
+            getString(R.string.host_settings_phone_granted)
+        } else {
+            getString(R.string.host_settings_phone_missing, missing.joinToString(", "))
+        }
+        val full = getString(if (ongoingCallsAllowed()) R.string.host_settings_phone_full_on else R.string.host_settings_phone_full_off)
+        phoneStatus.text = "$access\n$full"
+    }
+
+    /** Whether the user allowed MANAGE_ONGOING_CALLS over adb, so Android binds the in-call service. */
+    private fun ongoingCallsAllowed(): Boolean = try {
+        getSystemService(AppOpsManager::class.java)
+            ?.unsafeCheckOpNoThrow("android:manage_ongoing_calls", applicationInfo.uid, packageName) == AppOpsManager.MODE_ALLOWED
+    } catch (e: RuntimeException) {
+        false
     }
 
     private fun addMediaSection(content: LinearLayout) {
@@ -441,6 +527,17 @@ class HostSettingsActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val PHONE_REQUEST = 41
+
+        /** The phone screen's runtime permissions, with the names Android's settings use for them. */
+        val PHONE_PERMISSIONS = mapOf(
+            Manifest.permission.READ_PHONE_STATE to "Phone",
+            Manifest.permission.ANSWER_PHONE_CALLS to "Phone (answer calls)",
+            Manifest.permission.CALL_PHONE to "Phone (make calls)",
+            Manifest.permission.READ_CALL_LOG to "Call logs",
+            Manifest.permission.READ_CONTACTS to "Contacts",
+        )
+
         /** Quick replies are short; this keeps one to a line or two on the car screen. */
         const val MAX_REPLY_LENGTH = 80
         const val OPACITY_STEP = 5

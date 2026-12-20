@@ -91,7 +91,7 @@ data class StepCard(
     val text: List<String>,
 ) {
     fun summary(): String = "maneuver $maneuverType (${glyph.describe()})" +
-        (text.firstOrNull()?.let { " \"$it\"" } ?: "") +
+        (if (text.isNotEmpty()) ", with text" else "") +
         (if (image == null) ", built-in arrow" else "")
 }
 

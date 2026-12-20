@@ -19,10 +19,11 @@ use std::time::{Duration, Instant};
 use aap_proto::wifi;
 use bytes::Bytes;
 
+use crate::av::{self, AvMessage};
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
-use crate::input::{self, InputMessage, TouchInput};
+use crate::input::{self, InputMessage, KeyInput, TouchInput};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
@@ -44,6 +45,14 @@ const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
+// How long to wait for every CHANNEL_OPEN_RESPONSE before carrying on without
+// the channels that stayed silent. Not yet measured against a real head unit;
+// the DHU answers all of them within milliseconds.
+const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+// How long the video window may stay full before it is reported as stalled.
+const VIDEO_STALL_WARNING: Duration = Duration::from_secs(2);
+
 /// Configuration for a [`Session`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionConfig {
@@ -62,6 +71,11 @@ pub struct SessionConfig {
     pub ping_timeout: Duration,
     /// Maximum time to wait for a `SHUTDOWN_RESPONSE` after phone-initiated shutdown.
     pub shutdown_timeout: Duration,
+    /// Hardware keys (Android key codes) to ask the head unit for, such as
+    /// [`input::WHEEL_KEYCODES`]. Only the ones its input channel lists are
+    /// bound ([`input::keys_to_bind`]); empty binds none, leaving every key
+    /// with the car.
+    pub keycodes: Vec<u32>,
 }
 
 impl Default for SessionConfig {
@@ -74,6 +88,7 @@ impl Default for SessionConfig {
             ping_interval: DEFAULT_PING_INTERVAL,
             ping_timeout: DEFAULT_PING_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
+            keycodes: Vec::new(),
         }
     }
 }
@@ -290,6 +305,8 @@ pub enum SessionEvent {
     /// A touch on the head unit's screen, in its touch screen's coordinates
     /// ([`HeadUnitInfo::touch_screen`]).
     Touch(TouchInput),
+    /// Presses of the hardware keys bound with [`SessionConfig::keycodes`].
+    Keys(KeyInput),
     /// The car switched between day and night (its light sensor or
     /// headlights), or reported it for the first time. Sent only when the
     /// value changes.
@@ -394,11 +411,14 @@ impl VideoResolution {
 }
 
 /// Frame rate advertised in a head unit's `VideoConfig`.
+///
+/// Android Auto's `VideoFrameRateType` numbers 60 fps as 1 and 30 fps as 2,
+/// the reverse of the old aasdk proto this crate started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoFps {
-    /// 30 fps (wire value 1).
+    /// 30 fps (wire value 2).
     Fps30,
-    /// 60 fps (wire value 2).
+    /// 60 fps (wire value 1).
     Fps60,
     /// Unrecognized or `NONE` wire frame rate value.
     Unknown(i32),
@@ -409,9 +429,19 @@ impl VideoFps {
     #[must_use]
     pub const fn from_wire(raw: i32) -> Self {
         match raw {
-            1 => Self::Fps30,
-            2 => Self::Fps60,
+            1 => Self::Fps60,
+            2 => Self::Fps30,
             other => Self::Unknown(other),
+        }
+    }
+
+    /// The raw protobuf `VideoFPS.Enum` wire integer.
+    #[must_use]
+    pub const fn to_wire(self) -> i32 {
+        match self {
+            Self::Fps60 => 1,
+            Self::Fps30 => 2,
+            Self::Unknown(raw) => raw,
         }
     }
 
@@ -515,9 +545,14 @@ impl ChannelType {
     /// this channel type during startup.
     #[must_use]
     pub const fn should_open(&self) -> bool {
-        // Opens every advertised channel except vendor extensions and unknown
-        // descriptors. DHU 2.0 accepted all of them.
-        !matches!(self, Self::VendorExtension { .. } | Self::Unknown { .. })
+        // Opens every advertised channel except vendor extensions, unknown
+        // descriptors, and the Bluetooth and Wi-Fi setup channels. We never
+        // drive pairing or wireless setup, and opening those channels on a
+        // car can start flows on its side that then wait on us forever.
+        !matches!(
+            self,
+            Self::VendorExtension { .. } | Self::Unknown { .. } | Self::Bluetooth | Self::Wifi
+        )
     }
 }
 
@@ -532,6 +567,8 @@ pub struct ChannelInfo {
     pub video_configs: Vec<VideoConfigInfo>,
     /// Touch screen size advertised on an input channel, if it has one.
     pub touch_screen: Option<TouchScreenSize>,
+    /// Hardware keys (Android key codes) advertised on an input channel.
+    pub keycodes: Vec<u32>,
     /// Sensors advertised on a sensor channel (empty for other channels).
     pub sensors: Vec<SensorKind>,
 }
@@ -583,6 +620,16 @@ impl HeadUnitInfo {
         self.channels
             .iter()
             .find(|ch| matches!(ch.kind, ChannelType::Video))
+    }
+
+    /// Returns the hardware keys (Android key codes) of every input channel.
+    #[must_use]
+    pub fn keycodes(&self) -> Vec<u32> {
+        self.channels
+            .iter()
+            .filter(|ch| matches!(ch.kind, ChannelType::Input))
+            .flat_map(|ch| ch.keycodes.iter().copied())
+            .collect()
     }
 
     /// Returns the touch screen size of the first input channel that has one.
@@ -640,7 +687,15 @@ pub struct Session {
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
+    /// When the head unit last sent anything other than a `PING_RESPONSE`.
+    last_heard_at: Option<Instant>,
     shutdown_deadline: Option<Instant>,
+    /// When to stop waiting for unanswered `CHANNEL_OPEN_REQUEST`s.
+    channel_open_deadline: Option<Instant>,
+    /// Since when the video window has been full, and whether that stall was
+    /// already logged.
+    video_full_since: Option<Instant>,
+    video_stall_logged: bool,
     night: Option<bool>,
 }
 
@@ -674,7 +729,11 @@ impl Session {
             ready_at: None,
             next_ping_at: None,
             pending_ping: None,
+            last_heard_at: None,
             shutdown_deadline: None,
+            channel_open_deadline: None,
+            video_full_since: None,
+            video_stall_logged: false,
             night: None,
         }
     }
@@ -776,6 +835,16 @@ impl Session {
     }
 
     /// Whether the head unit advertised `kind` on sensor channel `channel`.
+    /// The configured keys that input channel `channel` lists.
+    fn keys_to_bind(&self, channel: u8) -> Vec<u32> {
+        let supported = self
+            .head_unit
+            .as_ref()
+            .and_then(|hu| hu.channels.iter().find(|ch| ch.id == channel))
+            .map_or(&[][..], |ch| ch.keycodes.as_slice());
+        input::keys_to_bind(supported, &self.config.keycodes)
+    }
+
     fn advertises_sensor(&self, channel: u8, kind: SensorKind) -> bool {
         self.head_unit.as_ref().is_some_and(|hu| {
             hu.channels
@@ -836,9 +905,14 @@ impl Session {
             Ok(InputMessage::Touch(touch)) => {
                 vec![SessionOutput::Event(SessionEvent::Touch(touch))]
             }
-            Ok(InputMessage::Buttons { keys }) => {
-                tracing::debug!(channel, keys, "ignoring button events (no keys bound)");
-                Vec::new()
+            Ok(InputMessage::Keys(keys)) => {
+                if keys.other > 0 {
+                    tracing::debug!(channel, events = keys.other, "ignoring knob events");
+                }
+                if keys.keys.is_empty() {
+                    return Vec::new();
+                }
+                vec![SessionOutput::Event(SessionEvent::Keys(keys))]
             }
             Ok(InputMessage::BindingResponse { status }) => {
                 if status == wifi::status::Enum::Ok as i32 {
@@ -873,8 +947,43 @@ impl Session {
             SessionState::TlsHandshake => self.on_message_tls_handshake(msg),
             SessionState::AwaitingAuthComplete => self.on_message_awaiting_auth_complete(msg),
             SessionState::ServiceDiscovery => self.on_message_service_discovery(msg, now),
-            SessionState::OpeningChannels => self.on_message_opening_channels(msg, now),
-            SessionState::Ready => self.on_message_ready(msg, now),
+            SessionState::OpeningChannels | SessionState::Ready => {
+                let state = self.state;
+                let channel = msg.channel;
+                let is_pong = channel == CONTROL_CHANNEL_ID
+                    && peek_msg_id(&msg.payload).ok() == Some(msg_id::PING_RESPONSE);
+                if !is_pong {
+                    self.last_heard_at = Some(now);
+                }
+                let result = if state == SessionState::Ready {
+                    self.on_message_ready(msg, now)
+                } else {
+                    self.on_message_opening_channels(msg, now)
+                };
+                match result {
+                    // Once the channels are being opened the car may already
+                    // be projecting, so one odd message from the head unit
+                    // must not end the session: the car keeps showing the last
+                    // frame, gives up on the phone and restarts its projection
+                    // stack. Log it and carry on, as a phone would. A message
+                    // that should have been encrypted is dropped the same way;
+                    // it is never acted on.
+                    Err(
+                        err @ (SessionError::UnexpectedMessage { .. }
+                        | SessionError::Decode { .. }
+                        | SessionError::UnencryptedMessage { .. }),
+                    ) => {
+                        tracing::warn!(
+                            state = %state,
+                            channel,
+                            error = %err,
+                            "ignoring a head unit message we can't handle"
+                        );
+                        Ok(Vec::new())
+                    }
+                    other => other,
+                }
+            }
             SessionState::ShuttingDown => self.on_message_shutting_down(msg),
             SessionState::Closed => {
                 let id = peek_msg_id(&msg.payload)?;
@@ -1153,6 +1262,7 @@ impl Session {
                 if to_open.is_empty() {
                     self.enter_ready(now, &mut outputs);
                 } else {
+                    self.channel_open_deadline = now.checked_add(CHANNEL_OPEN_TIMEOUT);
                     self.transition_to(SessionState::OpeningChannels, &mut outputs);
                     for channel_id in to_open {
                         outputs.push(SessionOutput::Send(OutgoingMessage {
@@ -1268,17 +1378,22 @@ impl Session {
                 let is_video = matches!(tracked.kind, ChannelType::Video);
                 let is_input = matches!(tracked.kind, ChannelType::Input);
                 let is_sensor = matches!(tracked.kind, ChannelType::Sensor);
+                let is_audio = matches!(tracked.kind, ChannelType::Audio { .. });
                 if resp.status == wifi::status::Enum::Ok as i32 {
                     tracked.state = ChannelState::Open;
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelOpened {
                         channel: msg.channel,
                     }));
                     if is_input {
+                        let keys = self.keys_to_bind(msg.channel);
+                        if !keys.is_empty() {
+                            tracing::info!(channel = msg.channel, ?keys, "binding the car's keys");
+                        }
                         outputs.push(SessionOutput::Send(OutgoingMessage {
                             channel: msg.channel,
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Input,
-                            payload: input::binding_request(),
+                            payload: input::binding_request(&keys),
                         }));
                     }
                     if is_sensor && self.advertises_sensor(msg.channel, SensorKind::Night) {
@@ -1288,6 +1403,22 @@ impl Session {
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Input,
                             payload: sensor::start_request(SensorKind::Night),
+                        }));
+                    }
+                    if is_audio {
+                        // A phone sets up every audio channel it opens, even
+                        // if it never plays through it, so the head unit is
+                        // not left with a half-open audio sink. rustauto sends
+                        // no audio; the SETUP_RESPONSE is logged and ignored.
+                        outputs.push(SessionOutput::Send(OutgoingMessage {
+                            channel: msg.channel,
+                            flags: MessageFlags::new(false, true),
+                            priority: Priority::Control,
+                            payload: av::encode(&AvMessage::SetupRequest(
+                                wifi::AvChannelSetupRequest {
+                                    config_index: av::media_codec::AUDIO_PCM,
+                                },
+                            )),
                         }));
                     }
                     if is_video && self.video.is_none() {
@@ -1302,7 +1433,7 @@ impl Session {
                             .cloned()
                             .zip(u32::try_from(requested_index).ok());
                         let Some((chosen_config, config_index_u32)) = chosen else {
-                            self.close_with(
+                            self.close_with_goodbye(
                                 CloseCause::VideoConfigUnavailable {
                                     channel: msg.channel,
                                     requested_index,
@@ -1323,7 +1454,7 @@ impl Session {
                         channel: msg.channel,
                     }));
                     if is_video {
-                        self.close_with(
+                        self.close_with_goodbye(
                             CloseCause::VideoChannelFailed {
                                 channel: msg.channel,
                             },
@@ -1485,7 +1616,7 @@ impl Session {
         let step = video.handle_message(payload, state)?;
         let mut outputs = step.outputs;
         if let Some(cause) = step.close {
-            self.close_with(cause, &mut outputs);
+            self.close_with_goodbye(cause, &mut outputs);
         }
         Ok(outputs)
     }
@@ -1508,12 +1639,91 @@ impl Session {
         video.submit_frame(data, timestamp_us, codec_config)
     }
 
+    /// Logs once when the video window has been full for
+    /// [`VIDEO_STALL_WARNING`]: the head unit has stopped acknowledging
+    /// frames, so the picture is frozen although the session is still up.
+    fn check_video_stall(&mut self, now: Instant) {
+        let Some(video) = self.video.as_ref().filter(|v| v.window_is_full()) else {
+            if self.video_stall_logged {
+                tracing::info!("video is moving again; the head unit acknowledged a frame");
+            }
+            self.video_full_since = None;
+            self.video_stall_logged = false;
+            return;
+        };
+        let since = *self.video_full_since.get_or_insert(now);
+        let stalled_for = now.saturating_duration_since(since);
+        if !self.video_stall_logged && stalled_for >= VIDEO_STALL_WARNING {
+            self.video_stall_logged = true;
+            tracing::warn!(
+                channel = video.channel(),
+                in_flight = video.in_flight(),
+                max_unacked = video.max_unacked(),
+                stalled_ms = stalled_for.as_millis(),
+                "video stalled: the head unit has not acknowledged a frame, so no new frames can be sent"
+            );
+        }
+    }
+
+    /// Stops waiting for channels that never answered `CHANNEL_OPEN_REQUEST`.
+    /// Without video there is nothing to show, so that still ends the
+    /// session; any other silent channel is written off and the session
+    /// becomes Ready with the rest.
+    fn give_up_on_silent_channels(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        let mut video_missing = None;
+        for (&id, tracked) in &mut self.channels {
+            if tracked.state != ChannelState::Opening {
+                continue;
+            }
+            tracing::warn!(
+                channel = id,
+                kind = ?tracked.kind,
+                "head unit never answered CHANNEL_OPEN_REQUEST; carrying on without this channel"
+            );
+            tracked.state = ChannelState::Failed;
+            outputs.push(SessionOutput::Event(SessionEvent::ChannelFailed {
+                channel: id,
+            }));
+            if matches!(tracked.kind, ChannelType::Video) {
+                video_missing.get_or_insert(id);
+            }
+        }
+        if let Some(channel) = video_missing {
+            self.close_with_goodbye(CloseCause::VideoChannelFailed { channel }, outputs);
+        } else {
+            self.enter_ready(now, outputs);
+        }
+    }
+
     fn handle_tick(&mut self, now: Instant) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
+        self.check_video_stall(now);
         match self.state {
+            SessionState::OpeningChannels => {
+                if self
+                    .channel_open_deadline
+                    .is_some_and(|deadline| now >= deadline)
+                {
+                    self.give_up_on_silent_channels(now, &mut outputs);
+                }
+            }
             SessionState::Ready => {
                 if let Some(pending) = self.pending_ping {
-                    if now >= pending.deadline {
+                    let heard_recently = self.last_heard_at.is_some_and(|heard| {
+                        now.saturating_duration_since(heard) < self.config.ping_timeout
+                    });
+                    if now >= pending.deadline && heard_recently {
+                        // The head unit is still talking (its own pings, video
+                        // ACKs) but didn't answer ours, or answered with a
+                        // timestamp we don't recognise. It's alive, so ping
+                        // again rather than end a working session.
+                        tracing::warn!(
+                            timestamp = pending.timestamp,
+                            "no PING_RESPONSE in time but the head unit is still sending; pinging again"
+                        );
+                        self.pending_ping = None;
+                        self.next_ping_at = Some(now);
+                    } else if now >= pending.deadline {
                         self.close_with(CloseCause::PingTimeout, &mut outputs);
                     }
                 } else if self.next_ping_at.is_some_and(|next| now >= next) {
@@ -1549,7 +1759,6 @@ impl Session {
             | SessionState::TlsHandshake
             | SessionState::AwaitingAuthComplete
             | SessionState::ServiceDiscovery
-            | SessionState::OpeningChannels
             | SessionState::Closed => {}
         }
         outputs
@@ -1596,7 +1805,36 @@ impl Session {
         outputs
     }
 
+    /// The `SHUTDOWN_REQUEST` to send before ending the session on an error,
+    /// or `None` when the head unit can't read one yet (before authentication)
+    /// or was already told. Without it the car keeps the last frame on screen
+    /// until it times out and restarts projection.
+    #[must_use]
+    pub fn goodbye(&self) -> Option<OutgoingMessage> {
+        matches!(
+            self.state,
+            SessionState::ServiceDiscovery | SessionState::OpeningChannels | SessionState::Ready
+        )
+        .then(|| {
+            control_outgoing(
+                ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+                    reason: wifi::shutdown_reason::Enum::Quit as i32,
+                }),
+                true,
+            )
+        })
+    }
+
+    /// Like [`Self::close_with`], but tells the head unit first.
+    fn close_with_goodbye(&mut self, cause: CloseCause, outputs: &mut Vec<SessionOutput>) {
+        if let Some(msg) = self.goodbye() {
+            outputs.push(SessionOutput::Send(msg));
+        }
+        self.close_with(cause, outputs);
+    }
+
     fn enter_ready(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        self.channel_open_deadline = None;
         self.ready_at = Some(now);
         self.pending_ping = None;
         self.next_ping_at = now.checked_add(self.config.ping_interval);
@@ -1615,6 +1853,7 @@ impl Session {
         self.pending_ping = None;
         self.next_ping_at = None;
         self.shutdown_deadline = None;
+        self.channel_open_deadline = None;
         self.transition_to(SessionState::Closed, outputs);
         outputs.push(SessionOutput::Event(SessionEvent::Closed(cause.clone())));
         outputs.push(SessionOutput::Close(cause));
@@ -1704,6 +1943,11 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
             kind,
             video_configs,
             touch_screen,
+            keycodes: desc
+                .input_channel
+                .as_ref()
+                .map(|input| input.supported_keycodes.clone())
+                .unwrap_or_default(),
             sensors: desc
                 .sensor_channel
                 .as_ref()
@@ -1944,6 +2188,28 @@ mod tests {
             );
             assert_eq!(VideoResolution::Unknown(wire).to_wire(), wire);
             assert_eq!(VideoResolution::Unknown(wire).dimensions(), None);
+        }
+    }
+
+    #[test]
+    fn video_frame_rates_follow_android_autos_numbering() {
+        // VideoFrameRateType: VIDEO_FPS_60 = 1, VIDEO_FPS_30 = 2. A head unit
+        // that sends 2 wants 30 fps, not 60.
+        for (wire, fps, hz) in [(1, VideoFps::Fps60, 60), (2, VideoFps::Fps30, 30)] {
+            assert_eq!(VideoFps::from_wire(wire), fps, "wire {wire}");
+            assert_eq!(fps.to_wire(), wire);
+            assert_eq!(fps.as_u32(), Some(hz));
+        }
+        assert_eq!(
+            wifi::video_fps::Enum::_30 as i32,
+            VideoFps::Fps30.to_wire(),
+            "the proto and VideoFps must agree"
+        );
+        assert_eq!(wifi::video_fps::Enum::_60 as i32, VideoFps::Fps60.to_wire());
+        for wire in [0, 3, -1, i32::MAX] {
+            assert_eq!(VideoFps::from_wire(wire), VideoFps::Unknown(wire));
+            assert_eq!(VideoFps::Unknown(wire).to_wire(), wire);
+            assert_eq!(VideoFps::Unknown(wire).as_u32(), None);
         }
     }
 

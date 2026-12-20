@@ -21,6 +21,8 @@ import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.projection.Scene
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -118,7 +120,7 @@ class RustAutoService : Service() {
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartTcp(port, callback)
+            RustAuto.nativeStartTcp(port, HostSettings.wheelKeys(this), callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartTcp threw", err)
             0L
@@ -142,7 +144,8 @@ class RustAutoService : Service() {
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus,
                 framesSent = 0L,
-                lastError = null,
+                // Keep the previous session's error: when the car restarts
+                // projection after a failure, it's the only clue left.
             )
         }
         updateNotification(stateText)
@@ -156,10 +159,15 @@ class RustAutoService : Service() {
             stopServiceCleanly()
             return
         }
-        if (activeSession != null) {
-            Log.w(TAG, "Ignoring USB attach while another session is active; closing rejected fd")
-            closeDetachedFd(fd)
-            return
+        val stale = activeSession
+        if (stale != null) {
+            // A new accessory connection means the car started over (it
+            // restarts projection after a failure). The old connection is
+            // dead even if its session hasn't noticed yet, so replace it;
+            // turning the new one away would leave the car talking to nobody.
+            Log.w(TAG, "USB attached while a session was active; replacing the old session")
+            activeSession = null
+            teardownSession(stale)
         }
         if (!ensureIdentityLoaded()) {
             closeDetachedFd(fd)
@@ -173,7 +181,7 @@ class RustAutoService : Service() {
         // Rust ALWAYS takes ownership of `fd` inside `nativeStartUsb` and closes
         // it once even if startup returns 0.
         val rawHandle = try {
-            RustAuto.nativeStartUsb(fd, callback)
+            RustAuto.nativeStartUsb(fd, HostSettings.wheelKeys(this), callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartUsb threw", err)
             0L
@@ -197,7 +205,8 @@ class RustAutoService : Service() {
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus,
                 framesSent = 0L,
-                lastError = null,
+                // Keep the previous session's error: when the car restarts
+                // projection after a failure, it's the only clue left.
             )
         }
         updateNotification(stateText)
@@ -304,6 +313,14 @@ class RustAutoService : Service() {
             }
         }
 
+        override fun onKey(code: Int, down: Boolean, longPress: Boolean) {
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    session.scene.onKey(code, down, longPress)
+                }
+            }
+        }
+
         override fun onNightMode(night: Boolean) {
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
@@ -366,6 +383,9 @@ class RustAutoService : Service() {
         override fun onClosed(cause: String) {
             // Immediately tell encoder to stop drawing/draining on its own threads.
             session.encoder.onClosed()
+            Log.w(TAG, "Session closed: $cause")
+            val appContext = applicationContext
+            Thread({ LogExport.saveSessionLog(appContext, cause) }, "rustauto-log-save").start()
             mainHandler.post {
                 val current = activeSession
                 if (current != null && current.id == sessionId) {
@@ -376,7 +396,11 @@ class RustAutoService : Service() {
                         it.copy(
                             isRunning = false,
                             sessionState = "Closed",
-                            lastError = if (isNormalLocalStop) it.lastError else cause,
+                            lastError = if (isNormalLocalStop) {
+                                it.lastError
+                            } else {
+                                "${LocalTime.now().format(ERROR_TIME)} $cause"
+                            },
                         )
                     }
                     stopServiceCleanly()
@@ -523,6 +547,7 @@ class RustAutoService : Service() {
 
     companion object {
         private const val TAG = "rustauto"
+        private val ERROR_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
         private const val NOTIFICATION_CHANNEL_ID = "rustauto_session"
         private const val NOTIFICATION_ID = 1001
         private const val FRAME_UI_THROTTLE_MS = 200L

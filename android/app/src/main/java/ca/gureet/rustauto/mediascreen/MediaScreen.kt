@@ -423,7 +423,7 @@ class MediaScreen(
     }
 
     private fun describe(target: MediaTarget): String = when (target) {
-        is MediaTarget.Item -> "item \"${target.item.title.take(40)}\"" + if (target.item.browsable) " (folder)" else ""
+        is MediaTarget.Item -> "item" + if (target.item.browsable) " (folder)" else ""
         is MediaTarget.App -> "app ${target.packageName}"
         is MediaTarget.Tab -> "tab ${target.index}"
         is MediaTarget.KeyTarget -> "key"
