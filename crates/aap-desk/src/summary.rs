@@ -485,11 +485,7 @@ pub const fn video_resolution_raw(res: VideoResolution) -> i32 {
 /// Returns the raw protobuf `VideoFPS.Enum` wire integer for a [`VideoFps`].
 #[must_use]
 pub const fn video_fps_raw(fps: VideoFps) -> i32 {
-    match fps {
-        VideoFps::Fps30 => 1,
-        VideoFps::Fps60 => 2,
-        VideoFps::Unknown(raw) => raw,
-    }
+    fps.to_wire()
 }
 
 /// Formats one [`VideoConfigInfo`] including its raw resolution enum value,
