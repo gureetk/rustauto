@@ -565,6 +565,7 @@ class HostSettingsActivity : AppCompatActivity() {
             Manifest.permission.ANSWER_PHONE_CALLS to "Phone (answer calls)",
             Manifest.permission.CALL_PHONE to "Phone (make calls)",
             Manifest.permission.READ_CALL_LOG to "Call logs",
+            Manifest.permission.PROCESS_OUTGOING_CALLS to "Call logs (outgoing calls)",
             Manifest.permission.READ_CONTACTS to "Contacts",
         )
 

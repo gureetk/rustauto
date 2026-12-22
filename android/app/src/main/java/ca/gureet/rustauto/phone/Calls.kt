@@ -2,7 +2,10 @@ package ca.gureet.rustauto.phone
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -15,6 +18,7 @@ import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 
 /** What the car screen shows about the phone's call. Holds a number but is never logged. */
 data class CallInfo(
@@ -323,10 +327,52 @@ class CallStateWatcher(private val context: Context) {
         } catch (e: RuntimeException) {
             Log.w("rustauto", "phone: can't watch the call state (${e.javaClass.simpleName})")
         }
+        startOutgoing()
+    }
+
+    /**
+     * The telephony service never gives an outgoing call's number, wherever
+     * it was dialed (the car's own dialer over Bluetooth, the phone, a voice
+     * assistant). Android still announces each outgoing call with its
+     * number to apps allowed `PROCESS_OUTGOING_CALLS` (in the Call logs
+     * permission), so the call screen takes it from there.
+     */
+    private var outgoing: BroadcastReceiver? = null
+
+    private fun startOutgoing() {
+        if (outgoing != null || !CallCenter.granted(context, Manifest.permission.PROCESS_OUTGOING_CALLS)) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, intent: Intent) {
+                val dialed = CallerNumber.of(intent.getStringExtra(Intent.EXTRA_PHONE_NUMBER)) ?: return
+                CallCenter.dialed = dialed to SystemClock.elapsedRealtime()
+                // Off hook may have come first: fill the number in.
+                val current = CallCenter.fallback
+                if (current != null && current.number == null && current.state != CallState.RINGING) {
+                    number = dialed
+                    CallCenter.fallback = current.copy(number = dialed)
+                }
+            }
+        }
+        try {
+            @Suppress("DEPRECATION")
+            val filter = IntentFilter(Intent.ACTION_NEW_OUTGOING_CALL)
+            ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+            outgoing = receiver
+        } catch (e: RuntimeException) {
+            Log.w("rustauto", "phone: can't watch outgoing calls (${e.javaClass.simpleName})")
+        }
     }
 
     @Suppress("DEPRECATION")
     fun stop() {
+        outgoing?.let {
+            try {
+                context.unregisterReceiver(it)
+            } catch (e: IllegalArgumentException) {
+                // Already gone.
+            }
+        }
+        outgoing = null
         if (!listening) return
         context.getSystemService(TelephonyManager::class.java)?.listen(listener, PhoneStateListener.LISTEN_NONE)
         listening = false
