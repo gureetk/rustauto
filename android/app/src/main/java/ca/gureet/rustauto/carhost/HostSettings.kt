@@ -57,6 +57,13 @@ object HostSettings {
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Calls [listener] on the main thread for every change. Keep a reference to it: Android doesn't. */
+    fun addListener(context: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+
+    fun removeListener(context: Context, listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
+
     fun load(context: Context): VideoSourceChoice {
         val saved = prefs(context).getString(KEY_SOURCE, null)
         if (saved == TEST_PATTERN) return VideoSourceChoice.TestPattern

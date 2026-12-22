@@ -5,11 +5,13 @@
 mod common;
 
 use std::collections::BTreeSet;
+#[cfg(unix)]
+use std::fs::File;
 use std::net::TcpStream;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 #[cfg(unix)]
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,8 @@ use aap_core::framing::MessageFlags;
 use aap_proto::wifi;
 use bytes::Bytes;
 use prost::Message as _;
+#[cfg(unix)]
+use rustauto::host::UsbLink;
 use rustauto::host::{
     HostConfig, HostError, HostEvents, SessionHost, TouchAction, TouchInput, TouchPointer,
     VideoStart, import_identity_pem,
@@ -597,13 +601,14 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
     let owned_fd = OwnedFd::from(phone_stream);
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_fd(
-        owned_fd,
+    let link = UsbLink::new(owned_fd).expect("UsbLink::new");
+    let host = SessionHost::start_usb(
+        &link,
         vec![identity],
         cfg.clone(),
         ChannelEvents { tx: ev_tx },
     )
-    .expect("start_fd");
+    .expect("start_usb");
     assert!(host.local_addr().is_none());
 
     let client = make_tls12_client(
@@ -665,4 +670,227 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
         matches!(ev, RecordedEvent::Closed(_))
     });
     host.join();
+}
+
+/// A session on `link` that streams video, and the head unit it streams to.
+#[cfg(unix)]
+struct UsbSession {
+    host: SessionHost,
+    events: mpsc::Receiver<RecordedEvent>,
+    seen: Vec<RecordedEvent>,
+    head_unit: FakeHeadUnit<File>,
+}
+
+#[cfg(unix)]
+impl UsbSession {
+    /// Starts a session, and leaves the rest to [`Self::connect`].
+    fn start(link: &UsbLink, plug: &UnixDatagram) -> Self {
+        let identity = import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned())
+            .expect("import RSA cert");
+        let (tx, events) = mpsc::channel();
+        let host = SessionHost::start_usb(
+            link,
+            vec![identity],
+            test_host_config(),
+            ChannelEvents { tx },
+        )
+        .expect("start_usb");
+        let client = make_tls12_client(
+            TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+            "usb-link.test",
+        );
+        let plug = plug.try_clone().expect("clone the head unit's end");
+        Self {
+            host,
+            events,
+            seen: Vec::new(),
+            head_unit: FakeHeadUnit::new(File::from(OwnedFd::from(plug)), client),
+        }
+    }
+
+    /// The head unit starts a session and shows a frame of video.
+    fn connect(&mut self) {
+        let cfg = test_host_config();
+        let hu = &mut self.head_unit;
+        hu.perform_version_and_tls(1, 7);
+        let opened = hu.perform_auth_and_discovery(
+            &cfg.device_name,
+            &cfg.device_brand,
+            realistic_service_discovery_response(),
+        );
+        for ch in &opened {
+            hu.send_control(
+                *ch,
+                true,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            );
+        }
+        hu.perform_video_setup(CH_VIDEO, 2);
+        let video = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
+        wait_for_event(&self.events, &mut self.seen, |ev| {
+            matches!(ev, RecordedEvent::VideoWindow(2))
+        });
+        let frame = b"\x00\x00\x00\x01\x65\x88\x84";
+        self.host.submit_video(frame, 42, false).expect("submit");
+        let (msg, _) = self.head_unit.recv_video_media(CH_VIDEO, video);
+        assert_eq!(
+            msg,
+            AvMessage::MediaWithTimestamp {
+                timestamp_us: 42,
+                data: Bytes::from_static(frame),
+            }
+        );
+    }
+
+    /// The next message on the control channel, past any about video.
+    fn recv_on_control_channel(&mut self) -> ControlMessage {
+        loop {
+            let (msg, decoded) = self.head_unit.recv_control();
+            if msg.channel == CONTROL_CHANNEL_ID {
+                return decoded;
+            }
+        }
+    }
+
+    /// Waits for the session to end, and returns why it did. The head unit
+    /// is still connected, so this must not wait for it to leave.
+    fn join(mut self) -> String {
+        let closed = wait_for_event(&self.events, &mut self.seen, |ev| {
+            matches!(ev, RecordedEvent::Closed(_))
+        });
+        let started = Instant::now();
+        self.host.join();
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "the session waited for the head unit to leave"
+        );
+        match closed {
+            RecordedEvent::Closed(cause) => cause,
+            other => panic!("expected Closed, got {other:?}"),
+        }
+    }
+}
+
+/// A USB link and the head unit's end of it. Datagrams, so that one write is
+/// one read, like a USB transfer.
+#[cfg(unix)]
+fn usb_plug() -> (UsbLink, UnixDatagram) {
+    let (phone, head_unit) = UnixDatagram::pair().expect("UnixDatagram::pair");
+    head_unit
+        .set_read_timeout(Some(TEST_TIMEOUT))
+        .expect("head unit read timeout");
+    let link = UsbLink::new(OwnedFd::from(phone)).expect("UsbLink::new");
+    (link, head_unit)
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_sessions_follow_each_other_without_a_replug() {
+    let (link, plug) = usb_plug();
+
+    // The head unit says goodbye, and the next session is there before it
+    // has its answer.
+    let mut first = UsbSession::start(&link, &plug);
+    first.connect();
+    first.head_unit.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        true,
+        &ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+            reason: wifi::shutdown_reason::Enum::Quit as i32,
+        }),
+    );
+    wait_for_event(
+        &first.events,
+        &mut first.seen,
+        |ev| matches!(ev, RecordedEvent::StateChanged(state) if state == "Closed"),
+    );
+    let mut second = UsbSession::start(&link, &plug);
+    let answer = first.recv_on_control_channel();
+    assert!(
+        matches!(answer, ControlMessage::ShutdownResponse(_)),
+        "{answer:?}"
+    );
+    let cause = first.join();
+    assert!(cause.contains("requested shutdown"), "{cause}");
+
+    // The phone says goodbye.
+    second.connect();
+    second.host.stop();
+    let goodbye = second.recv_on_control_channel();
+    assert!(
+        matches!(goodbye, ControlMessage::ShutdownRequest(_)),
+        "{goodbye:?}"
+    );
+    second.head_unit.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        true,
+        &ControlMessage::ShutdownResponse(wifi::ShutdownResponse {}),
+    );
+    let cause = second.join();
+    assert!(cause.contains("local shutdown"), "{cause}");
+
+    // The head unit sends something no session can make sense of, and starts
+    // over once it has been told goodbye.
+    let mut third = UsbSession::start(&link, &plug);
+    third.connect();
+    plug.send(&[0x00, 0xf0, 0x00, 0x00]).expect("garbage");
+    let cause = third.join();
+    assert!(cause.contains("framing error"), "{cause}");
+    assert!(link.is_alive());
+
+    let mut fourth = UsbSession::start(&link, &plug);
+    fourth.connect();
+    fourth.host.stop();
+    fourth.join();
+}
+
+/// A head unit whose Android Auto restarted doesn't say goodbye first: it
+/// just asks for the version again.
+#[cfg(unix)]
+#[test]
+fn usb_session_gives_way_when_the_head_unit_starts_over() {
+    let (link, plug) = usb_plug();
+    let mut first = UsbSession::start(&link, &plug);
+    first.connect();
+    first.head_unit.send_control(
+        CONTROL_CHANNEL_ID,
+        false,
+        false,
+        &ControlMessage::VersionRequest { major: 1, minor: 7 },
+    );
+    let cause = first.join();
+    assert!(cause.contains("started over"), "{cause}");
+
+    // The next session answers the request that ended the first. This head
+    // unit asks once more anyway, and gets another answer.
+    let mut second = UsbSession::start(&link, &plug);
+    let answer = second.recv_on_control_channel();
+    assert!(
+        matches!(answer, ControlMessage::VersionResponse { major: 1, .. }),
+        "{answer:?}"
+    );
+    second.connect();
+    second.host.stop();
+    second.join();
+}
+
+#[cfg(unix)]
+#[test]
+fn stopping_a_usb_session_that_waits_for_the_head_unit_leaves_the_link_open() {
+    let (link, plug) = usb_plug();
+    let waiting = UsbSession::start(&link, &plug);
+    waiting.host.stop();
+    let cause = waiting.join();
+    assert!(cause.contains("local shutdown"), "{cause}");
+
+    let mut next = UsbSession::start(&link, &plug);
+    next.connect();
+    next.host.stop();
+    next.join();
+    assert!(link.is_alive());
 }

@@ -1115,32 +1115,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         match decoded {
             ControlMessage::VersionRequest { major, minor } => {
-                let mut outputs = Vec::new();
-                // Accept HU major 1 and echo HU's minor with status 0x0000 (confirmed
-                // with DHU 2.0); otherwise answer 1.0 with status 0xFFFF and close.
-                if major == SUPPORTED_MAJOR_VERSION {
-                    self.negotiated_version = Some((SUPPORTED_MAJOR_VERSION, minor));
-                    outputs.push(SessionOutput::Send(control_outgoing(
-                        ControlMessage::VersionResponse {
-                            major: SUPPORTED_MAJOR_VERSION,
-                            minor,
-                            status: VersionStatus::Match,
-                        },
-                        false,
-                    )));
-                    self.transition_to(SessionState::TlsHandshake, &mut outputs);
-                } else {
-                    outputs.push(SessionOutput::Send(control_outgoing(
-                        ControlMessage::VersionResponse {
-                            major: SUPPORTED_MAJOR_VERSION,
-                            minor: FALLBACK_MINOR_VERSION,
-                            status: VersionStatus::Mismatch,
-                        },
-                        false,
-                    )));
-                    self.close_with(CloseCause::VersionMismatch { major, minor }, &mut outputs);
-                }
-                Ok(outputs)
+                Ok(self.answer_version_request(major, minor))
             }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1151,6 +1126,37 @@ impl Session {
                 id: other.id(),
             }),
         }
+    }
+
+    fn answer_version_request(&mut self, major: u16, minor: u16) -> Vec<SessionOutput> {
+        let mut outputs = Vec::new();
+        // Accept HU major 1 and echo HU's minor with status 0x0000 (confirmed
+        // with DHU 2.0); otherwise answer 1.0 with status 0xFFFF and close.
+        if major == SUPPORTED_MAJOR_VERSION {
+            self.negotiated_version = Some((SUPPORTED_MAJOR_VERSION, minor));
+            outputs.push(SessionOutput::Send(control_outgoing(
+                ControlMessage::VersionResponse {
+                    major: SUPPORTED_MAJOR_VERSION,
+                    minor,
+                    status: VersionStatus::Match,
+                },
+                false,
+            )));
+            if self.state != SessionState::TlsHandshake {
+                self.transition_to(SessionState::TlsHandshake, &mut outputs);
+            }
+        } else {
+            outputs.push(SessionOutput::Send(control_outgoing(
+                ControlMessage::VersionResponse {
+                    major: SUPPORTED_MAJOR_VERSION,
+                    minor: FALLBACK_MINOR_VERSION,
+                    status: VersionStatus::Mismatch,
+                },
+                false,
+            )));
+            self.close_with(CloseCause::VersionMismatch { major, minor }, &mut outputs);
+        }
+        outputs
     }
 
     fn on_message_tls_handshake(
@@ -1168,6 +1174,13 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         let tls_bytes = match decoded {
             ControlMessage::SslHandshake(bytes) => bytes,
+            // A head unit that asks again before it starts TLS missed the
+            // answer, or gave up waiting for it: the phone may have answered
+            // a request that had been waiting for a while.
+            ControlMessage::VersionRequest { major, minor } if !self.tls_installed => {
+                tracing::info!("the head unit asks for the version again; answering again");
+                return Ok(self.answer_version_request(major, minor));
+            }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
                 return Ok(Vec::new());

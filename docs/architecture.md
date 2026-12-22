@@ -26,7 +26,9 @@ is Rust; Android-specific work stays in a thin Kotlin shell.
 
 ```
 head unit ⇄ USB accessory fd
-              │ reader thread: 16 KB reads → frame decoder → decrypt → reassembler
+              │ link thread, until it's unplugged: 16 KB reads → the running session
+              ▼
+           reader thread: frame decoder → decrypt → reassembler
               ▼
            session state machine (pure) ──► app callbacks via JNI
               │ plaintext messages
@@ -48,6 +50,10 @@ are in [`AGENTS.md`](../AGENTS.md); the evidence is in
   offer only RSA key exchange or CBC suites will need an OpenSSL backend.
 - The accessory fd has no `poll`, reads return at most 16384 bytes, and a
   leftover fd copy blocks the next open with EBUSY.
+- A blocked read can't be interrupted, and Android announces an accessory only
+  once per connection. So the fd stays open from one session to the next
+  (`transport::UsbLink`), and each new session starts at the head unit's next
+  `VERSION_REQUEST`.
 - TLS record sequence numbers force encryption order to equal write order.
 - The head unit sets the video ACK window (`max_unacked`), frame rates and
   margins.

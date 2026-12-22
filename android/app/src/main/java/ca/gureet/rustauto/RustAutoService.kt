@@ -7,11 +7,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Toast
@@ -33,11 +33,23 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground service (`foregroundServiceType="connectedDevice"`) owning at most
- * one active AAP session (TCP desk mode or USB accessory fd), its
- * [VideoEncoder], and the [Scene] that decides what the car screen shows (the
- * chosen car app, or the test pattern).
+ * one active AAP session (TCP desk mode or USB), its [VideoEncoder], and the
+ * [Scene] that decides what the car screen shows (the chosen car app, or the
+ * test pattern).
+ *
+ * When a USB session ends with the cable still in, the next one is there at
+ * once and waits for the car to start it, on the same [UsbConnection]
+ * ([finishSession]). Stop ends that too; Reconnect starts it again.
  */
 class RustAutoService : Service() {
+    /** Why the phone ended a session. */
+    private enum class Ending {
+        STOP,
+
+        /** To wait for the car to start another one. */
+        RECONNECT,
+    }
+
     private class ActiveSession(
         val id: Long,
         val handle: SessionHandle,
@@ -45,8 +57,23 @@ class RustAutoService : Service() {
         val source: VideoSourceChoice,
         val scene: Scene,
         val callReturn: CallReturn,
+        /** The USB connection it runs on ([UsbConnection.number]); null in desk mode. */
+        val usbConnection: Int?,
+        /** It follows another one on the same connection, so the car may never start it. */
+        val waiting: Boolean,
         val released: AtomicBoolean = AtomicBoolean(false),
     ) {
+        /** When the car started it (`SystemClock.uptimeMillis()`); null until then. */
+        @Volatile
+        var startedAt: Long? = null
+
+        /** Set when the phone ends it. Main thread only. */
+        var ending: Ending? = null
+
+        /** Over USB, and nothing has happened in it yet. */
+        val isIdle: Boolean
+            get() = usbConnection != null && startedAt == null
+
         /** What the phone UI says the car screen shows before video starts. */
         val initialCarAppStatus: String
             get() = when (source) {
@@ -58,6 +85,9 @@ class RustAutoService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val nextSessionId = AtomicLong(1L)
     private var activeSession: ActiveSession? = null
+    private val waitForCar = WaitForCar()
+    private var notificationText = ""
+    private var lastStartId = 0
     private var lastFrameUiUpdateMs = 0L
 
     /** The phone's call changed: it may be why the car shows its own screen ([CallReturn]). */
@@ -69,29 +99,43 @@ class RustAutoService : Service() {
     }
     private val callReturnStep = Runnable { activeSession?.let { stepCallReturn(it) } }
 
+    /**
+     * Most settings are read when a session is created, and one that waits
+     * for the car was created before they changed. So a new one takes its place.
+     */
+    private val applySettings = Runnable {
+        activeSession?.takeIf { it.isIdle && it.ending == null }?.let { session ->
+            Log.i(TAG, "The settings changed while waiting for the car")
+            activeSession = null
+            teardownSession(session)
+            startUsbSession(waiting = session.waiting)
+        }
+    }
+    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        mainHandler.removeCallbacks(applySettings)
+        if (activeSession?.isIdle == true) mainHandler.postDelayed(applySettings, SETTINGS_SETTLE_MS)
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
         CallCenter.addListener(callListener)
+        HostSettings.addListener(this, settingsListener)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
         when (intent?.action) {
             ACTION_START_TCP -> {
                 val port = intent.getIntExtra(EXTRA_TCP_PORT, DEFAULT_DESK_PORT)
                 startForegroundWithText("Starting desk mode on 127.0.0.1:$port...")
                 startTcpSession(port)
             }
-            ACTION_START_USB -> {
-                val fd = intent.getIntExtra(EXTRA_USB_FD, -1)
-                startForegroundWithText("Starting USB accessory session...")
-                startUsbSession(fd)
-            }
-            ACTION_STOP -> {
-                stopActiveSession(userRequested = true)
-            }
+            ACTION_START_USB -> onUsbAttached()
+            ACTION_RECONNECT -> reconnect()
+            ACTION_STOP -> endActiveSession(Ending.STOP)
             ACTION_RESTART_PICTURE -> {
                 val current = activeSession
                 if (current == null) {
@@ -114,13 +158,15 @@ class RustAutoService : Service() {
                 }
             }
         }
-        // Never redeliver an intent containing a raw USB fd integer after restart.
+        // The connection to the car is gone with the process, so there's nothing to come back for.
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         CallCenter.removeListener(callListener)
+        HostSettings.removeListener(this, settingsListener)
         mainHandler.removeCallbacks(callReturnStep)
+        mainHandler.removeCallbacks(applySettings)
         val current = activeSession
         activeSession = null
         if (current != null) {
@@ -129,6 +175,7 @@ class RustAutoService : Service() {
         SessionStatusStore.update {
             it.copy(
                 isRunning = false,
+                waitingForCar = false,
                 screen = ScreenOwner.UNKNOWN,
                 sessionState = if (it.isRunning) "Stopped" else it.sessionState,
             )
@@ -149,7 +196,7 @@ class RustAutoService : Service() {
         // Build the session (handle, encoder, callback) BEFORE the native start
         // call: Rust may deliver callbacks on its event thread before
         // nativeStartTcp returns.
-        val session = newSession()
+        val session = newSession(usbConnection = null)
         val callback = createCallback(session)
 
         val rawHandle = try {
@@ -172,6 +219,8 @@ class RustAutoService : Service() {
         SessionStatusStore.update {
             it.copy(
                 isRunning = true,
+                overUsb = false,
+                waitingForCar = false,
                 sessionState = stateText,
                 headUnit = "—",
                 videoInfo = "—",
@@ -185,44 +234,88 @@ class RustAutoService : Service() {
         updateNotification(stateText)
     }
 
-    private fun startUsbSession(fd: Int) {
-        if (fd < 0) {
-            val msg = "USB attach failed: invalid file descriptor"
-            Log.e(TAG, msg)
-            SessionStatusStore.setLastError(msg)
-            stopServiceCleanly()
+    /** The phone was plugged into a car, or the car restarted the connection. */
+    private fun onUsbAttached() {
+        waitForCar.reset()
+        val current = activeSession
+        if (current != null && current.usbConnection == UsbConnection.number && current.ending == null) {
+            // Android can announce the same connection twice. If the car
+            // starts over on it, the session finds out by itself.
+            Log.i(TAG, "USB attached again, on the same connection: carrying on")
+            startForegroundWithText(notificationText)
             return
         }
-        val stale = activeSession
-        if (stale != null) {
+        startForegroundWithText("Starting USB accessory session...")
+        if (current != null) {
             // A new accessory connection means the car started over (it
             // restarts projection after a failure). The old connection is
             // dead even if its session hasn't noticed yet, so replace it;
             // turning the new one away would leave the car talking to nobody.
             Log.w(TAG, "USB attached while a session was active; replacing the old session")
             activeSession = null
-            teardownSession(stale)
+            teardownSession(current)
         }
+        startUsbSession(waiting = false)
+    }
+
+    /**
+     * Ends the session, if there is one, and waits for the car to start
+     * another on the same connection: what a replug does, without the replug.
+     */
+    private fun reconnect() {
+        val current = activeSession
+        startForegroundWithText(if (current == null) getString(R.string.waiting_for_car) else notificationText)
+        when {
+            current == null -> {
+                val problem = UsbConnection.reopen(this)
+                if (problem == null) {
+                    waitForCar.reset()
+                    startUsbSession(waiting = true)
+                    if (activeSession != null) toast(R.string.waiting_for_car_hint)
+                } else {
+                    Log.w(TAG, "Reconnect: $problem")
+                    SessionStatusStore.setLastError(problem)
+                    toast(R.string.reconnect_not_plugged_in)
+                    stopServiceCleanly()
+                }
+            }
+            current.isIdle -> toast(R.string.waiting_for_car_hint)
+            current.usbConnection != null -> {
+                endActiveSession(Ending.RECONNECT)
+                toast(R.string.waiting_for_car_hint)
+            }
+        }
+    }
+
+    /**
+     * Starts a session on the USB connection. With [waiting] it follows
+     * another one there, and it's up to the car to start it: by itself, or
+     * when the driver opens Android Auto on its screen.
+     */
+    private fun startUsbSession(waiting: Boolean) {
         if (!ensureIdentityLoaded()) {
-            closeDetachedFd(fd)
+            SessionStatusStore.update { it.copy(isRunning = false, waitingForCar = false) }
             stopServiceCleanly()
             return
         }
 
-        val session = newSession()
+        val session = newSession(usbConnection = UsbConnection.number, waiting = waiting)
         val callback = createCallback(session)
 
-        // Rust ALWAYS takes ownership of `fd` inside `nativeStartUsb` and closes
-        // it once even if startup returns 0.
         val rawHandle = try {
-            RustAuto.nativeStartUsb(fd, HostSettings.wheelKeys(this), callback)
+            RustAuto.nativeStartUsb(HostSettings.wheelKeys(this), callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartUsb threw", err)
             0L
         }
         if (rawHandle == 0L) {
-            val msg = "Failed to start USB session (check imported certificate)"
-            Log.e(TAG, msg)
+            val msg = when {
+                UsbConnection.isOpen -> "Failed to start USB session (check imported certificate)"
+                // The cable came out just now: not an error.
+                waiting -> null
+                else -> "The USB connection closed before the session started"
+            }
+            Log.e(TAG, "Could not start the USB session: ${msg ?: "unplugged"}")
             failStart(session, msg)
             return
         }
@@ -230,24 +323,26 @@ class RustAutoService : Service() {
         session.handle.attach(rawHandle)
         activeSession = session
 
-        val stateText = "USB attached (awaiting handshake)"
+        val stateText = if (waiting) getString(R.string.waiting_for_car) else "USB attached (awaiting handshake)"
         SessionStatusStore.update {
             it.copy(
                 isRunning = true,
+                overUsb = true,
+                waitingForCar = waiting,
                 sessionState = stateText,
                 headUnit = "—",
                 videoInfo = "—",
-                carApp = session.initialCarAppStatus,
+                carApp = if (waiting) getString(R.string.waiting_for_car_hint) else session.initialCarAppStatus,
                 screen = ScreenOwner.UNKNOWN,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
                 // projection after a failure, it's the only clue left.
             )
         }
-        updateNotification(stateText)
+        updateNotification(if (waiting) getString(R.string.waiting_for_car_hint) else stateText)
     }
 
-    private fun newSession(): ActiveSession {
+    private fun newSession(usbConnection: Int?, waiting: Boolean = false): ActiveSession {
         val sessionId = nextSessionId.getAndIncrement()
         val handle = SessionHandle()
         val encoder = createEncoder(sessionId, handle)
@@ -270,7 +365,7 @@ class RustAutoService : Service() {
             },
             onRestartPicture = { restartPicture(handle, from = "car screen") },
         )
-        return ActiveSession(sessionId, handle, encoder, source, scene, callReturn)
+        return ActiveSession(sessionId, handle, encoder, source, scene, callReturn, usbConnection, waiting)
     }
 
     /**
@@ -308,8 +403,8 @@ class RustAutoService : Service() {
         scheduleCallReturn(session)
     }
 
-    /** Cleans up a session whose native start failed (no handle to release). */
-    private fun failStart(session: ActiveSession, msg: String) {
+    /** Cleans up a session whose native start failed (no handle to release). [msg] says why, if it matters. */
+    private fun failStart(session: ActiveSession, msg: String?) {
         session.released.set(true)
         session.encoder.onClosed()
         session.scene.stop {}
@@ -320,8 +415,9 @@ class RustAutoService : Service() {
         SessionStatusStore.update {
             it.copy(
                 isRunning = false,
-                sessionState = "Failed",
-                lastError = msg,
+                waitingForCar = false,
+                sessionState = if (msg == null) "Closed" else "Failed",
+                lastError = msg ?: it.lastError,
             )
         }
         stopServiceCleanly()
@@ -357,10 +453,18 @@ class RustAutoService : Service() {
         private val sessionId = session.id
 
         override fun onStateChanged(state: String) {
+            // The first change is the car's request to start.
+            if (session.startedAt == null && state != STATE_CLOSED) session.startedAt = SystemClock.uptimeMillis()
             // Fast handoff to main thread; never block the Rust event thread.
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
-                    SessionStatusStore.update { it.copy(sessionState = state) }
+                    SessionStatusStore.update {
+                        it.copy(
+                            sessionState = state,
+                            waitingForCar = false,
+                            carApp = if (it.waitingForCar) session.initialCarAppStatus else it.carApp,
+                        )
+                    }
                     updateNotification("State: $state")
                 }
             }
@@ -472,43 +576,36 @@ class RustAutoService : Service() {
             // Immediately tell encoder to stop drawing/draining on its own threads.
             session.encoder.onClosed()
             Log.w(TAG, "Session closed: $cause")
-            val appContext = applicationContext
-            Thread({ LogExport.saveSessionLog(appContext, cause) }, "rustauto-log-save").start()
+            // The car never started this one, which says nothing about the one before it.
+            val waitedInVain = session.waiting && session.startedAt == null
+            if (!waitedInVain) {
+                val appContext = applicationContext
+                Thread({ LogExport.saveSessionLog(appContext, cause) }, "rustauto-log-save").start()
+            }
             mainHandler.post {
-                val current = activeSession
-                if (current != null && current.id == sessionId) {
-                    activeSession = null
-                    teardownSession(current)
+                if (activeSession?.id == sessionId) {
                     val isNormalLocalStop = cause.contains("local shutdown", ignoreCase = true)
-                    SessionStatusStore.update {
-                        it.copy(
-                            isRunning = false,
-                            screen = ScreenOwner.UNKNOWN,
-                            sessionState = "Closed",
-                            lastError = if (isNormalLocalStop) {
-                                it.lastError
-                            } else {
-                                "${LocalTime.now().format(ERROR_TIME)} $cause"
-                            },
-                        )
-                    }
-                    stopServiceCleanly()
+                    val error = "${LocalTime.now().format(ERROR_TIME)} $cause"
+                    finishSession(session, STATE_CLOSED, error.takeUnless { isNormalLocalStop || waitedInVain })
                 }
             }
         }
     }
 
-    private fun stopActiveSession(userRequested: Boolean) {
+    /** Says goodbye to the car. The session is over when it answers ([finishSession]). */
+    private fun endActiveSession(ending: Ending) {
         val current = activeSession
         if (current == null) {
             stopServiceCleanly()
             return
         }
-        Log.i(TAG, "Stopping active session (userRequested=$userRequested)")
+        Log.i(TAG, "Ending the session from the phone: ${ending.name.lowercase()}")
+        current.ending = ending
         current.encoder.onClosed()
         current.handle.stop()
-        SessionStatusStore.update { it.copy(sessionState = "Stopping...") }
-        updateNotification("Stopping...")
+        val stateText = if (ending == Ending.RECONNECT) "Reconnecting..." else "Stopping..."
+        SessionStatusStore.update { it.copy(sessionState = stateText) }
+        updateNotification(stateText)
 
         // Fallback cleanup if a USB head unit ignores SHUTDOWN_REQUEST while
         // the cable remains plugged in.
@@ -516,18 +613,41 @@ class RustAutoService : Service() {
         mainHandler.postDelayed({
             val stillActive = activeSession
             if (stillActive != null && stillActive.id == targetId) {
-                activeSession = null
-                teardownSession(stillActive)
-                SessionStatusStore.update {
-                    it.copy(
-                        isRunning = false,
-                        screen = ScreenOwner.UNKNOWN,
-                        sessionState = "Stopped",
-                    )
-                }
-                stopServiceCleanly()
+                finishSession(stillActive, "Stopped", error = null)
             }
         }, STOP_FALLBACK_TIMEOUT_MS)
+    }
+
+    /**
+     * The session is over. Another one takes its place and waits for the car
+     * if the cable is still in, unless the user pressed Stop; otherwise the
+     * service stops.
+     */
+    private fun finishSession(session: ActiveSession, state: String, error: String?) {
+        activeSession = null
+        teardownSession(session)
+        SessionStatusStore.update {
+            it.copy(
+                isRunning = false,
+                waitingForCar = false,
+                screen = ScreenOwner.UNKNOWN,
+                sessionState = state,
+                lastError = error ?: it.lastError,
+            )
+        }
+        if (waitsForNext(session)) startUsbSession(waiting = true) else stopServiceCleanly()
+    }
+
+    private fun waitsForNext(ended: ActiveSession): Boolean {
+        if (ended.usbConnection == null || ended.ending == Ending.STOP || !UsbConnection.isOpen) return false
+        if (ended.ending == Ending.RECONNECT) {
+            waitForCar.reset()
+            return true
+        }
+        val ranMs = ended.startedAt?.let { SystemClock.uptimeMillis() - it } ?: 0L
+        val wait = waitForCar.onEnded(ranMs)
+        if (!wait) Log.w(TAG, "The last ${WaitForCar.MAX_SHORT} sessions ended within seconds: not waiting for another")
+        return wait
     }
 
     private fun teardownSession(session: ActiveSession) {
@@ -577,7 +697,8 @@ class RustAutoService : Service() {
 
     private fun stopServiceCleanly() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        // Unless the car has restarted the connection and the command for that is on its way.
+        stopSelf(lastStartId)
     }
 
     private fun ensureNotificationChannel() {
@@ -593,6 +714,7 @@ class RustAutoService : Service() {
     }
 
     private fun startForegroundWithText(text: String) {
+        notificationText = text
         val notification = buildNotification(text)
         ServiceCompat.startForeground(
             this,
@@ -603,6 +725,7 @@ class RustAutoService : Service() {
     }
 
     private fun updateNotification(text: String) {
+        notificationText = text
         val nm = getSystemService(NotificationManager::class.java) ?: return
         nm.notify(NOTIFICATION_ID, buildNotification(text))
     }
@@ -630,19 +753,30 @@ class RustAutoService : Service() {
             restartPictureIntent(this, from = "notification"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val reconnectIntent = PendingIntent.getService(
+            this,
+            3,
+            reconnectIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
-        val restartLabel = when (SessionStatusStore.snapshot().screen) {
+        val status = SessionStatusStore.snapshot()
+        val restartLabel = when (status.screen) {
             ScreenOwner.CAR -> R.string.show_on_car
             else -> R.string.restart_picture
         }
 
-        return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
-            .addAction(0, getString(restartLabel), restartIntent)
+        if (!status.waitingForCar) {
+            builder.addAction(0, getString(restartLabel), restartIntent)
+            if (status.overUsb) builder.addAction(0, getString(R.string.notification_action_reconnect), reconnectIntent)
+        }
+        return builder
             .addAction(0, getString(R.string.notification_action_stop), stopIntent)
             .build()
     }
@@ -655,16 +789,22 @@ class RustAutoService : Service() {
         private const val FRAME_UI_THROTTLE_MS = 200L
         private const val STOP_FALLBACK_TIMEOUT_MS = 3_000L
 
+        /** Sliders in the settings change them many times a second. */
+        private const val SETTINGS_SETTLE_MS = 500L
+
+        /** The last state of every session, as Rust calls it. */
+        private const val STATE_CLOSED = "Closed"
+
         /** Upper bound on waiting for the car app to let go of its surface. */
         private const val SCENE_STOP_TIMEOUT_MS = 1_000L
 
         const val DEFAULT_DESK_PORT = 5277
         const val ACTION_START_TCP = "ca.gureet.rustauto.action.START_TCP"
         const val ACTION_START_USB = "ca.gureet.rustauto.action.START_USB"
+        const val ACTION_RECONNECT = "ca.gureet.rustauto.action.RECONNECT"
         const val ACTION_STOP = "ca.gureet.rustauto.action.STOP"
         const val ACTION_RESTART_PICTURE = "ca.gureet.rustauto.action.RESTART_PICTURE"
         const val EXTRA_TCP_PORT = "ca.gureet.rustauto.extra.TCP_PORT"
-        const val EXTRA_USB_FD = "ca.gureet.rustauto.extra.USB_FD"
 
         /** Where a [ACTION_RESTART_PICTURE] was asked for, for the log. */
         const val EXTRA_FROM = "ca.gureet.rustauto.extra.FROM"
@@ -677,13 +817,23 @@ class RustAutoService : Service() {
             context.startForegroundService(intent)
         }
 
-        fun startUsbMode(context: Context, detachedFd: Int) {
+        /** Runs a session on the connection [UsbConnection] just opened. */
+        fun startUsbMode(context: Context) {
             val intent = Intent(context, RustAutoService::class.java).apply {
                 action = ACTION_START_USB
-                putExtra(EXTRA_USB_FD, detachedFd)
             }
             context.startForegroundService(intent)
         }
+
+        /** Starts over with the car without a replug, whether a session is running or not. */
+        fun reconnect(context: Context) {
+            context.startForegroundService(reconnectIntent(context))
+        }
+
+        private fun reconnectIntent(context: Context): Intent =
+            Intent(context, RustAutoService::class.java).apply {
+                action = ACTION_RECONNECT
+            }
 
         fun stopSession(context: Context) {
             val intent = Intent(context, RustAutoService::class.java).apply {
@@ -702,14 +852,5 @@ class RustAutoService : Service() {
                 action = ACTION_RESTART_PICTURE
                 putExtra(EXTRA_FROM, from)
             }
-
-        fun closeDetachedFd(fd: Int) {
-            if (fd < 0) return
-            runCatching {
-                ParcelFileDescriptor.adoptFd(fd).close()
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to close detached fd $fd", err)
-            }
-        }
     }
 }

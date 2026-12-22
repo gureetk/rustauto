@@ -777,6 +777,65 @@ fn unit_negative_version_mismatch() {
     ));
 }
 
+/// A head unit that missed the answer, or stopped waiting for it, asks again.
+#[test]
+fn unit_version_request_is_answered_again_until_tls_starts() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let ask = |minor| {
+        SessionInput::Message(incoming_msg(
+            CONTROL_CHANNEL_ID,
+            false,
+            false,
+            &ControlMessage::VersionRequest { major: 1, minor },
+        ))
+    };
+    let answer = |minor| ControlMessage::VersionResponse {
+        major: 1,
+        minor,
+        status: VersionStatus::Match,
+    };
+
+    let first = session.handle(ask(6), t0).expect("first request");
+    let second = session.handle(ask(7), t0).expect("second request");
+    for (out, minor) in [(&first, 6), (&second, 7)] {
+        let sends = sent_messages(out);
+        assert_eq!(sends.len(), 1);
+        let sent = sends.first().expect("version response");
+        assert_eq!(
+            control::decode(&sent.payload).expect("decode"),
+            answer(minor)
+        );
+    }
+    assert_eq!(session.state(), SessionState::TlsHandshake);
+    assert_eq!(second.len(), 1, "the state didn't change: {second:?}");
+
+    // Once TLS has started, it's out of place.
+    let mut client = make_tls12_client(
+        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
+        "again.unit.test",
+    );
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                false,
+                &ControlMessage::SslHandshake(Bytes::from(client_take_outgoing(&mut client))),
+            )),
+            t0,
+        )
+        .expect("ClientHello");
+    let err = session.handle(ask(7), t0).expect_err("mid-handshake");
+    assert!(matches!(
+        err,
+        SessionError::UnexpectedMessage {
+            state: SessionState::TlsHandshake,
+            id: msg_id::VERSION_REQUEST
+        }
+    ));
+}
+
 #[test]
 fn unit_negative_tls_alert_reports_identity_index() {
     let t0 = Instant::now();
