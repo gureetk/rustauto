@@ -146,7 +146,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 
 - `DashboardLayout` computes everything in dp scaled by the head unit's dpi,
   in pixels of the visible area. A screen narrower than 1.2 times its height
-  counts as portrait (a 2023 Volvo's Android Auto area is about 768x740).
+  counts as portrait, so a near-square area such as 800x760 does too.
   Widgets sit 12 dp from the screen's edges and from each other.
   - Landscape: a 72 dp pill rail down the left. Split screen gives the
     player a card on the right a third of the screen wide, 240 to 300 dp.
