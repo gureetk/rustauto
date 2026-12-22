@@ -29,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnImportCert: Button
     private lateinit var btnStartDesk: Button
     private lateinit var btnStop: Button
+    private lateinit var btnRestartPicture: Button
     private lateinit var txtCertStatus: TextView
     private lateinit var txtCertExpiry: TextView
     private lateinit var txtSessionState: TextView
@@ -122,6 +123,7 @@ class MainActivity : AppCompatActivity() {
         btnImportCert = findViewById(R.id.btnImportCert)
         btnStartDesk = findViewById(R.id.btnStartDesk)
         btnStop = findViewById(R.id.btnStop)
+        btnRestartPicture = findViewById(R.id.btnRestartPicture)
         txtCertStatus = findViewById(R.id.txtCertStatus)
         txtCertExpiry = findViewById(R.id.txtCertExpiry)
         defaultTextColor = txtCertExpiry.textColors
@@ -145,6 +147,10 @@ class MainActivity : AppCompatActivity() {
 
         btnStop.setOnClickListener {
             RustAutoService.stopSession(this)
+        }
+
+        btnRestartPicture.setOnClickListener {
+            RustAutoService.restartPicture(this)
         }
 
         findViewById<Button>(R.id.btnChooseNavApp).setOnClickListener {
@@ -279,6 +285,7 @@ class MainActivity : AppCompatActivity() {
 
         btnStartDesk.isEnabled = !status.isRunning
         btnStop.isEnabled = status.isRunning
+        btnRestartPicture.isEnabled = status.isRunning
     }
 
     private companion object {

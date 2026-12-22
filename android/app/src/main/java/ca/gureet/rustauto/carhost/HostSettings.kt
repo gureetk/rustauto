@@ -3,6 +3,8 @@ package ca.gureet.rustauto.carhost
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import ca.gureet.rustauto.FrameRateLimit
+import ca.gureet.rustauto.VideoTuning
 import ca.gureet.rustauto.dashboard.DashboardMode
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
@@ -46,6 +48,9 @@ object HostSettings {
     private const val KEY_WHEEL_KEYS = "wheel_keys"
     private const val KEY_TOUCH_MODE = "touch_mode"
     private const val KEY_SHOW_TOUCHES = "show_touches"
+    private const val KEY_FRAME_RATE = "frame_rate_limit"
+    private const val KEY_SKIP_UNCHANGED = "skip_unchanged_frames"
+    private const val KEY_RESTART_BUTTON = "restart_picture_button"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -148,6 +153,34 @@ object HostSettings {
 
     fun saveShowTouches(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_SHOW_TOUCHES, on).apply()
+    }
+
+    /**
+     * Debugging: the most frames a second to send, and whether to leave out
+     * unchanged ones. Read for every frame, so a change applies at once.
+     */
+    fun videoTuning(context: Context): VideoTuning {
+        val prefs = prefs(context)
+        val default = VideoTuning()
+        return VideoTuning(
+            limit = enumOrNull<FrameRateLimit>(prefs.getString(KEY_FRAME_RATE, null)) ?: default.limit,
+            skipUnchanged = prefs.getBoolean(KEY_SKIP_UNCHANGED, default.skipUnchanged),
+        )
+    }
+
+    fun saveFrameRateLimit(context: Context, limit: FrameRateLimit) {
+        prefs(context).edit().putString(KEY_FRAME_RATE, limit.name).apply()
+    }
+
+    fun saveSkipUnchanged(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SKIP_UNCHANGED, on).apply()
+    }
+
+    /** Debugging: the rail's Restart picture button. Read when the car connects. */
+    fun restartButton(context: Context): Boolean = prefs(context).getBoolean(KEY_RESTART_BUTTON, true)
+
+    fun saveRestartButton(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_RESTART_BUTTON, on).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */

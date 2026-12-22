@@ -52,6 +52,16 @@ class SessionHandle(initialHandle: Long = 0L) {
         }
     }
 
+    /** Restarts the video stream; see [RustAuto.nativeRestartVideo]. */
+    fun restartVideo() {
+        lock.read {
+            val handle = rawHandle
+            if (handle != 0L) {
+                RustAuto.nativeRestartVideo(handle)
+            }
+        }
+    }
+
     /**
      * Sets the native handle once `nativeStartTcp`/`nativeStartUsb` returns.
      *

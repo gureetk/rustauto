@@ -78,6 +78,14 @@ class RustAutoService : Service() {
             ACTION_STOP -> {
                 stopActiveSession(userRequested = true)
             }
+            ACTION_RESTART_PICTURE -> {
+                val current = activeSession
+                if (current == null) {
+                    stopSelf()
+                } else {
+                    restartPicture(current.handle, from = intent.getStringExtra(EXTRA_FROM) ?: "phone")
+                }
+            }
             else -> {
                 if (activeSession == null) {
                     stopSelf()
@@ -231,8 +239,19 @@ class RustAutoService : Service() {
                 Log.i(TAG, "Showing the car's own screen")
                 handle.exitToCar()
             },
+            onRestartPicture = { restartPicture(handle, from = "car screen") },
         )
         return ActiveSession(sessionId, handle, encoder, source, scene)
+    }
+
+    /**
+     * Restarts the video stream for a car screen that's stuck; everything
+     * else (the connection, the car app, a call) carries on. [from] says
+     * where it was asked for, for the log.
+     */
+    private fun restartPicture(handle: SessionHandle, from: String) {
+        Log.i(TAG, "Restart picture: asked from the $from")
+        handle.restartVideo()
     }
 
     /** Cleans up a session whose native start failed (no handle to release). */
@@ -258,6 +277,7 @@ class RustAutoService : Service() {
         return VideoEncoder(
             sessionHandle = handle,
             layers = LayerStack(),
+            tuning = { HostSettings.videoTuning(this) },
             onFrameSubmitted = { total ->
                 val now = SystemClock.uptimeMillis()
                 if (total == 1L || now - lastFrameUiUpdateMs >= FRAME_UI_THROTTLE_MS) {
@@ -534,6 +554,12 @@ class RustAutoService : Service() {
             },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val restartIntent = PendingIntent.getService(
+            this,
+            2,
+            restartPictureIntent(this, from = "notification"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
 
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
@@ -541,6 +567,7 @@ class RustAutoService : Service() {
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
+            .addAction(0, getString(R.string.restart_picture), restartIntent)
             .addAction(0, getString(R.string.notification_action_stop), stopIntent)
             .build()
     }
@@ -560,8 +587,12 @@ class RustAutoService : Service() {
         const val ACTION_START_TCP = "ca.gureet.rustauto.action.START_TCP"
         const val ACTION_START_USB = "ca.gureet.rustauto.action.START_USB"
         const val ACTION_STOP = "ca.gureet.rustauto.action.STOP"
+        const val ACTION_RESTART_PICTURE = "ca.gureet.rustauto.action.RESTART_PICTURE"
         const val EXTRA_TCP_PORT = "ca.gureet.rustauto.extra.TCP_PORT"
         const val EXTRA_USB_FD = "ca.gureet.rustauto.extra.USB_FD"
+
+        /** Where a [ACTION_RESTART_PICTURE] was asked for, for the log. */
+        const val EXTRA_FROM = "ca.gureet.rustauto.extra.FROM"
 
         fun startDeskMode(context: Context, port: Int = DEFAULT_DESK_PORT) {
             val intent = Intent(context, RustAutoService::class.java).apply {
@@ -585,6 +616,17 @@ class RustAutoService : Service() {
             }
             context.startService(intent)
         }
+
+        /** Restarts the picture on the car screen, from the phone app. */
+        fun restartPicture(context: Context) {
+            context.startService(restartPictureIntent(context, from = "phone app"))
+        }
+
+        private fun restartPictureIntent(context: Context, from: String): Intent =
+            Intent(context, RustAutoService::class.java).apply {
+                action = ACTION_RESTART_PICTURE
+                putExtra(EXTRA_FROM, from)
+            }
 
         fun closeDetachedFd(fd: Int) {
             if (fd < 0) return

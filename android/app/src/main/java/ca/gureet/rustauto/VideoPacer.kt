@@ -177,6 +177,9 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
             return false
         }
         if (effectiveDrawCreditsLocked() > 0) {
+            // An empty encoder has nothing to output, however long ago the last
+            // frame was (unchanged frames are left out): its time starts now.
+            if (drawnNotSubmitted == 0) lastProgressNanos = now
             drawnNotSubmitted += 1
             return true
         }

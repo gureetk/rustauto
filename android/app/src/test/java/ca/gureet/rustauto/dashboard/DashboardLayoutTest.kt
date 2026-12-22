@@ -22,7 +22,9 @@ class DashboardLayoutTest {
         parts: OverlayParts = navigating,
         hasMedia: Boolean = true,
         portraitPlayer: PortraitPlayerSize = PortraitPlayerSize.STANDARD,
-    ) = DashboardLayout.compute(width, height, dpi, mode, player, parts, hasMedia, portraitPlayer)
+        voiceButton: Boolean = false,
+        restartButton: Boolean = false,
+    ) = DashboardLayout.compute(width, height, dpi, mode, player, parts, hasMedia, portraitPlayer, voiceButton, restartButton)
 
     private fun controls(l: DashboardLayout) = l.railButtons.map { it.control }
 
@@ -313,6 +315,50 @@ class DashboardLayoutTest {
         buttons.forEach { assertInside(l.rail, it.rect) }
         for (a in buttons) for (b in buttons) if (a !== b) assertFalse(overlaps(a.rect, b.rect))
         assertFalse(overlaps(l.clock, buttons.first().rect))
+    }
+
+    @Test
+    fun theRestartPictureButtonFitsTheRailOfA480DpScreen() {
+        // The gaps shrink by a dp to make room for it: every other button stays, in the same order.
+        val l = layout(restartButton = true)
+        assertEquals(
+            listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.RESTART_PICTURE, Control.TOGGLE, Control.APPS),
+            controls(l),
+        )
+        assertEquals(layout().railButtons.last(), l.railButtons.last())
+        val rects = l.railButtons.map { it.rect }
+        rects.forEach { assertInside(l.rail, it) }
+        assertFalse(overlaps(l.clock, rects.first()))
+        rects.zipWithNext().forEach { (a, b) -> assertTrue("gap ${b.top - a.bottom}", b.top - a.bottom in 7..9) }
+        // Tapping each button's middle finds it, and nothing else.
+        for (hit in l.railButtons) {
+            val x = hit.rect.left + hit.rect.width / 2
+            val y = hit.rect.top + hit.rect.height / 2
+            assertEquals(hit.control, l.hitTest(x, y, withPlayer = true, railOnly = true))
+        }
+
+        // Along the bottom of a portrait screen too, with the usual gap where there's room.
+        val portrait = layout(width = 800, height = 760, restartButton = true)
+        assertTrue(portrait.portrait)
+        assertEquals(6, portrait.railButtons.size)
+        val end = portrait.railButtons.drop(3).map { it.rect }
+        end.zipWithNext().forEach { (a, b) -> assertEquals(8, b.left - a.right) }
+    }
+
+    @Test
+    fun onAShortRailTheOptionalButtonsGoBeforeTheApps() {
+        // 480 dp has room for one of the two: the voice button goes first.
+        val both = layout(voiceButton = true, restartButton = true)
+        assertTrue(Control.RESTART_PICTURE in controls(both))
+        assertFalse(Control.VOICE in controls(both))
+        assertTrue(Control.VOICE in controls(layout(voiceButton = true)))
+        // 440 dp has room for neither, and keeps all the apps.
+        assertEquals(
+            listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS),
+            controls(layout(height = 440, voiceButton = true, restartButton = true)),
+        )
+        // A taller screen has room for everything.
+        assertEquals(7, controls(layout(width = 1280, height = 720, voiceButton = true, restartButton = true)).size)
     }
 
     @Test

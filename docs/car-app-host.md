@@ -162,11 +162,14 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
     launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
-    the split/full toggle and the apps button at the far end. Every button is
-    56 dp with 8 dp between them; the lit one gets a round tonal highlight,
-    and unread conversations a badge. Tapping the clock opens the phone
-    screen; during a call with the phone screen closed, the clock becomes a
-    green chip with the call's time.
+    Restart picture (a debugging setting, see Video below), the split/full
+    toggle and the apps button at the far end. Every button is 56 dp with
+    8 dp between them, or down to 6 if that makes room for all of them; the
+    lit one gets a round tonal highlight, and unread conversations a badge.
+    On a rail still too short, the voice button goes first, then Restart
+    picture, then the apps. Tapping the clock opens the phone screen; during
+    a call with the phone screen closed, the clock becomes a green chip with
+    the call's time.
   - The apps button opens the launcher (`launcher/`) where the media screen
     goes: the car apps (navigation first), Phone, the messaging apps, the
     media apps and Car screen (the car's own screen), as tiles of 88 to
@@ -225,6 +228,25 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   and sends Previous, Play/Pause and Next through its `TransportControls`. Art is
   scaled to at most 320 px once per track. Without access, the panel says
   where to allow it.
+- Video: 24 times a second, the encoder's draw thread takes in every
+  layer's newest picture and sends a frame if something changed
+  (`FrameSchedule`, `Layer.update()`). A head unit can confirm frames as
+  they arrive rather than as it shows them, so the credit window alone
+  doesn't show that one is falling behind. Sending a little less than the
+  30 fps it asked for, and little while the picture stands still, gives it
+  time to catch up. Once nothing has changed for 100 ms the same picture goes
+  out 6 more times, because an encoder or a decoder can hold frames back
+  until more arrive, and after that once every half second. The phone's
+  settings have a Video debugging section with the limit (24, 30 or 60 fps,
+  never more than the head unit asked for) and a switch for skipping
+  unchanged frames. Both apply from the next frame, and the log has them when
+  a stream starts, when they change, and in every `video out` line.
+- Restart picture: a button on the rail (a setting, on by default), in the
+  phone app and in its notification, for a car screen that's stuck. It
+  restarts only the video: `nativeRestartVideo()` stops the head unit's video
+  stream and starts it again half a second later with a new session id, a new
+  encoder and a keyframe. The connection, the car app and the other channels
+  carry on.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
   scales them from the head unit's touch screen size (from service
   discovery) to the visible area, or, when the touch screen is exactly the
