@@ -434,29 +434,29 @@ class TouchMappingTest {
 
     @Test
     fun touchesCoveringTheWholeFrameAreShiftedByTheMargins() {
-        // A 1280x720 frame whose visible area is 1192x480, centred.
+        // A 1280x720 frame whose visible area is 1200x500, centred.
         val touch = TouchMapping().apply {
             touchWidth = 1280
             touchHeight = 720
-            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+            setVideoFrame(1280, 720, 40, 110, 1200, 500)
         }
         assertTrue(touch.touchesIncludeMargins)
-        assertEquals(0, touch.mapX(44, 1192))
-        assertEquals(0, touch.mapY(120, 480))
-        assertEquals(1191, touch.mapX(1235, 1192))
-        assertEquals(479, touch.mapY(599, 480))
+        assertEquals(0, touch.mapX(40, 1200))
+        assertEquals(0, touch.mapY(110, 500))
+        assertEquals(1199, touch.mapX(1239, 1200))
+        assertEquals(499, touch.mapY(609, 500))
     }
 
     @Test
     fun touchesCoveringOnlyTheVisibleAreaAreNotShifted() {
         val touch = TouchMapping().apply {
-            touchWidth = 1192
-            touchHeight = 480
-            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+            touchWidth = 1200
+            touchHeight = 500
+            setVideoFrame(1280, 720, 40, 110, 1200, 500)
         }
         assertFalse(touch.touchesIncludeMargins)
-        assertEquals(44, touch.mapX(44, 1192))
-        assertEquals(120, touch.mapY(120, 480))
+        assertEquals(40, touch.mapX(40, 1200))
+        assertEquals(110, touch.mapY(110, 500))
 
         // No margins: a frame-sized touch screen is the visible area.
         val full = TouchMapping().apply {
