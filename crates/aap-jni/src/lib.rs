@@ -12,13 +12,14 @@
 //! - `nativeImportIdentity(cert, key, label)` may be called from any thread
 //!   before starting a session. Re-importing with the same `label` replaces the
 //!   existing identity in place; distinct labels append additional identities.
-//! - `nativeStartTcp(port, callback)` and `nativeStartUsb(fd, callback)` return
-//!   an opaque non-zero `jlong` handle (`Box<SessionHost>`) on success or `0` on
+//! - `nativeOpenUsb(fd)` **always** takes ownership of `fd` (when `fd >= 0`)
+//!   and keeps it as the process's one USB accessory connection, so that Rust
+//!   closes `fd` once and the USB accessory driver is never left in `EBUSY`.
+//!   The connection outlives the sessions on it; `nativeIsUsbOpen()` says
+//!   whether it still works. Both may be called from any thread.
+//! - `nativeStartTcp(port, callback)` and `nativeStartUsb(callback)` return an
+//!   opaque non-zero `jlong` handle (`Box<SessionHost>`) on success or `0` on
 //!   failure.
-//!   - `nativeStartUsb` **always** takes ownership of `fd` (when `fd >= 0`)
-//!     immediately via `OwnedFd::from_raw_fd`: even if startup fails (for
-//!     example, no identity imported), Rust closes `fd` once so the USB
-//!     accessory driver is never left in `EBUSY`.
 //! - `nativeSubmitVideo(handle, buffer, offset, size, ptsUs, codecConfig)` and
 //!   `nativeStop(handle)` are thread-safe with respect to each other and may be
 //!   called concurrently from any thread (for example, the MediaCodec drain
@@ -43,7 +44,7 @@ use std::os::fd::FromRawFd;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use jni::errors::Error as JniError;
@@ -53,6 +54,8 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::vm::JavaVM;
 use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
 
+#[cfg(unix)]
+use crate::host::UsbLink;
 use crate::host::{
     HostConfig, HostEvents, IdentityStore, KeyPress, SessionHost, TouchInput, TouchPointer,
     VideoStart,
@@ -66,8 +69,18 @@ const SUBMIT_ERR_INVALID_ARG: jint = 2;
 static IDENTITIES: LazyLock<Mutex<IdentityStore>> =
     LazyLock::new(|| Mutex::new(IdentityStore::new()));
 
-fn lock_identities() -> std::sync::MutexGuard<'static, IdentityStore> {
+fn lock_identities() -> MutexGuard<'static, IdentityStore> {
     IDENTITIES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The USB accessory connection, kept from one session to the next. A phone
+/// has at most one.
+#[cfg(unix)]
+static USB: Mutex<Option<UsbLink>> = Mutex::new(None);
+
+#[cfg(unix)]
+fn lock_usb() -> MutexGuard<'static, Option<UsbLink>> {
+    USB.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn host_to_handle(host: SessionHost) -> jlong {
@@ -512,25 +525,68 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
 }
 
 /// Takes ownership of a detached USB accessory `fd` (from
-/// `ParcelFileDescriptor.detachFd()`) and runs an AAP session over USB.
+/// `ParcelFileDescriptor.detachFd()`) and keeps the connection for
+/// `nativeStartUsb`, in place of the one before.
 ///
-/// Always closes `fd` exactly once — either when the session ends or
-/// immediately if startup fails. Returns a non-zero handle on success or `0` on
-/// failure.
+/// Always closes `fd` exactly once, when the accessory is unplugged.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeOpenUsb<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    fd: jint,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if fd < 0 {
+            tracing::error!(fd, "nativeOpenUsb called with negative fd");
+            return;
+        }
+
+        #[cfg(not(unix))]
+        tracing::error!("nativeOpenUsb is only supported on Unix/Android targets");
+
+        #[cfg(unix)]
+        {
+            // SAFETY: Kotlin obtained `fd` from `ParcelFileDescriptor.detachFd()`
+            // on the original descriptor, transferring sole ownership to Rust.
+            let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            match UsbLink::new(owned_fd) {
+                Ok(link) => *lock_usb() = Some(link),
+                Err(err) => tracing::error!(%err, "failed to open the USB connection: {err}"),
+            }
+        }
+    }));
+}
+
+/// Whether the accessory of the last `nativeOpenUsb` is still plugged in, as
+/// far as reading it has shown.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeIsUsbOpen<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        #[cfg(not(unix))]
+        return false;
+
+        #[cfg(unix)]
+        lock_usb().as_ref().is_some_and(UsbLink::is_alive)
+    }))
+    .unwrap_or(false)
+}
+
+/// Runs an AAP session on the connection of `nativeOpenUsb`. If one ran on it
+/// before, this one waits for the head unit to start over.
+///
+/// Returns a non-zero handle on success or `0` on failure. Either way the
+/// connection stays open.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
-    fd: jint,
     wheel_keys: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
-        if fd < 0 {
-            tracing::error!(fd, "nativeStartUsb called with negative fd");
-            return 0;
-        }
-
         #[cfg(not(unix))]
         {
             let _ = (&mut unowned_env, &callback, wheel_keys);
@@ -540,12 +596,6 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
 
         #[cfg(unix)]
         {
-            // SAFETY: Kotlin obtained `fd` from `ParcelFileDescriptor.detachFd()`
-            // on the original descriptor, transferring sole ownership to Rust.
-            // Wrapping it in `OwnedFd` immediately ensures every error path
-            // below closes `fd` exactly once.
-            let owned_fd = unsafe { OwnedFd::from_raw_fd(fd) };
-
             let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
                 let events = match prepare_jni_events(env, &callback) {
                     Ok(events) => events,
@@ -569,8 +619,13 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                     ..HostConfig::default()
                 };
 
-                match SessionHost::start_fd_with_hook(
-                    owned_fd,
+                let usb = lock_usb();
+                let Some(link) = usb.as_ref() else {
+                    tracing::error!("nativeStartUsb called before nativeOpenUsb");
+                    return Ok(0);
+                };
+                match SessionHost::start_usb_with_hook(
+                    link,
                     identities,
                     config,
                     events,

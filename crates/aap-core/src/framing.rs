@@ -49,8 +49,8 @@ const FIRST_HEADER_LEN: usize = 8;
 /// large allocation before the bytes actually arrive.
 const INITIAL_REASSEMBLY_CAP: usize = 65_536;
 
-/// Private wire-format bit positions for the flags byte.
-mod wire_flags {
+/// Wire-format bit positions for the flags byte.
+pub(crate) mod wire_flags {
     pub const FRAG_FIRST_BIT: u8 = 0b0000_0001;
     pub const FRAG_LAST_BIT: u8 = 0b0000_0010;
     pub const CONTROL_BIT: u8 = 0b0000_0100;

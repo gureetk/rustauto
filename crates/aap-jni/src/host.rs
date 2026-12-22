@@ -7,8 +7,6 @@
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-#[cfg(unix)]
-use std::os::fd::OwnedFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
@@ -27,6 +25,8 @@ use aap_core::session::{
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
+#[cfg(unix)]
+pub use aap_core::transport::UsbLink;
 use aap_core::transport::{CloseReason, Transport, TransportConfig, new_shared_tls};
 use bytes::Bytes;
 use thiserror::Error;
@@ -468,39 +468,34 @@ impl SessionHost {
         })
     }
 
-    /// Takes sole ownership of a detached USB accessory [`OwnedFd`] (from
-    /// `ParcelFileDescriptor.detachFd()`, never `dup().detachFd()`) and runs an
-    /// AAP session over [`Transport::spawn_usb`].
-    ///
-    /// [`Transport::spawn_usb`] wraps `fd` via
-    /// [`aap_core::transport::UsbAccessory::from_owned_fd`] without `dup()`, so
-    /// Rust closes the descriptor **exactly once** when the transport threads
-    /// exit (or immediately if startup fails).
+    /// Runs an AAP session on a USB accessory connection. The connection
+    /// outlives it: once it's over, or while it's finishing, another session
+    /// can be started on the same `link`. That one waits for the head unit to
+    /// start over ([`UsbLink`]), and says so with state `"TlsHandshake"`.
     #[cfg(unix)]
-    pub fn start_fd<E: HostEvents>(
-        fd: OwnedFd,
+    pub fn start_usb<E: HostEvents>(
+        link: &UsbLink,
         identities: Vec<PhoneIdentity>,
         config: HostConfig,
         events: E,
     ) -> Result<Self, HostError> {
-        Self::start_fd_with_hook(fd, identities, config, events, None)
+        Self::start_usb_with_hook(link, identities, config, events, None)
     }
 
-    /// Same as [`Self::start_fd`], with an optional [`AuthRejectionHook`] fired
-    /// if the head unit rejects the presented certificate.
+    /// Same as [`Self::start_usb`], with an optional [`AuthRejectionHook`]
+    /// fired if the head unit rejects the presented certificate.
     #[cfg(unix)]
-    pub fn start_fd_with_hook<E: HostEvents>(
-        fd: OwnedFd,
+    pub fn start_usb_with_hook<E: HostEvents>(
+        link: &UsbLink,
         identities: Vec<PhoneIdentity>,
         config: HostConfig,
         events: E,
         on_auth_rejected: Option<AuthRejectionHook>,
     ) -> Result<Self, HostError> {
-        // Any early `?` drops `fd` once, never leaking it.
         let backend = build_backend(identities, config.identity_index)?;
         let tls = new_shared_tls();
         let (handle, transport_rx) =
-            Transport::spawn_usb(fd, Arc::clone(&tls), TransportConfig::default())?;
+            Transport::spawn_on_link(link, Arc::clone(&tls), TransportConfig::default())?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let (cmd_tx, cmd_rx) = command_channel();
