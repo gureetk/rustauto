@@ -6,7 +6,9 @@
 //! them and the last keepalive round trip. Separately it warns once when the
 //! phone has sent nothing for [`IDLE_WARNING`] although the head unit has
 //! room (the stall warning covers the opposite case: the head unit stopped
-//! acknowledging). Sans-I/O: every call takes the current [`Instant`].
+//! acknowledging). While the head unit shows its own screen it logs that the
+//! session is still up every [`NATIVE_INTERVAL`]. Sans-I/O: every call takes
+//! the current [`Instant`].
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -18,6 +20,10 @@ pub const REPORT_INTERVAL: Duration = Duration::from_secs(10);
 /// How long the phone may send nothing, with room in the window, before it
 /// is logged as idle.
 pub const IDLE_WARNING: Duration = Duration::from_secs(3);
+
+/// How often the session says it's still up while the head unit shows its
+/// own screen.
+pub const NATIVE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Most send times remembered; matches the largest window worth tracking.
 const MAX_TRACKED: usize = 256;
@@ -91,6 +97,10 @@ pub struct VideoStats {
     last_frame_at: Option<Instant>,
     idle_logged: bool,
     ping: Option<Duration>,
+    /// Since when the head unit has shown its own screen, and when that was
+    /// last logged.
+    native_since: Option<Instant>,
+    native_logged_at: Option<Instant>,
 }
 
 impl VideoStats {
@@ -147,6 +157,29 @@ impl VideoStats {
     /// A keepalive ping came back after `rtt`.
     pub const fn ping(&mut self, rtt: Duration) {
         self.ping = Some(rtt);
+    }
+
+    /// The last keepalive ping's round trip, if one completed.
+    #[must_use]
+    pub const fn last_ping(&self) -> Option<Duration> {
+        self.ping
+    }
+
+    /// Returns how long the head unit has shown its own screen (`shown`),
+    /// every [`NATIVE_INTERVAL`] while it does.
+    pub fn native(&mut self, now: Instant, shown: bool) -> Option<Duration> {
+        if !shown {
+            self.native_since = None;
+            self.native_logged_at = None;
+            return None;
+        }
+        let since = *self.native_since.get_or_insert(now);
+        let logged_at = *self.native_logged_at.get_or_insert(now);
+        if now.saturating_duration_since(logged_at) < NATIVE_INTERVAL {
+            return None;
+        }
+        self.native_logged_at = Some(now);
+        Some(now.saturating_duration_since(since))
     }
 
     /// Returns how long the phone has sent nothing, once, when that passes
@@ -278,5 +311,21 @@ mod tests {
         // Never started: no idle warning.
         let mut fresh = VideoStats::default();
         assert_eq!(fresh.idle(t0 + ms(60_000), true, false), None);
+    }
+
+    #[test]
+    fn the_head_units_own_screen_is_logged_every_interval_until_it_goes() {
+        let t0 = Instant::now();
+        let mut stats = VideoStats::default();
+        assert_eq!(stats.native(t0, false), None);
+        assert_eq!(stats.native(t0, true), None);
+        assert_eq!(stats.native(t0 + ms(29_900), true), None);
+        assert_eq!(stats.native(t0 + ms(30_000), true), Some(ms(30_000)));
+        assert_eq!(stats.native(t0 + ms(30_100), true), None);
+        assert_eq!(stats.native(t0 + ms(60_000), true), Some(ms(60_000)));
+        // It gives the screen back, and takes it again later.
+        assert_eq!(stats.native(t0 + ms(70_000), false), None);
+        assert_eq!(stats.native(t0 + ms(80_000), true), None);
+        assert_eq!(stats.native(t0 + ms(110_000), true), Some(ms(30_000)));
     }
 }

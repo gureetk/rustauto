@@ -284,6 +284,18 @@ impl HostEvents for JniEvents {
         });
     }
 
+    fn on_native_screen(&mut self, transient: bool) {
+        self.invoke("onCarScreen", |env, cb| {
+            env.call_method(
+                cb,
+                jni_str!("onCarScreen"),
+                jni_sig!((transient: jboolean) -> void),
+                &[JValue::Bool(transient)],
+            )?;
+            Ok(())
+        });
+    }
+
     fn on_video_window(&mut self, available: u32) {
         self.invoke("onVideoWindow", |env, cb| {
             env.call_method(
@@ -718,9 +730,30 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeExitToCar<'caller>(
     }));
 }
 
-/// Stops the video stream and starts it again, for a car screen that's stuck.
-/// The session stays connected. Non-blocking; ignored unless video is
-/// streaming.
+/// Asks the head unit to show rustauto again instead of its own screen.
+/// Non-blocking; ignored unless video is waiting for the screen.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeReturnFromCar<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. `SessionHost::return_from_native`
+            // takes `&self`.
+            let host = unsafe { &*ptr };
+            if host.return_from_native().is_err() {
+                tracing::debug!("asking for the car's screen ignored: session closed");
+            }
+        }
+    }));
+}
+
+/// Gets the picture back on a car screen that's stuck: restarts the video
+/// stream, or asks for the screen while the head unit is showing its own. The
+/// session stays connected. Non-blocking.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRestartVideo<'caller>(
     _unowned_env: EnvUnowned<'caller>,

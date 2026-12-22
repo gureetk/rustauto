@@ -43,6 +43,9 @@ enum RecordedEvent {
     VideoStarted(VideoStart),
     KeyframeNeeded,
     VideoPaused,
+    NativeScreen {
+        transient: bool,
+    },
     VideoWindow(u32),
     FrameRejected(String),
     Closed(String),
@@ -83,6 +86,10 @@ impl HostEvents for ChannelEvents {
 
     fn on_video_paused(&mut self) {
         let _ = self.tx.send(RecordedEvent::VideoPaused);
+    }
+
+    fn on_native_screen(&mut self, transient: bool) {
+        let _ = self.tx.send(RecordedEvent::NativeScreen { transient });
     }
 
     fn on_video_window(&mut self, available: u32) {
@@ -366,12 +373,20 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         );
     }
 
-    // Restart picture: STOP, then START with a new session id, and the
-    // callbacks that make the app build a new encoder. The session stays up.
+    // Restart picture: STOP and a request for the screen, then START with a
+    // new session id, and the callbacks that make the app build a new
+    // encoder. The session stays up.
+    let screen_request = AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+        disp_index: None,
+        focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
+        focus_reason: wifi::video_focus_reason::Enum::None as i32,
+    });
     seen.clear();
     host.restart_video().expect("restart the picture");
     let (_, stop_msg, _) = hu.recv_av(CH_VIDEO);
     assert!(matches!(stop_msg, AvMessage::StopIndication(_)));
+    let (_, request, _) = hu.recv_av(CH_VIDEO);
+    assert_eq!(request, screen_request);
     let (_, start_msg, _) = hu.recv_av(CH_VIDEO);
     let AvMessage::StartIndication(restarted) = start_msg else {
         panic!("expected START_INDICATION after the restart, got {start_msg:?}");
@@ -388,6 +403,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
             matches!(
                 ev,
                 RecordedEvent::VideoPaused
+                    | RecordedEvent::NativeScreen { .. }
                     | RecordedEvent::VideoStarted(_)
                     | RecordedEvent::KeyframeNeeded
                     | RecordedEvent::FrameRejected(_)
@@ -411,13 +427,28 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     let (msg, _) = hu.recv_video_media(CH_VIDEO, restarted.session);
     assert!(matches!(msg, AvMessage::MediaIndication { .. }));
 
-    // Focus loss -> STOP_INDICATION + VideoPaused callback.
-    hu.send_video_focus(CH_VIDEO, false, true);
-    let (_, stop_msg, _) = hu.recv_av(CH_VIDEO);
-    assert!(matches!(stop_msg, AvMessage::StopIndication(_)));
-    wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::VideoPaused)
-    });
+    // The head unit switches to its own screen -> STOP_INDICATION, then the
+    // VideoPaused and NativeScreen callbacks. Restart picture and
+    // return_from_native ask for the screen back, and the head unit agrees.
+    seen.clear();
+    for ask in [SessionHost::restart_video, SessionHost::return_from_native] {
+        hu.send_video_focus(CH_VIDEO, false, true);
+        let (_, stop_msg, _) = hu.recv_av(CH_VIDEO);
+        assert!(matches!(stop_msg, AvMessage::StopIndication(_)));
+        wait_for_event(&ev_rx, &mut seen, |ev| {
+            *ev == RecordedEvent::NativeScreen { transient: false }
+        });
+        assert!(seen.contains(&RecordedEvent::VideoPaused));
+
+        ask(&host).expect("ask for the screen");
+        let (_, request, _) = hu.recv_av(CH_VIDEO);
+        assert_eq!(request, screen_request);
+        seen.clear();
+        hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
+        wait_for_event(&ev_rx, &mut seen, |ev| {
+            matches!(ev, RecordedEvent::KeyframeNeeded)
+        });
+    }
 
     // Clean HU-initiated shutdown -> ShutdownResponse + Closed callback.
     hu.send_control(
