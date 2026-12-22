@@ -57,7 +57,7 @@
     <string name="host_settings_wheel_hint">Play/pause, next and previous control the music app that\'s playing. Call answers a ringing call or opens the phone screen, End call hangs up, and the voice button opens this phone\'s assistant. Turn this off to leave the buttons to the car (media buttons then go over Bluetooth). Takes effect the next time the car connects.</string>
     <string name="host_settings_wheel_keys">Steering wheel buttons control rustauto</string>
     <string name="host_settings_touch_heading">Touch debugging</string>
-    <string name="host_settings_touch_hint">For a car whose taps land in the wrong place. The car sends a video size (for example 1280x720) but may show only part of it (for example 480 lines), and its touch coordinates can cover either. Changes apply from the next touch, without reconnecting.</string>
+    <string name="host_settings_touch_hint">For a car whose taps land in the wrong place. The car sends a video size (for example 1280x720) but may show only part of it, and its touch coordinates can cover either. Changes apply from the next touch, without reconnecting.</string>
     <string name="host_settings_touch_auto">Automatic\nThe whole video only when the car\'s touch screen is exactly the video\'s size</string>
     <string name="host_settings_touch_shown">Shown area\nTouches cover only the part of the video the car shows</string>
     <string name="host_settings_touch_frame">Full video resolution\nTouches cover the whole video, including the parts the car crops off</string>
