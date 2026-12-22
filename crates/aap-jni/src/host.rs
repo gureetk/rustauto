@@ -720,6 +720,22 @@ fn dispatch_session_event<E: HostEvents>(
             }
             let keycodes = info.keycodes();
             tracing::info!(?keycodes, "head unit keys: {keycodes:?}");
+            for (index, cfg) in info.video_configs().iter().enumerate() {
+                let (width, height) = resolution_dimensions(cfg.resolution);
+                tracing::info!(
+                    index,
+                    resolution_wire = cfg.resolution.to_wire(),
+                    fps_wire = cfg.fps.to_wire(),
+                    "head unit video config {index}: {width}x{height} @ {} fps \
+                     (wire resolution {}, fps {}), margins {}x{}, {} dpi",
+                    resolve_fps(cfg.fps),
+                    cfg.resolution.to_wire(),
+                    cfg.fps.to_wire(),
+                    cfg.margin_width,
+                    cfg.margin_height,
+                    cfg.dpi
+                );
+            }
             events.on_head_unit_info(
                 &info.name,
                 &info.model,

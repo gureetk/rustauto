@@ -411,11 +411,14 @@ impl VideoResolution {
 }
 
 /// Frame rate advertised in a head unit's `VideoConfig`.
+///
+/// Android Auto's `VideoFrameRateType` numbers 60 fps as 1 and 30 fps as 2,
+/// the reverse of the old aasdk proto this crate started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoFps {
-    /// 30 fps (wire value 1).
+    /// 30 fps (wire value 2).
     Fps30,
-    /// 60 fps (wire value 2).
+    /// 60 fps (wire value 1).
     Fps60,
     /// Unrecognized or `NONE` wire frame rate value.
     Unknown(i32),
@@ -426,9 +429,19 @@ impl VideoFps {
     #[must_use]
     pub const fn from_wire(raw: i32) -> Self {
         match raw {
-            1 => Self::Fps30,
-            2 => Self::Fps60,
+            1 => Self::Fps60,
+            2 => Self::Fps30,
             other => Self::Unknown(other),
+        }
+    }
+
+    /// The raw protobuf `VideoFPS.Enum` wire integer.
+    #[must_use]
+    pub const fn to_wire(self) -> i32 {
+        match self {
+            Self::Fps60 => 1,
+            Self::Fps30 => 2,
+            Self::Unknown(raw) => raw,
         }
     }
 
@@ -2175,6 +2188,28 @@ mod tests {
             );
             assert_eq!(VideoResolution::Unknown(wire).to_wire(), wire);
             assert_eq!(VideoResolution::Unknown(wire).dimensions(), None);
+        }
+    }
+
+    #[test]
+    fn video_frame_rates_follow_android_autos_numbering() {
+        // VideoFrameRateType: VIDEO_FPS_60 = 1, VIDEO_FPS_30 = 2. A head unit
+        // that sends 2 wants 30 fps, not 60.
+        for (wire, fps, hz) in [(1, VideoFps::Fps60, 60), (2, VideoFps::Fps30, 30)] {
+            assert_eq!(VideoFps::from_wire(wire), fps, "wire {wire}");
+            assert_eq!(fps.to_wire(), wire);
+            assert_eq!(fps.as_u32(), Some(hz));
+        }
+        assert_eq!(
+            wifi::video_fps::Enum::_30 as i32,
+            VideoFps::Fps30.to_wire(),
+            "the proto and VideoFps must agree"
+        );
+        assert_eq!(wifi::video_fps::Enum::_60 as i32, VideoFps::Fps60.to_wire());
+        for wire in [0, 3, -1, i32::MAX] {
+            assert_eq!(VideoFps::from_wire(wire), VideoFps::Unknown(wire));
+            assert_eq!(VideoFps::Unknown(wire).to_wire(), wire);
+            assert_eq!(VideoFps::Unknown(wire).as_u32(), None);
         }
     }
 
