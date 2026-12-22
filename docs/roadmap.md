@@ -101,8 +101,11 @@ Works on the DHU (2026-12-16); in-car test pending. See
 - [x] Setting for the full-screen mini player: Right, Left or Hidden (for
       cars with their own media screen).
 - [x] Input channel: head unit touches reach the app; rustauto handles taps
-      on its own buttons only. The steering wheel's media keys keep working
-      over Bluetooth, because rustauto binds no keys.
+      on its own buttons only.
+- [x] Steering wheel buttons: the media, call and voice keys the car has are
+      bound and drive the music app, the phone's call and the assistant (a
+      setting turns this off, leaving them to the car over Bluetooth). The
+      rotary knob is still to do.
 - [x] Sensor channel: the car's day and night signal reaches the app
       (`NIGHT_DATA`), for the car screen's day and night themes.
 - [x] The map area nothing covers is reported to the car app, so the vehicle

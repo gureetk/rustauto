@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::error::{TlsError, TransportError};
 use aap_core::framing;
-pub use aap_core::input::{TouchAction, TouchInput, TouchPointer};
+pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
 use aap_core::runner::{
     CommandSender, SessionObserver, command_channel, run_session_with_observer_and_commands,
 };
@@ -304,6 +304,8 @@ pub trait HostEvents: Send + 'static {
     fn on_frame_rejected(&mut self, reason: &str);
     /// A touch on the head unit's screen, in its touch screen's coordinates.
     fn on_touch(&mut self, touch: &TouchInput);
+    /// A bound hardware key ([`HostConfig::keycodes`]) went down or up.
+    fn on_key(&mut self, _key: &KeyPress) {}
     /// The car switched between day (`false`) and night (`true`), or
     /// reported it for the first time.
     fn on_night_mode(&mut self, night: bool);
@@ -329,6 +331,8 @@ pub struct HostConfig {
     pub ping_timeout: Duration,
     /// Local shutdown timeout passed to [`SessionConfig`].
     pub shutdown_timeout: Duration,
+    /// Hardware keys to bind, passed to [`SessionConfig`].
+    pub keycodes: Vec<u32>,
 }
 
 impl Default for HostConfig {
@@ -342,6 +346,7 @@ impl Default for HostConfig {
             ping_interval: defaults.ping_interval,
             ping_timeout: defaults.ping_timeout,
             shutdown_timeout: HOST_SHUTDOWN_TIMEOUT,
+            keycodes: defaults.keycodes,
         }
     }
 }
@@ -356,6 +361,7 @@ impl HostConfig {
             ping_interval: self.ping_interval,
             ping_timeout: self.ping_timeout,
             shutdown_timeout: self.shutdown_timeout,
+            keycodes: self.keycodes.clone(),
         }
     }
 }
@@ -712,6 +718,8 @@ fn dispatch_session_event<E: HostEvents>(
                 ),
                 None => tracing::info!("head unit advertised no touch screen"),
             }
+            let keycodes = info.keycodes();
+            tracing::info!(?keycodes, "head unit keys: {keycodes:?}");
             events.on_head_unit_info(
                 &info.name,
                 &info.model,
@@ -778,6 +786,20 @@ fn dispatch_session_event<E: HostEvents>(
                 "touch from head unit"
             );
             events.on_touch(&touch);
+        }
+        SessionEvent::Keys(keys) => {
+            for key in &keys.keys {
+                tracing::info!(
+                    code = key.code,
+                    down = key.down,
+                    long_press = key.long_press,
+                    "key {} {}{}",
+                    key.code,
+                    if key.down { "down" } else { "up" },
+                    if key.long_press { " (long press)" } else { "" }
+                );
+                events.on_key(key);
+            }
         }
         SessionEvent::NightMode { night } => {
             events.on_night_mode(night);

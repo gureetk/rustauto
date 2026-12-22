@@ -120,7 +120,7 @@ class RustAutoService : Service() {
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartTcp(port, callback)
+            RustAuto.nativeStartTcp(port, HostSettings.wheelKeys(this), callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartTcp threw", err)
             0L
@@ -181,7 +181,7 @@ class RustAutoService : Service() {
         // Rust ALWAYS takes ownership of `fd` inside `nativeStartUsb` and closes
         // it once even if startup returns 0.
         val rawHandle = try {
-            RustAuto.nativeStartUsb(fd, callback)
+            RustAuto.nativeStartUsb(fd, HostSettings.wheelKeys(this), callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartUsb threw", err)
             0L
@@ -309,6 +309,14 @@ class RustAutoService : Service() {
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     session.scene.onTouch(action, actionIndex, pointers, timeMs)
+                }
+            }
+        }
+
+        override fun onKey(code: Int, down: Boolean, longPress: Boolean) {
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    session.scene.onKey(code, down, longPress)
                 }
             }
         }
