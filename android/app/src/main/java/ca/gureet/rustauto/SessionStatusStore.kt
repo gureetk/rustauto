@@ -29,6 +29,10 @@ data class SessionStatus(
     val framesSent: Long = 0L,
     val lastError: String? = null,
     val isRunning: Boolean = false,
+    /** The session runs over USB, not in desk mode. */
+    val overUsb: Boolean = false,
+    /** Nothing to do until the car starts the session. */
+    val waitingForCar: Boolean = false,
 )
 
 /**

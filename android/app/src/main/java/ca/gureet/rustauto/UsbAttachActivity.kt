@@ -1,7 +1,6 @@
 package ca.gureet.rustauto
 
 import android.app.Activity
-import android.content.Context
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -10,9 +9,8 @@ import android.util.Log
 
 /**
  * Receives `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`, opens the
- * accessory, calls `detachFd()` directly on the original `ParcelFileDescriptor`
- * (NEVER `dup().detachFd()` — see `AGENTS.md` rule 3), hands the raw fd int to
- * [RustAutoService], and finishes immediately.
+ * accessory ([UsbConnection]), starts a session on it in [RustAutoService],
+ * and finishes immediately.
  */
 class UsbAttachActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -31,34 +29,16 @@ class UsbAttachActivity : Activity() {
             return
         }
 
-        val usbManager = getSystemService(Context.USB_SERVICE) as? UsbManager
-        if (usbManager == null) {
-            Log.e(TAG, "UsbManager system service unavailable")
+        val problem = UsbConnection.open(this, accessory)
+        if (problem != null) {
+            Log.w(TAG, problem)
+            SessionStatusStore.setLastError(problem)
             return
         }
-
-        val pfd = try {
-            usbManager.openAccessory(accessory)
-        } catch (err: Throwable) {
-            Log.e(TAG, "openAccessory failed", err)
-            SessionStatusStore.setLastError("USB openAccessory failed: ${err.message}")
-            return
-        }
-        if (pfd == null) {
-            val msg = "openAccessory returned null (permission denied or device busy)"
-            Log.w(TAG, msg)
-            SessionStatusStore.setLastError(msg)
-            return
-        }
-
-        // Detach on the ORIGINAL ParcelFileDescriptor so no duplicate fd copy
-        // lingers in Kotlin (which would block the next USB open with EBUSY).
-        val detachedFd = pfd.detachFd()
         try {
-            RustAutoService.startUsbMode(this, detachedFd)
+            RustAutoService.startUsbMode(this)
         } catch (err: Throwable) {
-            Log.e(TAG, "Failed to start RustAutoService for USB fd; closing fd", err)
-            RustAutoService.closeDetachedFd(detachedFd)
+            Log.e(TAG, "Failed to start RustAutoService for USB", err)
             SessionStatusStore.setLastError("Failed to start USB service: ${err.message}")
         }
     }

@@ -15,13 +15,15 @@ yet. See [`docs/desk-testing.md`](docs/desk-testing.md).
 1. **Sans-I/O core.** `framing`, `tls`, `control` and `session` take bytes and
    events in and return bytes and events out. Only `transport` and `writer`
    touch threads or file descriptors.
-2. **No tokio for USB.** The accessory fd has no `poll` handler. Use two
-   blocking threads (reader, writer). Read 16 KB at a time; frames can span
-   reads.
+2. **No tokio for USB.** The accessory fd has no `poll` handler. Use blocking
+   threads: one reads the accessory for as long as it's plugged in
+   (`UsbLink`), and each session has its own reader and writer. Read 16 KB at
+   a time; frames can span reads.
 3. **Rust is the only owner of the fd.** Kotlin calls `detachFd()` on the
    original `ParcelFileDescriptor` (never `dup().detachFd()`). Rust closes it
-   once, after both threads stop. A leftover copy blocks the next open with
-   EBUSY.
+   once, when the accessory is unplugged, not when a session ends: a blocked
+   `read()` can't be interrupted, and a leftover copy blocks the next open
+   with EBUSY. The next session runs on the same fd.
 4. **One writer, encrypt at write time.** Producers enqueue plaintext into
    per-priority queues (control first, video last). The writer thread
    encrypts and writes each frame in its own `write()` call, and never

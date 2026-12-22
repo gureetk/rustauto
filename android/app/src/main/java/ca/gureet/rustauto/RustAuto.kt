@@ -30,14 +30,24 @@ object RustAuto {
 
     /**
      * Takes sole ownership of a detached USB accessory `fd` obtained from
-     * `ParcelFileDescriptor.detachFd()` and runs an AAP session over USB.
-     *
-     * Rust always closes `fd` exactly once (including if startup fails).
+     * `ParcelFileDescriptor.detachFd()`. Rust reads it until the accessory is
+     * unplugged and then closes it, exactly once. Until then sessions run on
+     * it one after another ([nativeStartUsb]). See [UsbConnection].
+     */
+    external fun nativeOpenUsb(fd: Int)
+
+    /** Whether the accessory of the last [nativeOpenUsb] is still plugged in. */
+    external fun nativeIsUsbOpen(): Boolean
+
+    /**
+     * Runs an AAP session on the USB connection of [nativeOpenUsb]. If one
+     * ran on it before, this one waits for the head unit to start over.
      * [wheelKeys] as for [nativeStartTcp].
      *
-     * @return opaque non-zero handle on success, or `0` on failure.
+     * @return opaque non-zero handle on success, or `0` on failure. Either
+     * way the connection stays open.
      */
-    external fun nativeStartUsb(fd: Int, wheelKeys: Boolean, callback: RustAutoCallback): Long
+    external fun nativeStartUsb(wheelKeys: Boolean, callback: RustAutoCallback): Long
 
     /**
      * Copies one encoded H.264 access unit (or codec config) once out of a

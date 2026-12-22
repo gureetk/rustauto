@@ -400,11 +400,16 @@ Background in
 
 - `UsbAttachActivity`: handles `android.hardware.usb.action.USB_ACCESSORY_ATTACHED`
   (`res/xml/accessory_filter.xml` matching manufacturer `"Android"`, model
-  `"Android Auto"`), calls `detachFd()` directly on the original
-  `ParcelFileDescriptor` (never `dup().detachFd()`), and hands the raw fd to
-  `RustAutoService` -> `nativeStartUsb`. Rust closes the fd exactly once.
+  `"Android Auto"`), opens the accessory through `UsbConnection` and starts
+  `RustAutoService`.
+- `UsbConnection`: the USB connection, which outlives the sessions on it. Calls
+  `detachFd()` directly on the original `ParcelFileDescriptor` (never
+  `dup().detachFd()`) and hands the raw fd to `nativeOpenUsb`. Rust closes it
+  exactly once, when the accessory is unplugged, and it's never opened twice.
 - `RustAutoService`: `connectedDevice` foreground service enforcing one session
-  at a time across both TCP desk mode and USB accessory mode.
+  at a time across both TCP desk mode and USB accessory mode
+  (`nativeStartUsb`). After a USB session it waits for the car to start the
+  next one, unless the user pressed Stop.
 - `VideoEncoder` + `VideoPacer` + `FrameSchedule`: `MediaCodec` H.264
   Baseline encoder (no B-frames, ~4 Mbps, an IDR when the head unit needs one
   and otherwise every 60 s, `KEY_LATENCY = 1` on API 30+, `KEY_PRIORITY = 0`),

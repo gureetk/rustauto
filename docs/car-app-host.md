@@ -305,6 +305,26 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   Log: `video focus lost`, `The car is showing its own screen`, `asking the
   head unit to show rustauto again`, and every 30 seconds `the head unit has
   shown its own screen for 30 s; still connected`.
+- Starting over without a replug: the USB connection outlives a session
+  (`UsbConnection`, and `UsbLink` in the core). When one ends with the cable
+  still in, because the head unit said goodbye, restarted Android Auto or
+  sent something broken, the next one is there at once and waits for the head
+  unit's `VERSION_REQUEST`. The notification then says to open Android Auto on
+  the car's screen. A head unit that starts over in the middle of a session
+  ends it, and the next one answers. After three sessions in a row that each
+  lasted less than 10 seconds rustauto stops waiting (`WaitForCar`).
+
+  Reconnect to the car, in the phone app and its notification, does the same
+  by hand: it says goodbye if a session is running, then waits. Use it when
+  the car's screen is stuck and asking for it back doesn't help. It also
+  starts rustauto again after Stop.
+
+  A head unit that resets the USB connection instead is a new connection, and
+  Android starts rustauto as it does when the phone is plugged in.
+
+  Log: `USB connection 1: opened`, `USB link: waiting for the head unit to
+  start over`, `USB link: the head unit started over; ending its last
+  session` and `USB link: skipped 480 bytes left over from the last session`.
 - Drawing cost: the dashboard is painted on the phone (the head unit only
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays

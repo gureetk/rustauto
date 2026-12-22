@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnStartDesk: Button
     private lateinit var btnStop: Button
     private lateinit var btnRestartPicture: Button
+    private lateinit var btnReconnect: Button
     private lateinit var txtCertStatus: TextView
     private lateinit var txtCertExpiry: TextView
     private lateinit var txtSessionState: TextView
@@ -124,6 +125,7 @@ class MainActivity : AppCompatActivity() {
         btnStartDesk = findViewById(R.id.btnStartDesk)
         btnStop = findViewById(R.id.btnStop)
         btnRestartPicture = findViewById(R.id.btnRestartPicture)
+        btnReconnect = findViewById(R.id.btnReconnect)
         txtCertStatus = findViewById(R.id.txtCertStatus)
         txtCertExpiry = findViewById(R.id.txtCertExpiry)
         defaultTextColor = txtCertExpiry.textColors
@@ -151,6 +153,11 @@ class MainActivity : AppCompatActivity() {
 
         btnRestartPicture.setOnClickListener {
             RustAutoService.restartPicture(this)
+        }
+
+        btnReconnect.setOnClickListener {
+            requestNotificationPermissionIfNeeded()
+            RustAutoService.reconnect(this)
         }
 
         findViewById<Button>(R.id.btnChooseNavApp).setOnClickListener {
@@ -280,14 +287,24 @@ class MainActivity : AppCompatActivity() {
         txtHeadUnit.text = status.headUnit
         txtVideo.text = status.videoInfo
         val carsOwnScreen = status.screen == ScreenOwner.CAR
-        txtCarScreen.text = if (carsOwnScreen) getString(R.string.car_own_screen) else status.carApp
+        txtCarScreen.text = if (carsOwnScreen) {
+            val help = getString(R.string.car_own_screen_help, getString(R.string.show_on_car), getString(R.string.reconnect))
+            "${getString(R.string.car_own_screen)}\n$help"
+        } else {
+            status.carApp
+        }
         txtFramesSent.text = String.format(java.util.Locale.getDefault(), "%d", status.framesSent)
         txtLastError.text = status.lastError ?: getString(R.string.status_none)
 
         btnStartDesk.isEnabled = !status.isRunning
         btnStop.isEnabled = status.isRunning
-        btnRestartPicture.isEnabled = status.isRunning
+        btnRestartPicture.isEnabled = status.isRunning && !status.waitingForCar
         btnRestartPicture.setText(if (carsOwnScreen) R.string.show_on_car else R.string.restart_picture)
+        btnReconnect.isEnabled = when {
+            status.waitingForCar -> false
+            status.isRunning -> status.overUsb
+            else -> UsbConnection.isPluggedIn(this)
+        }
     }
 
     private companion object {

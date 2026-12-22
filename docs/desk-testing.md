@@ -126,6 +126,25 @@ H.264 encoder + `aap-jni` + `aap-core`) against the same DHU on your PC:
 5. Check live Rust and Kotlin logs with `adb logcat -s rustauto`. When done,
    run `adb forward --remove tcp:5277` before running `rustauto-desk` again.
 
+### Over USB, as in a car
+
+DHU 2.x can also connect as a USB accessory, which takes the same path through
+the app as a car: Android starts rustauto by itself, and there's no port to
+forward. On Windows this may need the WinUSB driver for the phone and can get
+in the way of `adb` (`adb kill-server` first helps).
+
+1. Plug the phone into the PC and start the DHU:
+   ```sh
+   $ANDROID_HOME/extras/google/auto/desktop-head-unit --usb
+   ```
+   Pick rustauto if Android asks which app to open.
+2. To check that no replug is needed, leave the cable in and try each of
+   these. Start the DHU again after each one; rustauto should come back.
+   - Type `quit` in the DHU's console. The phone's notification should say to
+     open Android Auto on the car's screen.
+   - Tap **Reconnect to the car** in the app while the DHU shows rustauto.
+   - Tap **Stop**, then **Reconnect to the car**.
+
 ## The `android-auto` crate
 
 A head-unit implementation in Rust (LGPL-3.0, compatible with our GPL-3.0).

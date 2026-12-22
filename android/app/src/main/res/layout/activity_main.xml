@@ -64,6 +64,14 @@
             android:text="@string/restart_picture" />
 
         <Button
+            android:id="@+id/btnReconnect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:enabled="false"
+            android:text="@string/reconnect" />
+
+        <Button
             android:id="@+id/btnChooseNavApp"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
