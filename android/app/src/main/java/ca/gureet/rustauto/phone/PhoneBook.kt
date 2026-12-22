@@ -2,11 +2,13 @@ package ca.gureet.rustauto.phone
 
 import android.Manifest
 import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import android.util.Log
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -54,13 +56,54 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         }
     }
 
-    /** The contact name for [number], if it's in [contacts]. Main thread; cached per number. */
+    /**
+     * The contact name for [address], if it's in [contacts]; otherwise the
+     * contacts provider's own lookup runs in the background, which matches
+     * numbers however they're written (+1 and the area code or not), and
+     * [onChanged] fires if it finds one. Main thread; cached per number.
+     */
     fun nameFor(address: String?): String? {
         val number = CallerNumber.of(address) ?: return null
-        return names.getOrPut(number) {
-            val country = Locale.getDefault().country
-            contacts.firstOrNull { PhoneNumberUtils.areSamePhoneNumber(it.number, number, country) }?.name
+        if (number in names) return names[number]
+        val country = countryIso()
+        val found = contacts.firstOrNull { PhoneNumberUtils.areSamePhoneNumber(it.number, number, country) }?.name
+        names[number] = found
+        if (found == null && canReadContacts) {
+            worker.execute {
+                val looked = try {
+                    lookUp(number)
+                } catch (e: RuntimeException) {
+                    null
+                }
+                if (looked != null) {
+                    main.post {
+                        names[number] = looked
+                        onChanged()
+                    }
+                }
+            }
         }
+        return found
+    }
+
+    /** The contacts provider's match for [number] (Contact Scopes on GrapheneOS limits what it sees). Worker thread. */
+    private fun lookUp(number: String): String? {
+        val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+        context.contentResolver.query(uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) return CallerNumber.realName(c.getString(0))
+        }
+        return null
+    }
+
+    /** The country numbers are read in: the network's or SIM's, else the phone's region setting. */
+    private fun countryIso(): String {
+        val tm = context.getSystemService(TelephonyManager::class.java)
+        val iso = try {
+            tm?.networkCountryIso?.takeIf { it.isNotBlank() } ?: tm?.simCountryIso?.takeIf { it.isNotBlank() }
+        } catch (e: RuntimeException) {
+            null
+        }
+        return (iso ?: Locale.getDefault().country).uppercase(Locale.ROOT)
     }
 
     fun stop() {

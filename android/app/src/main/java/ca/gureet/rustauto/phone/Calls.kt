@@ -71,6 +71,18 @@ object CallCenter {
 
     val serviceBound: Boolean get() = service != null
 
+    /**
+     * The number rustauto last dialed and when: the telephony service never
+     * gives an outgoing call's number, so the call screen uses this one.
+     */
+    internal var dialed: Pair<String, Long>? = null
+
+    /** [dialed]'s number if it was dialed in the last [DIALED_MS]. */
+    internal fun recentlyDialed(): String? =
+        dialed?.takeIf { SystemClock.elapsedRealtime() - it.second < DIALED_MS }?.first
+
+    private const val DIALED_MS = 30_000L
+
     fun addListener(listener: () -> Unit) {
         listeners += listener
     }
@@ -135,6 +147,7 @@ object CallCenter {
             return false
         }
         return try {
+            dialed = number to SystemClock.elapsedRealtime()
             context.getSystemService(TelecomManager::class.java)
                 ?.placeCall(Uri.fromParts("tel", number, null), Bundle())
             Log.i(TAG, "phone: placing a call")
@@ -277,6 +290,10 @@ class CallStateWatcher(private val context: Context) {
         @Deprecated("The replacement doesn't give the number")
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
             CallerNumber.of(phoneNumber)?.let { number = it }
+            // Going off hook without ringing is an outgoing call: its number only if rustauto dialed it.
+            if (state == TelephonyManager.CALL_STATE_OFFHOOK && number == null && CallCenter.fallback == null) {
+                number = CallCenter.recentlyDialed()
+            }
             CallCenter.fallback = when (state) {
                 TelephonyManager.CALL_STATE_RINGING -> CallInfo(CallState.RINGING, number, null, null, muted = false, fullControl = false)
                 TelephonyManager.CALL_STATE_OFFHOOK -> CallInfo(
