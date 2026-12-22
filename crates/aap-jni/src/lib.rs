@@ -718,6 +718,27 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeExitToCar<'caller>(
     }));
 }
 
+/// Stops the video stream and starts it again, for a car screen that's stuck.
+/// The session stays connected. Non-blocking; ignored unless video is
+/// streaming.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRestartVideo<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. `SessionHost::restart_video` takes `&self`.
+            let host = unsafe { &*ptr };
+            if host.restart_video().is_err() {
+                tracing::debug!("picture restart ignored: session closed");
+            }
+        }
+    }));
+}
+
 /// Frees a [`SessionHost`] handle allocated by `nativeStartTcp` or
 /// `nativeStartUsb` exactly once.
 ///

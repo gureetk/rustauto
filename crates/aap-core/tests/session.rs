@@ -2713,3 +2713,83 @@ fn unit_exit_to_native_needs_focused_video() {
         "no focus request before video focus: {out:?}"
     );
 }
+
+#[test]
+fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
+    use aap_core::av::{self, AvMessage};
+    use aap_core::video::{RESTART_GAP, VideoState};
+
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    // Nothing to restart before the video channel is open.
+    let out = session
+        .handle(SessionInput::RestartVideo, t0)
+        .expect("restart before ready");
+    assert!(out.is_empty());
+
+    drive_unit_to_ready(&mut session, t0);
+    let av_msg = |msg: &AvMessage| {
+        SessionInput::Message(Message {
+            channel: CH_VIDEO,
+            flags: MessageFlags::new(false, true),
+            payload: av::encode(msg),
+        })
+    };
+    for msg in [
+        AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+            max_unacked: 1,
+            configs: vec![0],
+        }),
+        AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
+            focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
+            unrequested: false,
+        }),
+    ] {
+        session.handle(av_msg(&msg), t0).expect("video setup");
+    }
+    let frame = |timestamp_us| SessionInput::VideoFrame {
+        data: Bytes::from_static(&[0, 0, 1, 0x65, 0x88]),
+        timestamp_us,
+        codec_config: false,
+    };
+    session.handle(frame(1), t0).expect("frame");
+    let first = session.video().and_then(|v| v.current_session_id());
+
+    let out = session
+        .handle(SessionInput::RestartVideo, t0)
+        .expect("restart");
+    assert_eq!(sent_messages(&out).len(), 1, "STOP: {out:?}");
+    assert!(
+        events_only(&out)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::VideoPaused))
+    );
+    // A frame the old encoder was still handing over isn't sent, and isn't an error.
+    let out = session.handle(frame(2), t0).expect("late frame");
+    assert!(out.is_empty());
+
+    let out = session
+        .handle(SessionInput::Tick, t0 + RESTART_GAP / 2)
+        .expect("tick in the gap");
+    assert!(out.is_empty(), "too early: {out:?}");
+    let out = session
+        .handle(SessionInput::Tick, t0 + RESTART_GAP)
+        .expect("tick after the gap");
+    assert_eq!(sent_messages(&out).len(), 1, "START: {out:?}");
+    assert!(
+        events_only(&out)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::VideoStarted { .. }))
+    );
+    let video = session.video().expect("video channel");
+    assert_eq!(video.state(), VideoState::Focused);
+    assert_eq!(video.in_flight(), 0);
+    assert_ne!(video.current_session_id(), first);
+    assert_eq!(session.state(), SessionState::Ready);
+
+    let out = session
+        .handle(frame(3), t0 + RESTART_GAP)
+        .expect("first frame of the new stream");
+    assert_eq!(sent_messages(&out).len(), 1);
+}

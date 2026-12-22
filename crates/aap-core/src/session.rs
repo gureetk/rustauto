@@ -155,6 +155,11 @@ pub enum SessionInput {
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
     ExitToNative,
+    /// Stop the video stream and start it again with a new session id and a
+    /// fresh keyframe, for a car screen that's stuck (the Restart picture
+    /// button). The connection and everything else carry on. Ignored unless
+    /// video is streaming.
+    RestartVideo,
 }
 
 /// Reason a session ended.
@@ -838,6 +843,7 @@ impl Session {
                 codec_config,
             } => self.handle_video_frame(data, timestamp_us, codec_config, now),
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
+            SessionInput::RestartVideo => Ok(self.handle_restart_video(now)),
         }
     }
 
@@ -860,6 +866,24 @@ impl Session {
                 Vec::new()
             }
         }
+    }
+
+    fn handle_restart_video(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let outputs = self
+            .video
+            .as_mut()
+            .map(|video| video.restart(now))
+            .unwrap_or_default();
+        if outputs.is_empty() {
+            tracing::info!("ignoring a picture restart: video isn't streaming");
+        } else {
+            self.video_stats.stopped();
+            // A full window, perhaps what the driver wants to clear, goes
+            // with the old stream: no frame was acknowledged.
+            self.video_full_since = None;
+            self.video_stall_logged = false;
+        }
+        outputs
     }
 
     /// Whether `channel` is an open input channel.
@@ -1705,6 +1729,10 @@ impl Session {
         };
         let len = data.len();
         let outputs = video.submit_frame(data, timestamp_us, codec_config)?;
+        if outputs.is_empty() {
+            // Discarded during a restart.
+            return Ok(outputs);
+        }
         if let Some(idle_for) = self.video_stats.frame_sent(now, len) {
             tracing::info!(
                 idle_ms = idle_for.as_millis(),
@@ -1800,6 +1828,13 @@ impl Session {
 
     fn handle_tick(&mut self, now: Instant) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
+        if let Some(video) = self.video.as_mut() {
+            let restarted = video.tick(now);
+            if !restarted.is_empty() {
+                self.video_stats.started(now);
+                outputs.extend(restarted);
+            }
+        }
         self.check_video_stall(now);
         self.log_video_stats(now);
         match self.state {
