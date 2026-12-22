@@ -128,6 +128,11 @@
             <intent-filter>
                 <action android:name="android.telecom.InCallService" />
             </intent-filter>
+            <!-- VoIP apps that run their own calls ("self-managed") are only shown to in-call
+                 services that ask for them; the telephony service never gives their number. -->
+            <meta-data
+                android:name="android.telecom.INCLUDE_SELF_MANAGED_CALLS"
+                android:value="true" />
         </service>
 
         <service
