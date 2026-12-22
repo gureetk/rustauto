@@ -255,8 +255,8 @@ class MediaLayoutTest {
         assertEquals((MediaLayout.ART_MAX_DP * 1.5f).roundToInt(), art.width)
         assertTrue(p.controls.all { inside(tall, it.rect) })
 
-        // A near-square one (768x740 less its rail) still fits smaller art above the text.
-        val square = PixelRect(0, 0, 768, 632)
+        // A near-square one (800x760 less its rail) still fits smaller art above the text.
+        val square = PixelRect(0, 0, 800, 652)
         val s = layout(model(view = MediaView.PLAYBACK, playback = playback()), area = square, density = 1.5f).playback!!
         assertTrue(s.art!!.width >= (MediaLayout.STACKED_ART_MIN_DP * 1.5f).roundToInt())
         assertTrue(s.art!!.bottom <= s.title.top)
