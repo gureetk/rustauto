@@ -558,9 +558,17 @@ fn drive_session<O: SessionObserver>(
             return StepOutcome::Continue;
         }
         Err(err) => {
+            // Tell the head unit we're leaving, so it drops projection now
+            // rather than holding the last frame until it times out.
+            let mut said_goodbye = false;
+            if let Some(msg) = session.goodbye() {
+                tracing::warn!(error = %err, "ending the session on an error; telling the head unit");
+                observer.on_outgoing(&msg, now);
+                said_goodbye = writer.send(msg).is_ok();
+            }
             let cause = CloseCause::ProtocolError(Arc::new(err));
             let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
-            return StepOutcome::Stop(cause, false);
+            return StepOutcome::Stop(cause, said_goodbye);
         }
     };
 

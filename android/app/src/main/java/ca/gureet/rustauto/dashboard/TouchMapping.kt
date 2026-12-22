@@ -3,8 +3,11 @@ package ca.gureet.rustauto.dashboard
 /**
  * Turns head unit touches into taps on rustauto's own buttons.
  *
- * Touches arrive in the head unit's touch screen coordinates, which cover
- * the visible area (the video minus its margins). A tap is a press and a
+ * Touches arrive in the head unit's touch screen coordinates. Most head
+ * units report a touch screen that covers the visible area (the video minus
+ * its margins), so touches are scaled to it. One that reports the whole
+ * video frame as its touch screen sends touches that include the margins;
+ * those are shifted by the margin, not scaled ([setVideoFrame]). A tap is a press and a
  * release on the same button; a press that slides off the button does
  * nothing, as on a phone. Only the first finger counts; anything else is for
  * the car app in Milestone 5.
@@ -15,6 +18,48 @@ class TouchMapping {
     /** Touch screen size from the head unit; 0 means "same as the visible area". */
     var touchWidth = 0
     var touchHeight = 0
+
+    private var frameWidth = 0
+    private var frameHeight = 0
+    private var contentLeft = 0
+    private var contentTop = 0
+    private var contentWidthPx = 0
+    private var contentHeightPx = 0
+
+    /**
+     * The video frame and where the visible area sits inside it, in video
+     * pixels. Used to tell a touch screen that covers the whole frame from
+     * one that covers only the visible area.
+     */
+    fun setVideoFrame(
+        frameWidth: Int,
+        frameHeight: Int,
+        contentLeft: Int,
+        contentTop: Int,
+        contentWidth: Int,
+        contentHeight: Int,
+    ) {
+        this.frameWidth = frameWidth
+        this.frameHeight = frameHeight
+        this.contentLeft = contentLeft
+        this.contentTop = contentTop
+        contentWidthPx = contentWidth
+        contentHeightPx = contentHeight
+    }
+
+    /** Whether touches cover the whole video frame, margins included. */
+    val touchesIncludeMargins: Boolean
+        get() = touchWidth > 0 && touchHeight > 0 &&
+            touchWidth == frameWidth && touchHeight == frameHeight &&
+            (contentWidthPx != frameWidth || contentHeightPx != frameHeight)
+
+    /** Maps a touch x to a [toWidth]-wide visible area. */
+    fun mapX(x: Int, toWidth: Int): Int =
+        if (touchesIncludeMargins) scale(x - contentLeft, contentWidthPx, toWidth) else scale(x, touchWidth, toWidth)
+
+    /** Maps a touch y to a [toHeight]-high visible area. */
+    fun mapY(y: Int, toHeight: Int): Int =
+        if (touchesIncludeMargins) scale(y - contentTop, contentHeightPx, toHeight) else scale(y, touchHeight, toHeight)
 
     /** The button under the finger while it's down, drawn as pressed. */
     var pressed: Control? = null
@@ -36,8 +81,8 @@ class TouchMapping {
         contentHeight: Int,
         hitTest: (Int, Int) -> Control?,
     ): Control? {
-        val cx = scale(x, touchWidth, contentWidth)
-        val cy = scale(y, touchHeight, contentHeight)
+        val cx = mapX(x, contentWidth)
+        val cy = mapY(y, contentHeight)
         return when (action) {
             ACTION_PRESS -> {
                 pressed = hitTest(cx, cy)
