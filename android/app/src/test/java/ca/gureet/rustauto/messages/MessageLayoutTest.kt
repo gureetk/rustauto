@@ -109,7 +109,7 @@ class MessageLayoutTest {
 
     @Test
     fun portraitBannerSharesTheStripWithASmallerPlayer() {
-        val d = dashboard(width = 768, height = 1024)
+        val d = dashboard(width = 720, height = 1080)
         assertTrue(d.portrait)
         assertEquals(PlayerStyle.STRIP, d.player!!.style)
         val (shown, banner) = BannerPlacement.place(d, PlayerPosition.RIGHT)
@@ -273,7 +273,7 @@ class MessageLayoutTest {
 
     @Test
     fun portraitPanelRisesAboveTheRail() {
-        val d = dashboard(width = 768, height = 1024)
+        val d = dashboard(width = 720, height = 1080)
         val l = MessageLayout.compute(d, MessageView.Thread("a"))
         assertTrue(l.frame.bottom <= d.rail.top)
         assertInside(l.column!!, musicSide(d))
