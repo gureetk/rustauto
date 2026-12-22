@@ -197,7 +197,7 @@ screens. Background in
      open App info for rustauto, tap ⋮, choose **Allow restricted settings**,
      then try again.
 2. Play something in a music app on the phone, then start desk mode and the
-   DHU as above. To try a portrait screen like a Volvo's, start the DHU with
+   DHU as above. To try a portrait screen, start the DHU with
    [`dhu/portrait.ini`](dhu/portrait.ini): `desktop-head-unit -c
    path/to/rustauto/android/dhu/portrait.ini`. For a long 1920x720 screen,
    use [`dhu/wide.ini`](dhu/wide.ini) the same way. Press N in the DHU
