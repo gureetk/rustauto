@@ -206,8 +206,11 @@ screens. Background in
 3. Tap the rail and the player's buttons in the DHU window: the toggle
    switches split and full screen (and is remembered), the arrow button
    goes full screen, Previous, Play/Pause and Next control the music app,
-   and the exit button shows the head unit's own screen. Since Milestone 7
-   the note opens the music app full screen (below).
+   and the exit button (**Car screen** behind the apps button since
+   Milestone 7) shows the head unit's own screen. To come back from it, tap
+   **Show rustauto on the car** in the phone app or its notification, where
+   Restart picture was. Since Milestone 7 the note opens the music app full
+   screen (below).
 4. Logs:
    ```sh
    adb logcat -s rustauto rustauto-carhost

@@ -279,13 +279,15 @@ class MainActivity : AppCompatActivity() {
         txtSessionState.text = status.sessionState
         txtHeadUnit.text = status.headUnit
         txtVideo.text = status.videoInfo
-        txtCarScreen.text = status.carApp
+        val carsOwnScreen = status.screen == ScreenOwner.CAR
+        txtCarScreen.text = if (carsOwnScreen) getString(R.string.car_own_screen) else status.carApp
         txtFramesSent.text = String.format(java.util.Locale.getDefault(), "%d", status.framesSent)
         txtLastError.text = status.lastError ?: getString(R.string.status_none)
 
         btnStartDesk.isEnabled = !status.isRunning
         btnStop.isEnabled = status.isRunning
         btnRestartPicture.isEnabled = status.isRunning
+        btnRestartPicture.setText(if (carsOwnScreen) R.string.show_on_car else R.string.restart_picture)
     }
 
     private companion object {

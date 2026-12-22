@@ -51,6 +51,14 @@ interface RustAutoCallback {
     )
     fun onKeyframeNeeded()
     fun onVideoPaused()
+
+    /**
+     * The car switched to its own screen: by itself (for a call, say),
+     * because the driver chose it, or because rustauto asked
+     * ([RustAuto.nativeExitToCar]). [transient] if it says that's only for a
+     * moment. [onVideoStarted] follows when it shows rustauto again.
+     */
+    fun onCarScreen(transient: Boolean)
     fun onVideoWindow(available: Int)
     fun onFrameRejected(reason: String)
     fun onClosed(cause: String)

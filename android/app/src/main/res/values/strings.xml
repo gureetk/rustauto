@@ -6,6 +6,12 @@
     <string name="btn_start_desk">Start desk mode</string>
     <string name="btn_stop">Stop</string>
     <string name="restart_picture">Restart picture</string>
+    <string name="show_on_car">Show rustauto on the car</string>
+    <string name="car_own_screen">The car is showing its own screen. rustauto is still connected.</string>
+    <string name="restart_restarting">Restarting the picture</string>
+    <string name="restart_asking">Asking the car to show rustauto</string>
+    <string name="restart_not_ready">Still connecting to the car</string>
+    <string name="restart_not_connected">rustauto isn\'t connected to the car</string>
     <string name="btn_choose_nav_app">Car screen settings</string>
     <string name="btn_export_logs">Export logs</string>
     <string name="export_logs_failed">Could not collect the logs</string>
@@ -64,7 +70,7 @@
     <string name="host_settings_video_30">30 fps\nWhat most cars ask for</string>
     <string name="host_settings_video_60">60 fps\nOnly for a car that asks for 60; any other still gets the rate it asked for</string>
     <string name="host_settings_video_skip">Skip unchanged pictures\nWhile nothing on the car screen changes, send only two pictures a second</string>
-    <string name="host_settings_video_restart_button">Restart picture button on the car screen\nA round arrow on the rail. It restarts only the video: the picture blinks, but the phone stays connected and the route keeps running. It\'s also in this app and its notification. Takes effect the next time the car connects.</string>
+    <string name="host_settings_video_restart_button">Restart picture button on the car screen\nA round arrow on the rail. It restarts only the video: the picture blinks, but the phone stays connected and the route keeps running. It\'s also in this app and its notification, where it asks the car to show rustauto again if the car switched to its own screen. Takes effect the next time the car connects.</string>
     <string name="host_settings_touch_heading">Touch debugging</string>
     <string name="host_settings_touch_hint">For a car whose taps land in the wrong place. The car sends a video size (for example 1280x720) but may show only part of it, and its touch coordinates can cover either. Changes apply from the next touch, without reconnecting.</string>
     <string name="host_settings_touch_auto">Automatic\nThe whole video only when the car\'s touch screen is exactly the video\'s size</string>
@@ -89,6 +95,7 @@
     <string name="host_settings_phone_missing">Not allowed yet: %1$s</string>
     <string name="host_settings_phone_full_on">Mute and the in-call keypad: on</string>
     <string name="host_settings_phone_full_off">Mute and the in-call keypad: off. Android only allows them for an app that isn\'t the phone\'s dialer after a one-time grant over adb (no root): adb shell appops set ca.gureet.rustauto MANAGE_ONGOING_CALLS allow</string>
+    <string name="host_settings_phone_return">Return to rustauto after a call\nIf the car switches to its own screen for a call and stays there, ask it to show rustauto again when the call ends. Needs the phone permission. Applies at once.</string>
     <string name="host_settings_media_heading">Notification access</string>
     <string name="host_settings_media_hint">To show what\'s playing and new messages on the car screen, rustauto needs notification access. It reads media sessions and messaging apps\' conversations (to show, read aloud and answer them in the car) and nothing else, and keeps no messages once the car disconnects. Some music apps also only let rustauto browse them once this is on.</string>
     <string name="host_settings_media_granted">Allowed</string>

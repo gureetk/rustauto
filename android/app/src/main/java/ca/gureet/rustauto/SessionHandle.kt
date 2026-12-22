@@ -52,7 +52,17 @@ class SessionHandle(initialHandle: Long = 0L) {
         }
     }
 
-    /** Restarts the video stream; see [RustAuto.nativeRestartVideo]. */
+    /** Asks the car to show rustauto again; see [RustAuto.nativeReturnFromCar]. */
+    fun returnFromCar() {
+        lock.read {
+            val handle = rawHandle
+            if (handle != 0L) {
+                RustAuto.nativeReturnFromCar(handle)
+            }
+        }
+    }
+
+    /** Restarts the video stream, or asks for the car's screen; see [RustAuto.nativeRestartVideo]. */
     fun restartVideo() {
         lock.read {
             val handle = rawHandle

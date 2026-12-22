@@ -51,6 +51,7 @@ object HostSettings {
     private const val KEY_FRAME_RATE = "frame_rate_limit"
     private const val KEY_SKIP_UNCHANGED = "skip_unchanged_frames"
     private const val KEY_RESTART_BUTTON = "restart_picture_button"
+    private const val KEY_RETURN_AFTER_CALL = "return_after_call"
     private const val TEST_PATTERN = "test_pattern"
 
     private fun prefs(context: Context): SharedPreferences =
@@ -181,6 +182,16 @@ object HostSettings {
 
     fun saveRestartButton(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_RESTART_BUTTON, on).apply()
+    }
+
+    /**
+     * Whether to ask a car that switched to its own screen for a call to show
+     * rustauto again once the call is over. Read each time, so it applies at once.
+     */
+    fun returnAfterCall(context: Context): Boolean = prefs(context).getBoolean(KEY_RETURN_AFTER_CALL, true)
+
+    fun saveReturnAfterCall(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_RETURN_AFTER_CALL, on).apply()
     }
 
     /** Split or full screen, as the driver last left it on the car screen. */
