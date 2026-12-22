@@ -24,8 +24,11 @@ open class SurfaceLayer(
     bufferWidth: Int,
     bufferHeight: Int,
     dest: PixelRect,
+    /** Names the producer in a log line about its frames every 10 s ([FrameStats]); null logs nothing. */
+    statsLabel: String? = null,
 ) : Layer {
     private val lock = Any()
+    private val stats = statsLabel?.let { FrameStats(it) }
     private val surfaceTexture = SurfaceTexture(false)
     private val texMatrix = FloatArray(16)
     private val frames = AtomicLong(0)
@@ -117,6 +120,7 @@ open class SurfaceLayer(
                 Log.w(TAG, "updateTexImage failed", e)
                 return
             }
+            stats?.onDrawn(System.nanoTime(), surfaceTexture.timestamp)?.let { Log.i(TAG, it) }
             // The frame listener runs later on a looper, so also check whether
             // a buffer was latched (its timestamp is set).
             if (!hasImage) hasImage = frames.get() > 0L || surfaceTexture.timestamp != 0L

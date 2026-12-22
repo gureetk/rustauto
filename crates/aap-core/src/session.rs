@@ -27,7 +27,8 @@ use crate::input::{self, InputMessage, KeyInput, TouchInput};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
-use crate::video::{VideoChannel, VideoRejectReason};
+use crate::video::{VideoChannel, VideoRejectReason, VideoState};
+use crate::video_stats::VideoStats;
 use crate::writer::{OutgoingMessage, Priority};
 
 // Accept major 1 and echo the HU's minor version (answering 1.0 with status
@@ -565,8 +566,11 @@ pub struct ChannelInfo {
     pub kind: ChannelType,
     /// Video configurations advertised on this channel (populated for video channels).
     pub video_configs: Vec<VideoConfigInfo>,
-    /// Touch screen size advertised on an input channel, if it has one.
+    /// The touch screen touches are read against: the first one not marked
+    /// secondary, or the first one if all are ([`ChannelInfo::touch_screens`]).
     pub touch_screen: Option<TouchScreenSize>,
+    /// Every touch screen listed on an input channel, in the head unit's order.
+    pub touch_screens: Vec<TouchScreenInfo>,
     /// Hardware keys (Android key codes) advertised on an input channel.
     pub keycodes: Vec<u32>,
     /// Sensors advertised on a sensor channel (empty for other channels).
@@ -582,6 +586,30 @@ pub struct TouchScreenSize {
     pub width: u32,
     /// Height in touch coordinates.
     pub height: u32,
+}
+
+/// One touch screen listed on a head unit's input channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TouchScreenInfo {
+    /// Its coordinate space.
+    pub size: TouchScreenSize,
+    /// `TouchScreenType` wire value (1 capacitive, 2 resistive, 3 infrared), if sent.
+    pub kind: Option<i32>,
+    /// Whether the head unit marks it as a secondary screen.
+    pub secondary: bool,
+}
+
+impl TouchScreenInfo {
+    /// The screen touches are read against: the first one not marked
+    /// secondary, or the first one if every screen is.
+    #[must_use]
+    pub fn primary(screens: &[Self]) -> Option<Self> {
+        screens
+            .iter()
+            .find(|screen| !screen.secondary)
+            .or_else(|| screens.first())
+            .copied()
+    }
 }
 
 /// Plain Rust summary parsed from the head unit's `SERVICE_DISCOVERY_RESPONSE`.
@@ -641,6 +669,16 @@ impl HeadUnitInfo {
             .find_map(|ch| ch.touch_screen)
     }
 
+    /// Every touch screen on the head unit's input channels, in order.
+    #[must_use]
+    pub fn touch_screens(&self) -> Vec<TouchScreenInfo> {
+        self.channels
+            .iter()
+            .filter(|ch| matches!(ch.kind, ChannelType::Input))
+            .flat_map(|ch| ch.touch_screens.iter().copied())
+            .collect()
+    }
+
     /// Returns the video configs of the first advertised video channel, or an
     /// empty slice if none was advertised.
     #[must_use]
@@ -670,6 +708,7 @@ struct TrackedChannel {
 #[derive(Debug, Clone, Copy)]
 struct PendingPing {
     timestamp: i64,
+    sent_at: Instant,
     deadline: Instant,
 }
 
@@ -696,6 +735,8 @@ pub struct Session {
     /// already logged.
     video_full_since: Option<Instant>,
     video_stall_logged: bool,
+    /// Frame, ACK and ping numbers for the periodic video log line.
+    video_stats: VideoStats,
     night: Option<bool>,
 }
 
@@ -734,6 +775,7 @@ impl Session {
             channel_open_deadline: None,
             video_full_since: None,
             video_stall_logged: false,
+            video_stats: VideoStats::default(),
             night: None,
         }
     }
@@ -794,7 +836,7 @@ impl Session {
                 data,
                 timestamp_us,
                 codec_config,
-            } => self.handle_video_frame(data, timestamp_us, codec_config),
+            } => self.handle_video_frame(data, timestamp_us, codec_config, now),
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
         }
     }
@@ -1318,7 +1360,7 @@ impl Session {
                 .as_ref()
                 .is_some_and(|v| v.channel() == msg.channel)
             {
-                return self.handle_video_message(&msg.payload);
+                return self.handle_video_message(&msg.payload, now);
             }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
@@ -1501,7 +1543,7 @@ impl Session {
                 .as_ref()
                 .is_some_and(|v| v.channel() == msg.channel)
             {
-                return self.handle_video_message(&msg.payload);
+                return self.handle_video_message(&msg.payload, now);
             }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
@@ -1543,6 +1585,8 @@ impl Session {
             ControlMessage::PingResponse(resp) => {
                 match self.pending_ping {
                     Some(pending) if pending.timestamp == resp.timestamp => {
+                        self.video_stats
+                            .ping(now.saturating_duration_since(pending.sent_at));
                         self.pending_ping = None;
                         self.next_ping_at = now.checked_add(self.config.ping_interval);
                     }
@@ -1608,12 +1652,34 @@ impl Session {
         }
     }
 
-    fn handle_video_message(&mut self, payload: &[u8]) -> Result<Vec<SessionOutput>, SessionError> {
+    fn handle_video_message(
+        &mut self,
+        payload: &[u8],
+        now: Instant,
+    ) -> Result<Vec<SessionOutput>, SessionError> {
         let state = self.state;
         let Some(video) = self.video.as_mut() else {
             return Ok(Vec::new());
         };
+        let in_flight_before = video.in_flight();
         let step = video.handle_message(payload, state)?;
+        let in_flight_after = video.in_flight();
+        let started = step
+            .outputs
+            .iter()
+            .any(|out| matches!(out, SessionOutput::Event(SessionEvent::VideoStarted { .. })));
+        let paused = step
+            .outputs
+            .iter()
+            .any(|out| matches!(out, SessionOutput::Event(SessionEvent::VideoPaused)));
+        if started {
+            self.video_stats.started(now);
+        } else if paused {
+            self.video_stats.stopped();
+        } else if in_flight_after < in_flight_before {
+            self.video_stats
+                .acked(now, in_flight_before - in_flight_after);
+        }
         let mut outputs = step.outputs;
         if let Some(cause) = step.close {
             self.close_with_goodbye(cause, &mut outputs);
@@ -1626,6 +1692,7 @@ impl Session {
         data: Bytes,
         timestamp_us: u64,
         codec_config: bool,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if !matches!(
             self.state,
@@ -1636,7 +1703,43 @@ impl Session {
         let Some(video) = self.video.as_mut() else {
             return Err(SessionError::VideoNotReady);
         };
-        video.submit_frame(data, timestamp_us, codec_config)
+        let len = data.len();
+        let outputs = video.submit_frame(data, timestamp_us, codec_config)?;
+        if let Some(idle_for) = self.video_stats.frame_sent(now, len) {
+            tracing::info!(
+                idle_ms = idle_for.as_millis(),
+                "video is moving again: the phone sent a frame after {} ms",
+                idle_for.as_millis()
+            );
+        }
+        Ok(outputs)
+    }
+
+    /// Logs the periodic video summary, and warns once when the phone has
+    /// sent no frame for a while although the head unit has room: then the
+    /// freeze is on the phone's side (drawing or encoding), not the car's.
+    fn log_video_stats(&mut self, now: Instant) {
+        let Some(video) = self.video.as_ref() else {
+            return;
+        };
+        let focused = video.state() == VideoState::Focused;
+        if let Some(idle_for) = self.video_stats.idle(now, focused, video.window_is_full()) {
+            tracing::warn!(
+                channel = video.channel(),
+                idle_ms = idle_for.as_millis(),
+                in_flight = video.in_flight(),
+                "video idle: the phone has sent no frame for {} ms although the car has room for {}",
+                idle_for.as_millis(),
+                video.available_credits()
+            );
+        }
+        let max_unacked = video.max_unacked().unwrap_or(0);
+        if let Some(report) = self
+            .video_stats
+            .report(now, focused, video.in_flight(), max_unacked)
+        {
+            tracing::info!(channel = video.channel(), "{report}");
+        }
     }
 
     /// Logs once when the video window has been full for
@@ -1698,6 +1801,7 @@ impl Session {
     fn handle_tick(&mut self, now: Instant) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
         self.check_video_stall(now);
+        self.log_video_stats(now);
         match self.state {
             SessionState::OpeningChannels => {
                 if self
@@ -1737,6 +1841,7 @@ impl Session {
 
                     self.pending_ping = Some(PendingPing {
                         timestamp,
+                        sent_at: now,
                         deadline,
                     });
                     self.next_ping_at = None;
@@ -1915,6 +2020,7 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
     // prost drops fields our .proto doesn't know, so scan the raw bytes for
     // each descriptor's field numbers to describe unrecognized channels.
     let raw_fields = channel_descriptor_field_numbers(raw);
+    let raw_descriptors = channel_descriptor_bytes(raw);
     let mut channels = Vec::with_capacity(resp.channels.len());
     for (index, desc) in resp.channels.iter().enumerate() {
         let Ok(id) = u8::try_from(desc.channel_id) else {
@@ -1930,19 +2036,45 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
         }
         let fields = raw_fields.get(index).map_or(&[][..], Vec::as_slice);
         let (kind, video_configs) = parse_channel_descriptor(desc, fields);
-        let touch_screen = desc
+        if matches!(kind, ChannelType::Input | ChannelType::Video) {
+            // Video and input descriptors hold only sizes, rates and key
+            // codes. The raw bytes show fields this crate doesn't read yet
+            // (newer video config fields, touch screen extras), which is
+            // what a car whose picture or touches are off needs.
+            if let Some(bytes) = raw_descriptors.get(index) {
+                tracing::info!(
+                    channel = id,
+                    kind = ?kind,
+                    "head unit channel {id} descriptor: {}",
+                    hex(bytes)
+                );
+            }
+        }
+        let touch_screens: Vec<TouchScreenInfo> = desc
             .input_channel
             .as_ref()
-            .and_then(|input| input.touch_screen_config.as_ref())
-            .map(|cfg| TouchScreenSize {
-                width: cfg.width,
-                height: cfg.height,
-            });
+            .map(|input| {
+                input
+                    .touch_screen_config
+                    .iter()
+                    .map(|cfg| TouchScreenInfo {
+                        size: TouchScreenSize {
+                            width: cfg.width,
+                            height: cfg.height,
+                        },
+                        kind: cfg.r#type,
+                        secondary: cfg.is_secondary.unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let touch_screen = TouchScreenInfo::primary(&touch_screens).map(|screen| screen.size);
         channels.push(ChannelInfo {
             id,
             kind,
             video_configs,
             touch_screen,
+            touch_screens,
             keycodes: desc
                 .input_channel
                 .as_ref()
@@ -2062,6 +2194,30 @@ fn parse_channel_descriptor(
 /// Returns, for each `channels` entry (field 1) of a raw
 /// `ServiceDiscoveryResponse`, the top-level field numbers present in that
 /// `ChannelDescriptor`, in order. Malformed input yields what was parsed so far.
+/// The raw bytes of each channel descriptor in a `SERVICE_DISCOVERY_RESPONSE`,
+/// in order.
+fn channel_descriptor_bytes(raw: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some((field, wire_type, value, next)) = next_wire_field(rest) {
+        rest = next;
+        if field == 1 && wire_type == 2 {
+            out.push(value);
+        }
+    }
+    out
+}
+
+/// Lower-case hex, two digits a byte.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 fn channel_descriptor_field_numbers(raw: &[u8]) -> Vec<Vec<u32>> {
     let mut out = Vec::new();
     let mut rest = raw;
@@ -2189,6 +2345,84 @@ mod tests {
             assert_eq!(VideoResolution::Unknown(wire).to_wire(), wire);
             assert_eq!(VideoResolution::Unknown(wire).dimensions(), None);
         }
+    }
+
+    fn input_descriptor(screens: Vec<wifi::TouchScreenConfig>) -> wifi::ServiceDiscoveryResponse {
+        wifi::ServiceDiscoveryResponse {
+            channels: vec![wifi::ChannelDescriptor {
+                channel_id: 4,
+                input_channel: Some(wifi::InputChannel {
+                    supported_keycodes: vec![3],
+                    touch_screen_config: screens,
+                    touch_pad_config: Vec::new(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn screen(width: u32, height: u32, secondary: Option<bool>) -> wifi::TouchScreenConfig {
+        wifi::TouchScreenConfig {
+            width,
+            height,
+            r#type: Some(1),
+            is_secondary: secondary,
+        }
+    }
+
+    #[test]
+    fn every_touch_screen_is_read_and_the_primary_one_is_used() {
+        use prost::Message as _;
+        // Made-up sizes. Read as a single field, protobuf merged the two
+        // screens and kept the last one; now the first non-secondary wins.
+        let resp = input_descriptor(vec![screen(1600, 600, Some(true)), screen(1024, 400, None)]);
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(
+            info.touch_screen(),
+            Some(TouchScreenSize {
+                width: 1024,
+                height: 400
+            })
+        );
+        let screens = info.touch_screens();
+        assert_eq!(screens.len(), 2);
+        assert!(
+            screens
+                .first()
+                .is_some_and(|s| s.secondary && s.kind == Some(1))
+        );
+
+        // Two screens with no flags: the first one, not the last.
+        let resp = input_descriptor(vec![screen(1024, 400, None), screen(1600, 600, None)]);
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(info.touch_screen().map(|s| s.width), Some(1024));
+
+        // Every screen marked secondary: still the first.
+        let resp = input_descriptor(vec![
+            screen(1600, 600, Some(true)),
+            screen(1024, 400, Some(true)),
+        ]);
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(info.touch_screen().map(|s| s.width), Some(1600));
+
+        // None at all.
+        let resp = input_descriptor(Vec::new());
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(info.touch_screen(), None);
+        assert!(info.touch_screens().is_empty());
+    }
+
+    #[test]
+    fn descriptor_bytes_are_split_per_channel_and_hex_is_lowercase() {
+        use prost::Message as _;
+        let resp = input_descriptor(vec![screen(1024, 400, None)]);
+        let raw = resp.encode_to_vec();
+        let descriptors = channel_descriptor_bytes(&raw);
+        let expected = resp.channels.first().map(prost::Message::encode_to_vec);
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors.first().map(|d| d.to_vec()), expected);
+        assert_eq!(hex(&[0x00, 0x0a, 0xff]), "000aff");
     }
 
     #[test]

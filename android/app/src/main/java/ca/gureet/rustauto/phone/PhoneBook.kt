@@ -55,8 +55,8 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
     }
 
     /** The contact name for [number], if it's in [contacts]. Main thread; cached per number. */
-    fun nameFor(number: String?): String? {
-        if (number.isNullOrBlank()) return null
+    fun nameFor(address: String?): String? {
+        val number = CallerNumber.of(address) ?: return null
         return names.getOrPut(number) {
             val country = Locale.getDefault().country
             contacts.firstOrNull { PhoneNumberUtils.areSamePhoneNumber(it.number, number, country) }?.name
@@ -109,13 +109,13 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         val rows = mutableListOf<RecentCall>()
         context.contentResolver.query(uri, projection, null, null, "${CallLog.Calls.DATE} DESC")?.use { c ->
             while (c.moveToNext()) {
-                val number = c.getString(0)?.takeIf { it.isNotBlank() } ?: continue
+                val number = CallerNumber.of(c.getString(0)) ?: continue
                 val kind = when (c.getInt(2)) {
                     CallLog.Calls.OUTGOING_TYPE -> CallKind.OUTGOING
                     CallLog.Calls.MISSED_TYPE, CallLog.Calls.REJECTED_TYPE -> CallKind.MISSED
                     else -> CallKind.INCOMING
                 }
-                rows += RecentCall(number, c.getString(1)?.takeIf { it.isNotBlank() }, kind, c.getLong(3))
+                rows += RecentCall(number, CallerNumber.realName(c.getString(1)), kind, c.getLong(3))
             }
         }
         return collapse(rows).take(MAX_RECENTS)

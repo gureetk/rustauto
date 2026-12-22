@@ -6,6 +6,7 @@ import android.util.Log
 class RustAutoApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        DriveLog.start(this)
         try {
             RustAuto.nativeInit()
         } catch (err: UnsatisfiedLinkError) {

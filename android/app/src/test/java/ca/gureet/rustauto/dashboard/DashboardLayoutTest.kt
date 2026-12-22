@@ -498,6 +498,31 @@ class TouchMappingTest {
     }
 
     @Test
+    fun theCarsOwnPixelsAreUsedAsTheyAre() {
+        // A head unit that reports an 1800x750 touch screen but sends
+        // shown-area pixels: read as the shown area, a tap at the bottom right
+        // lands well up and to the left of the finger.
+        val touch = TouchMapping().apply {
+            touchWidth = 1800
+            touchHeight = 750
+            setVideoFrame(1280, 720, 40, 110, 1200, 500)
+            mode = TouchMode.SHOWN
+        }
+        assertEquals(800, touch.mapX(1200, 1200))
+        assertEquals(333, touch.mapY(500, 500))
+
+        touch.mode = TouchMode.PIXELS
+        assertFalse(touch.touchesIncludeMargins)
+        assertEquals(1200, touch.mapX(1200, 1200))
+        assertEquals(500, touch.mapY(500, 500))
+        assertEquals(0, touch.mapX(0, 1200))
+        assertEquals(37, touch.mapY(37, 500))
+        // Drawn at another size (not the car's), the shown area still scales.
+        assertEquals(300, touch.mapX(600, 600))
+        assertEquals(125, touch.mapY(250, 250))
+    }
+
+    @Test
     fun otherFingersAndUnknownActionsAreIgnored() {
         val touch = TouchMapping()
         assertNull(touch.onTouch(5, 20, 20, 800, 480, ::hit))

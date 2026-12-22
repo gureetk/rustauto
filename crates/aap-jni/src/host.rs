@@ -718,6 +718,22 @@ fn dispatch_session_event<E: HostEvents>(
                 ),
                 None => tracing::info!("head unit advertised no touch screen"),
             }
+            let screens = info.touch_screens();
+            if screens.len() > 1 || screens.iter().any(|s| s.kind.is_some() || s.secondary) {
+                for (index, screen) in screens.iter().enumerate() {
+                    tracing::info!(
+                        index,
+                        width = screen.size.width,
+                        height = screen.size.height,
+                        kind = ?screen.kind,
+                        secondary = screen.secondary,
+                        "head unit touch screen {index}: {}x{}{}",
+                        screen.size.width,
+                        screen.size.height,
+                        if screen.secondary { " (secondary)" } else { "" }
+                    );
+                }
+            }
             let keycodes = info.keycodes();
             tracing::info!(?keycodes, "head unit keys: {keycodes:?}");
             for (index, cfg) in info.video_configs().iter().enumerate() {

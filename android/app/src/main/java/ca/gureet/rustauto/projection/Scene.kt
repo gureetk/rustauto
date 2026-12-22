@@ -28,6 +28,7 @@ import ca.gureet.rustauto.dashboard.PhoneStatus
 import ca.gureet.rustauto.dashboard.RailIcons
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.dashboard.TouchMarker
+import ca.gureet.rustauto.dashboard.TouchMode
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaWatcher
 import ca.gureet.rustauto.media.NowPlaying
@@ -361,7 +362,7 @@ class CarAppScene(
         )
         val surfaceLayer = appLayer
         if (surfaceLayer == null) {
-            val created = SurfaceLayer(content.width, content.height, content)
+            val created = SurfaceLayer(content.width, content.height, content, statsLabel = "map app")
             appLayer = created
             layers.add(created, LayerStack.Z_BASE)
             val status = CanvasLayer(content.width, content.height, content, statusPainter)
@@ -981,7 +982,11 @@ class CarAppScene(
 
     /** How touches are read now, for the log and the debug marker. */
     private fun touchReading(): String {
-        val how = if (touch.touchesIncludeMargins) "whole frame" else "shown area"
+        val how = when {
+            touch.mode == TouchMode.PIXELS -> "car's pixels, no scaling"
+            touch.touchesIncludeMargins -> "whole frame"
+            else -> "shown area"
+        }
         return "${touch.mode.name.lowercase()}: $how"
     }
 
