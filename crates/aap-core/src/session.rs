@@ -155,10 +155,17 @@ pub enum SessionInput {
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
     ExitToNative,
-    /// Stop the video stream and start it again with a new session id and a
-    /// fresh keyframe, for a car screen that's stuck (the Restart picture
-    /// button). The connection and everything else carry on. Ignored unless
-    /// video is streaming.
+    /// Ask the head unit to show rustauto again instead of its own screen:
+    /// the way back from [`Self::ExitToNative`], or from a head unit that
+    /// switched by itself. It answers with video focus, or keeps its screen.
+    /// Ignored unless video is waiting for focus.
+    ReturnFromNative,
+    /// Get the picture back on a car screen that's stuck (the Restart picture
+    /// button). While video is streaming, stop it and start it again with a
+    /// new session id and a fresh keyframe; while the head unit is showing
+    /// its own screen, ask for it back like [`Self::ReturnFromNative`]. The
+    /// connection and everything else carry on. Ignored before the video
+    /// channel is set up.
     RestartVideo,
 }
 
@@ -297,6 +304,13 @@ pub enum SessionEvent {
     KeyframeNeeded,
     /// Video focus was lost; producer must pause sending frames.
     VideoPaused,
+    /// The head unit switched from rustauto to its own screen, by itself or
+    /// because of [`SessionInput::ExitToNative`]. [`Self::VideoStarted`]
+    /// follows when it gives the screen back.
+    NativeScreen {
+        /// The head unit says it's only for a moment ([`av::NATIVE_TRANSIENT`]).
+        transient: bool,
+    },
     /// Available video credit window (`max_unacked - in_flight`) changed.
     VideoWindow {
         /// Number of free credits currently available.
@@ -843,6 +857,7 @@ impl Session {
                 codec_config,
             } => self.handle_video_frame(data, timestamp_us, codec_config, now),
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
+            SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
             SessionInput::RestartVideo => Ok(self.handle_restart_video(now)),
         }
     }
@@ -868,6 +883,23 @@ impl Session {
         }
     }
 
+    fn handle_return_from_native(&self) -> Vec<SessionOutput> {
+        let request = self
+            .video
+            .as_ref()
+            .and_then(VideoChannel::projected_focus_request);
+        match request {
+            Some(msg) => {
+                tracing::info!("asking the head unit to show rustauto again");
+                vec![SessionOutput::Send(msg)]
+            }
+            None => {
+                tracing::info!("not asking for the screen: video isn't waiting for it");
+                Vec::new()
+            }
+        }
+    }
+
     fn handle_restart_video(&mut self, now: Instant) -> Vec<SessionOutput> {
         let outputs = self
             .video
@@ -875,14 +907,14 @@ impl Session {
             .map(|video| video.restart(now))
             .unwrap_or_default();
         if outputs.is_empty() {
-            tracing::info!("ignoring a picture restart: video isn't streaming");
-        } else {
-            self.video_stats.stopped();
-            // A full window, perhaps what the driver wants to clear, goes
-            // with the old stream: no frame was acknowledged.
-            self.video_full_since = None;
-            self.video_stall_logged = false;
+            // Nothing to restart: perhaps the head unit is showing its own screen.
+            return self.handle_return_from_native();
         }
+        self.video_stats.stopped();
+        // A full window, perhaps what the driver wants to clear, goes with
+        // the old stream: no frame was acknowledged.
+        self.video_full_since = None;
+        self.video_stall_logged = false;
         outputs
     }
 
@@ -1767,6 +1799,14 @@ impl Session {
             .report(now, focused, video.in_flight(), max_unacked)
         {
             tracing::info!(channel = video.channel(), "{report}");
+        }
+        let native = video.state() == VideoState::Unfocused;
+        if let Some(shown_for) = self.video_stats.native(now, native) {
+            tracing::info!(
+                ping_ms = self.video_stats.last_ping().map(|ping| ping.as_millis()),
+                "the head unit has shown its own screen for {} s; still connected",
+                shown_for.as_secs()
+            );
         }
     }
 

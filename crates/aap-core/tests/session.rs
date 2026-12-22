@@ -21,6 +21,7 @@ use aap_proto::wifi;
 use bytes::Bytes;
 use rustls::CertificateError;
 
+use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{Error, SessionError, TlsError};
 use aap_core::framing::{Message, MessageFlags};
@@ -2714,9 +2715,116 @@ fn unit_exit_to_native_needs_focused_video() {
     );
 }
 
+/// An AV message from the head unit on the video channel.
+fn video_msg(msg: &AvMessage) -> SessionInput {
+    SessionInput::Message(Message {
+        channel: CH_VIDEO,
+        flags: MessageFlags::new(false, true),
+        payload: av::encode(msg),
+    })
+}
+
+/// The head unit gives video focus (mode 1) or shows its own screen (2, or 3
+/// for a moment).
+fn video_focus(focus_mode: i32, unrequested: bool) -> SessionInput {
+    video_msg(&AvMessage::VideoFocusIndication(
+        wifi::VideoFocusIndication {
+            focus_mode,
+            unrequested,
+        },
+    ))
+}
+
+/// Drives a session to `Ready` with video focused and a window of one frame.
+fn drive_unit_to_streaming(session: &mut Session, now: Instant) {
+    drive_unit_to_ready(session, now);
+    let setup = video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+        media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+        max_unacked: 1,
+        configs: vec![0],
+    }));
+    for input in [setup, video_focus(1, false)] {
+        session.handle(input, now).expect("video setup");
+    }
+}
+
+/// The video messages in `outputs`, decoded.
+fn sent_video(outputs: &[SessionOutput]) -> Vec<AvMessage> {
+    sent_messages(outputs)
+        .iter()
+        .filter(|msg| msg.channel == CH_VIDEO)
+        .map(|msg| av::decode(&msg.payload).expect("AV message"))
+        .collect()
+}
+
+#[test]
+fn unit_a_head_unit_showing_its_own_screen_is_asked_for_it_back() {
+    // Both the explicit request and the Restart picture button ask.
+    for input in [SessionInput::ReturnFromNative, SessionInput::RestartVideo] {
+        let t0 = Instant::now();
+        let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+        // Before the video channel is open there's nothing to ask for.
+        assert!(
+            session
+                .handle(input.clone(), t0)
+                .expect("too early")
+                .is_empty()
+        );
+        drive_unit_to_streaming(&mut session, t0);
+
+        let out = session.handle(video_focus(2, true), t0).expect("native");
+        assert!(
+            events_only(&out)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::NativeScreen { transient: false }))
+        );
+
+        // The head unit keeps its screen at first: each request goes out, and
+        // none of them ends the session or starts video by itself.
+        for _ in 0..2 {
+            let out = session.handle(input.clone(), t0).expect("ask");
+            assert!(matches!(
+                sent_video(&out).as_slice(),
+                [AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+                    focus_mode: 1,
+                    ..
+                })]
+            ));
+            assert!(events_only(&out).is_empty());
+            let out = session.handle(video_focus(2, false), t0).expect("refused");
+            assert!(out.is_empty(), "still its own screen: {out:?}");
+        }
+
+        // Then it agrees.
+        let out = session.handle(video_focus(1, false), t0).expect("granted");
+        assert!(matches!(
+            sent_video(&out).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+        assert!(
+            events_only(&out)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::VideoStarted { .. }))
+        );
+        assert_eq!(session.state(), SessionState::Ready);
+    }
+}
+
+#[test]
+fn unit_asking_for_the_screen_while_streaming_does_nothing() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_streaming(&mut session, t0);
+    let stream = session.video().and_then(|v| v.current_session_id());
+    let out = session
+        .handle(SessionInput::ReturnFromNative, t0)
+        .expect("already showing");
+    assert!(out.is_empty());
+    assert_eq!(session.video().and_then(|v| v.current_session_id()), stream);
+}
+
 #[test]
 fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
-    use aap_core::av::{self, AvMessage};
     use aap_core::video::{RESTART_GAP, VideoState};
 
     let t0 = Instant::now();
@@ -2727,27 +2835,7 @@ fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
         .expect("restart before ready");
     assert!(out.is_empty());
 
-    drive_unit_to_ready(&mut session, t0);
-    let av_msg = |msg: &AvMessage| {
-        SessionInput::Message(Message {
-            channel: CH_VIDEO,
-            flags: MessageFlags::new(false, true),
-            payload: av::encode(msg),
-        })
-    };
-    for msg in [
-        AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
-            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
-            max_unacked: 1,
-            configs: vec![0],
-        }),
-        AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
-            focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
-            unrequested: false,
-        }),
-    ] {
-        session.handle(av_msg(&msg), t0).expect("video setup");
-    }
+    drive_unit_to_streaming(&mut session, t0);
     let frame = |timestamp_us| SessionInput::VideoFrame {
         data: Bytes::from_static(&[0, 0, 1, 0x65, 0x88]),
         timestamp_us,
@@ -2759,7 +2847,16 @@ fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
     let out = session
         .handle(SessionInput::RestartVideo, t0)
         .expect("restart");
-    assert_eq!(sent_messages(&out).len(), 1, "STOP: {out:?}");
+    assert!(
+        matches!(
+            sent_video(&out).as_slice(),
+            [
+                AvMessage::StopIndication(_),
+                AvMessage::VideoFocusRequest(_)
+            ]
+        ),
+        "STOP and a request for the screen: {out:?}"
+    );
     assert!(
         events_only(&out)
             .iter()

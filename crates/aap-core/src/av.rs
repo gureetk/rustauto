@@ -61,6 +61,10 @@ pub mod media_codec {
     pub const AUDIO_AAC_LC_ADTS: u32 = 4;
 }
 
+/// `VideoFocusMode` 3: the head unit shows its own screen only for a moment
+/// (native, transient) and gives the screen back by itself.
+pub const NATIVE_TRANSIENT: i32 = 3;
+
 /// How the head unit's `VideoFocusMode` value should be treated.
 ///
 /// The vendored `Wifi.proto` only names `FOCUSED = 1` and `UNFOCUSED = 2`;
@@ -84,7 +88,7 @@ impl FocusKind {
     pub const fn from_mode(mode: i32) -> Self {
         match mode {
             1 | 4 => Self::Projected,
-            2 | 3 => Self::Native,
+            2 | NATIVE_TRANSIENT => Self::Native,
             _ => Self::Unknown,
         }
     }

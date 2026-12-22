@@ -15,6 +15,8 @@
 //! 5. Restarting the stream on request ([`VideoChannel::restart`]): it stops,
 //!    and [`RESTART_GAP`] later starts again with a new session id, without
 //!    giving up video focus.
+//! 6. Asking for focus back while the head unit shows its own screen
+//!    ([`VideoChannel::projected_focus_request`]).
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -264,10 +266,41 @@ impl VideoChannel {
         )
     }
 
+    /// The `VIDEO_FOCUS_REQUEST` that asks the head unit to show rustauto
+    /// again (projected focus), or `None` unless this channel is waiting for
+    /// focus: the head unit is showing its own screen, or hasn't answered the
+    /// first request yet.
+    ///
+    /// It's the same request that starts video after setup. A head unit that
+    /// agrees answers with a `VIDEO_FOCUS_INDICATION` that starts a new
+    /// stream; one that doesn't keeps its own screen.
+    #[must_use]
+    pub fn projected_focus_request(&self) -> Option<OutgoingMessage> {
+        matches!(
+            self.state,
+            VideoState::Unfocused | VideoState::AwaitingFocus
+        )
+        .then(|| self.control_msg(&Self::projected_focus()))
+    }
+
+    fn projected_focus() -> AvMessage {
+        // TODO: verify against DHU: whether VIDEO_FOCUS_REQUEST accepts
+        // focus_reason = NONE (0) and disp_index = None (or requires disp_index = Some(0)).
+        AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+            disp_index: None,
+            focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
+            focus_reason: wifi::video_focus_reason::Enum::None as i32,
+        })
+    }
+
     /// Stops the stream and, [`RESTART_GAP`] later, starts it again
     /// ([`Self::tick`]) with a new session id and a new encoder, for a head
     /// unit whose picture is stuck. Focus is kept, and nothing else in the
     /// session changes.
+    ///
+    /// Also asks for projected focus, in case the head unit is showing
+    /// something else while it still counts rustauto as focused. One that is
+    /// showing rustauto answers with the focus it already gave.
     ///
     /// Returns no outputs (and does nothing) unless this channel is focused,
     /// so asking again during the gap is ignored.
@@ -292,6 +325,7 @@ impl VideoChannel {
             SessionOutput::Send(
                 self.media_msg(&AvMessage::StopIndication(wifi::AvChannelStopIndication {})),
             ),
+            SessionOutput::Send(self.media_msg(&Self::projected_focus())),
             SessionOutput::Event(SessionEvent::VideoPaused),
         ];
         self.emit_window_if_changed(&mut outputs);
@@ -496,21 +530,20 @@ impl VideoChannel {
                     "head unit reported native focus before SETUP_RESPONSE; waiting for focus"
                 );
                 self.state = VideoState::Unfocused;
-                return Ok(VideoStep::empty());
+                return Ok(VideoStep {
+                    outputs: vec![SessionOutput::Event(SessionEvent::NativeScreen {
+                        transient: false,
+                    })],
+                    close: None,
+                });
             }
             Some(FocusKind::Unknown) | None => {}
         }
 
-        // TODO: verify against DHU: whether VIDEO_FOCUS_REQUEST accepts
-        // focus_reason = NONE (0) and disp_index = None (or requires disp_index = Some(0)).
-        let focus_req = self.control_msg(&AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
-            disp_index: None,
-            focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
-            focus_reason: wifi::video_focus_reason::Enum::None as i32,
-        }));
-
         Ok(VideoStep {
-            outputs: vec![SessionOutput::Send(focus_req)],
+            outputs: vec![SessionOutput::Send(
+                self.control_msg(&Self::projected_focus()),
+            )],
             close: None,
         })
     }
@@ -630,6 +663,7 @@ impl VideoChannel {
     fn pause(&mut self, focus_mode: i32, unrequested: bool) -> Vec<SessionOutput> {
         let was_focused = self.state == VideoState::Focused;
         let was_awaiting_focus = self.state == VideoState::AwaitingFocus;
+        let was_unfocused = self.state == VideoState::Unfocused;
         self.state = VideoState::Unfocused;
         self.current_session_id = None;
         self.in_flight = 0;
@@ -652,6 +686,11 @@ impl VideoChannel {
         }
         if was_focused || was_awaiting_focus {
             outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
+        }
+        if !was_unfocused {
+            outputs.push(SessionOutput::Event(SessionEvent::NativeScreen {
+                transient: focus_mode == av::NATIVE_TRANSIENT,
+            }));
         }
         self.emit_window_if_changed(&mut outputs);
         outputs
@@ -886,6 +925,15 @@ mod tests {
         (video, start.session)
     }
 
+    /// The request for `focus_mode`, 1 being projected.
+    fn focus_request(focus_mode: i32) -> AvMessage {
+        AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+            disp_index: None,
+            focus_mode,
+            focus_reason: 0,
+        })
+    }
+
     fn focus_ind(mode: i32, unrequested: bool) -> Vec<u8> {
         av::encode(&AvMessage::VideoFocusIndication(
             wifi::VideoFocusIndication {
@@ -1002,7 +1050,11 @@ mod tests {
         let step = video
             .handle_message(&ok_setup_resp(4), SessionState::Ready)
             .expect("setup");
-        assert!(step.outputs.is_empty());
+        assert!(sends(&step.outputs).is_empty());
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [SessionEvent::NativeScreen { transient: false }]
+        ));
         assert_eq!(video.state(), VideoState::Unfocused);
 
         let step = video
@@ -1054,11 +1106,14 @@ mod tests {
             decoded_sends(&step.outputs).as_slice(),
             [AvMessage::StopIndication(_)]
         ));
-        assert!(
-            events(&step.outputs)
-                .iter()
-                .any(|e| matches!(e, SessionEvent::VideoPaused))
-        );
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [
+                SessionEvent::VideoPaused,
+                SessionEvent::NativeScreen { transient: true },
+                SessionEvent::VideoWindow { available: 0 },
+            ]
+        ));
 
         let step = video
             .handle_message(&focus_ind(4, true), SessionState::Ready)
@@ -1405,6 +1460,7 @@ mod tests {
             events(&pause_step.outputs).as_slice(),
             [
                 SessionEvent::VideoPaused,
+                SessionEvent::NativeScreen { transient: false },
                 SessionEvent::VideoWindow { available: 0 }
             ]
         ));
@@ -1479,10 +1535,13 @@ mod tests {
         assert!(video.window_is_full());
 
         let out = video.restart(t0);
-        assert!(matches!(
-            decoded_sends(&out).as_slice(),
-            [AvMessage::StopIndication(_)]
-        ));
+        assert_eq!(
+            decoded_sends(&out),
+            vec![
+                AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
+                focus_request(1),
+            ]
+        );
         assert!(matches!(
             events(&out).as_slice(),
             [SessionEvent::VideoPaused]
@@ -1564,8 +1623,15 @@ mod tests {
         let (mut video, _) = setup_and_focus(2);
         let mut out = video.restart(t0);
         out.extend(video.tick(t0 + RESTART_GAP));
-        let priorities: Vec<Priority> = sends(&out).iter().map(|m| m.priority).collect();
-        assert_eq!(priorities, vec![Priority::Video, Priority::Video]);
+        assert!(matches!(
+            decoded_sends(&out).as_slice(),
+            [
+                AvMessage::StopIndication(_),
+                AvMessage::VideoFocusRequest(_),
+                AvMessage::StartIndication(_)
+            ]
+        ));
+        assert!(sends(&out).iter().all(|m| m.priority == Priority::Video));
     }
 
     #[test]
@@ -1601,7 +1667,11 @@ mod tests {
             .handle_message(&focus_ind(2, true), SessionState::Ready)
             .expect("native");
         // STOP and VideoPaused already went out.
-        assert!(step.outputs.is_empty());
+        assert!(sends(&step.outputs).is_empty());
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [SessionEvent::NativeScreen { transient: false }]
+        ));
         assert_eq!(video.state(), VideoState::Unfocused);
         assert!(video.tick(t0 + RESTART_GAP).is_empty());
         // It starts when the head unit gives focus back, as usual.
@@ -1617,6 +1687,60 @@ mod tests {
         assert!(video.stop().is_empty());
         assert_eq!(video.state(), VideoState::Closed);
         assert!(video.tick(t0 + RESTART_GAP).is_empty());
+    }
+
+    #[test]
+    fn the_screen_can_be_asked_for_only_while_waiting_for_it() {
+        let (mut video, _) = VideoChannel::open(2, 0, sample_config());
+        assert!(video.projected_focus_request().is_none(), "before setup");
+        video
+            .handle_message(&ok_setup_resp(2), SessionState::Ready)
+            .expect("setup");
+        // The first request may have been lost on the head unit: ask again.
+        assert!(video.projected_focus_request().is_some());
+
+        video
+            .handle_message(&focus_ind(1, false), SessionState::Ready)
+            .expect("projected");
+        assert!(video.projected_focus_request().is_none(), "streaming");
+
+        // The head unit switches to its own screen by itself, says so twice,
+        // and is asked for the screen back.
+        let step = video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("native");
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [
+                SessionEvent::VideoPaused,
+                SessionEvent::NativeScreen { transient: false },
+                SessionEvent::VideoWindow { available: 0 },
+            ]
+        ));
+        let step = video
+            .handle_message(&focus_ind(2, false), SessionState::Ready)
+            .expect("native again");
+        assert!(step.outputs.is_empty());
+        let request = video.projected_focus_request().expect("a request");
+        assert_eq!(request.channel, 2);
+        assert_eq!(request.priority, Priority::Control);
+        assert_eq!(
+            av::decode(&request.payload).expect("AV message"),
+            focus_request(1)
+        );
+
+        // It agrees, and video starts as it does the first time.
+        let step = video
+            .handle_message(&focus_ind(1, false), SessionState::Ready)
+            .expect("projected");
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+        assert!(video.projected_focus_request().is_none());
+
+        video.mark_closed();
+        assert!(video.projected_focus_request().is_none(), "closed");
     }
 
     #[test]

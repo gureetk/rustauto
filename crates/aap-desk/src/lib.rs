@@ -690,6 +690,9 @@ fn collect_session_events(
                             ctrl.on_video_window(available);
                         }
                     }
+                    SessionEvent::NativeScreen { transient } => {
+                        tracing::info!(transient, "the head unit is showing its own screen");
+                    }
                     SessionEvent::VideoFrameRejected { reason } => {
                         if let Some(ctrl) = video_control {
                             ctrl.on_video_frame_rejected();

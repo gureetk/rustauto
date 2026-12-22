@@ -44,8 +44,8 @@ import ca.gureet.rustauto.phone.CallCenter
  * (banners, reading aloud, which apps, quick replies), the notification
  * access the player and messages need, and a check of which media apps let
  * rustauto browse them. Choices apply from the next session, except the
- * message settings, the frame rate and skipping, and how touches are read,
- * which apply at once.
+ * message settings, returning after a call, the frame rate and skipping, and
+ * how touches are read, which apply at once.
  */
 class HostSettingsActivity : AppCompatActivity() {
     private var pad = 0
@@ -385,6 +385,9 @@ class HostSettingsActivity : AppCompatActivity() {
                 val missing = PHONE_PERMISSIONS.keys.filter { !CallCenter.granted(this@HostSettingsActivity, it) }
                 if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), PHONE_REQUEST)
             }
+        })
+        content.addView(switch(R.string.host_settings_phone_return, HostSettings.returnAfterCall(this)) {
+            HostSettings.saveReturnAfterCall(this, it)
         })
     }
 

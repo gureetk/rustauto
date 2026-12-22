@@ -6,6 +6,16 @@ import java.time.Instant
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicReference
 
+/** Whose picture the car screen shows, as far as the car has said. */
+enum class ScreenOwner {
+    /** The car hasn't said yet: not connected, or still connecting. */
+    UNKNOWN,
+    RUSTAUTO,
+
+    /** The car's own screen; rustauto is still connected. */
+    CAR,
+}
+
 data class SessionStatus(
     val certificateLabel: String? = null,
     /** When the imported certificate expires; null if none is imported or it couldn't be read. */
@@ -15,6 +25,7 @@ data class SessionStatus(
     val videoInfo: String = "—",
     /** What the car screen is showing: the car app and how it's doing, or the test pattern. */
     val carApp: String = "—",
+    val screen: ScreenOwner = ScreenOwner.UNKNOWN,
     val framesSent: Long = 0L,
     val lastError: String? = null,
     val isRunning: Boolean = false,

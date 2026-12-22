@@ -298,6 +298,11 @@ pub trait HostEvents: Send + 'static {
     fn on_keyframe_needed(&mut self);
     /// Video focus was lost; producer must stop submitting new frames.
     fn on_video_paused(&mut self);
+    /// The head unit switched to its own screen, by itself or because of
+    /// [`SessionHost::exit_to_native`]; `transient` if it says that's only
+    /// for a moment. [`Self::on_video_started`] follows when it gives the
+    /// screen back.
+    fn on_native_screen(&mut self, _transient: bool) {}
     /// Available video credit window (`max_unacked - in_flight`) changed.
     fn on_video_window(&mut self, available: u32);
     /// A submitted video frame was rejected without closing the session.
@@ -582,10 +587,19 @@ impl SessionHost {
         self.send(SessionInput::ExitToNative)
     }
 
-    /// Stops the video stream and starts it again (the Restart picture
-    /// button). The events are [`HostEvents::on_video_paused`], then
-    /// [`HostEvents::on_video_started`] about half a second later. Ignored
-    /// unless video is streaming. Non-blocking.
+    /// Asks the head unit to show rustauto again instead of its own screen.
+    /// If it agrees, [`HostEvents::on_video_started`] follows. Ignored unless
+    /// video is waiting for the screen. Non-blocking.
+    pub fn return_from_native(&self) -> Result<(), HostError> {
+        self.send(SessionInput::ReturnFromNative)
+    }
+
+    /// Gets the picture back on a stuck car screen (the Restart picture
+    /// button): stops the video stream and starts it again, or asks for the
+    /// screen like [`Self::return_from_native`] while the head unit is
+    /// showing its own. The events of a restart are
+    /// [`HostEvents::on_video_paused`], then [`HostEvents::on_video_started`]
+    /// about half a second later. Non-blocking.
     pub fn restart_video(&self) -> Result<(), HostError> {
         self.send(SessionInput::RestartVideo)
     }
@@ -804,6 +818,9 @@ fn dispatch_session_event<E: HostEvents>(
         SessionEvent::VideoPaused => {
             tracing::info!("video paused");
             events.on_video_paused();
+        }
+        SessionEvent::NativeScreen { transient } => {
+            events.on_native_screen(transient);
         }
         SessionEvent::VideoWindow { available } => {
             events.on_video_window(available);

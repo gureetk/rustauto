@@ -245,8 +245,9 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   phone app and in its notification, for a car screen that's stuck. It
   restarts only the video: `nativeRestartVideo()` stops the head unit's video
   stream and starts it again half a second later with a new session id, a new
-  encoder and a keyframe. The connection, the car app and the other channels
-  carry on.
+  encoder and a keyframe. It also asks for projected focus, in case the head
+  unit is showing something else. The connection, the car app and the other
+  channels carry on.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
   scales them from the head unit's touch screen size (from service
   discovery) to the visible area, or, when the touch screen is exactly the
@@ -285,6 +286,25 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
   `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
   the session stays connected.
+- Coming back: a head unit can also switch to its own screen by itself
+  (native focus nobody asked for), for a call for example, and leave it
+  there. The phone hears of it (`SessionEvent::NativeScreen`,
+  `RustAutoCallback.onCarScreen()`) and can ask for the screen with a
+  `VideoFocusRequest` for mode `PROJECTED`, the request that starts video
+  after setup. The head unit answers with projected focus, which starts a new
+  stream, or keeps its screen. rustauto asks:
+  - when the driver presses Restart picture in the phone app or its
+    notification, which both say "Show rustauto on the car" while the car
+    shows its own screen;
+  - after a call (`phone/CallReturn.kt`, a setting, on by default), if the
+    car's screen came up within 5 seconds of the phone ringing, answering or
+    hanging up: 2 seconds after the call ends, then twice more. A screen the
+    driver chose, or one the car says is only for a moment (mode 3), is left
+    alone. This needs the phone permission, and `CallCenter` to see the call.
+
+  Log: `video focus lost`, `The car is showing its own screen`, `asking the
+  head unit to show rustauto again`, and every 30 seconds `the head unit has
+  shown its own screen for 30 s; still connected`.
 - Drawing cost: the dashboard is painted on the phone (the head unit only
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays

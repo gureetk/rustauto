@@ -65,11 +65,19 @@ object RustAuto {
     external fun nativeExitToCar(handle: Long)
 
     /**
-     * Stops the video stream and starts it again, for a car screen that's
-     * stuck. The session stays connected: [RustAutoCallback.onVideoPaused]
-     * comes at once, then [RustAutoCallback.onVideoStarted] about half a
-     * second later. Ignored unless video is streaming. Same threading rules
-     * as [nativeStop].
+     * Asks the head unit to show rustauto again instead of its own screen.
+     * If it agrees, [RustAutoCallback.onVideoStarted] follows. Ignored while
+     * it's already showing rustauto. Same threading rules as [nativeStop].
+     */
+    external fun nativeReturnFromCar(handle: Long)
+
+    /**
+     * Gets the picture back on a car screen that's stuck. Stops the video
+     * stream and starts it again: [RustAutoCallback.onVideoPaused] comes at
+     * once, then [RustAutoCallback.onVideoStarted] about half a second later.
+     * While the head unit is showing its own screen, asks for it back like
+     * [nativeReturnFromCar]. The session stays connected. Same threading
+     * rules as [nativeStop].
      */
     external fun nativeRestartVideo(handle: Long)
 

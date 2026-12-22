@@ -14,12 +14,15 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
+import ca.gureet.rustauto.phone.CallCenter
+import ca.gureet.rustauto.phone.CallReturn
 import ca.gureet.rustauto.projection.Scene
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -41,6 +44,7 @@ class RustAutoService : Service() {
         val encoder: VideoEncoder,
         val source: VideoSourceChoice,
         val scene: Scene,
+        val callReturn: CallReturn,
         val released: AtomicBoolean = AtomicBoolean(false),
     ) {
         /** What the phone UI says the car screen shows before video starts. */
@@ -56,9 +60,19 @@ class RustAutoService : Service() {
     private var activeSession: ActiveSession? = null
     private var lastFrameUiUpdateMs = 0L
 
+    /** The phone's call changed: it may be why the car shows its own screen ([CallReturn]). */
+    private val callListener: () -> Unit = {
+        activeSession?.let { session ->
+            session.callReturn.onCall(CallCenter.current?.state, SystemClock.uptimeMillis())
+            scheduleCallReturn(session)
+        }
+    }
+    private val callReturnStep = Runnable { activeSession?.let { stepCallReturn(it) } }
+
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
+        CallCenter.addListener(callListener)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -81,9 +95,17 @@ class RustAutoService : Service() {
             ACTION_RESTART_PICTURE -> {
                 val current = activeSession
                 if (current == null) {
+                    toast(R.string.restart_not_connected)
                     stopSelf()
                 } else {
                     restartPicture(current.handle, from = intent.getStringExtra(EXTRA_FROM) ?: "phone")
+                    toast(
+                        when (SessionStatusStore.snapshot().screen) {
+                            ScreenOwner.RUSTAUTO -> R.string.restart_restarting
+                            ScreenOwner.CAR -> R.string.restart_asking
+                            ScreenOwner.UNKNOWN -> R.string.restart_not_ready
+                        },
+                    )
                 }
             }
             else -> {
@@ -97,6 +119,8 @@ class RustAutoService : Service() {
     }
 
     override fun onDestroy() {
+        CallCenter.removeListener(callListener)
+        mainHandler.removeCallbacks(callReturnStep)
         val current = activeSession
         activeSession = null
         if (current != null) {
@@ -105,6 +129,7 @@ class RustAutoService : Service() {
         SessionStatusStore.update {
             it.copy(
                 isRunning = false,
+                screen = ScreenOwner.UNKNOWN,
                 sessionState = if (it.isRunning) "Stopped" else it.sessionState,
             )
         }
@@ -151,6 +176,7 @@ class RustAutoService : Service() {
                 headUnit = "—",
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus,
+                screen = ScreenOwner.UNKNOWN,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
                 // projection after a failure, it's the only clue left.
@@ -212,6 +238,7 @@ class RustAutoService : Service() {
                 headUnit = "—",
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus,
+                screen = ScreenOwner.UNKNOWN,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
                 // projection after a failure, it's the only clue left.
@@ -225,6 +252,7 @@ class RustAutoService : Service() {
         val handle = SessionHandle()
         val encoder = createEncoder(sessionId, handle)
         val source = HostSettings.load(this)
+        val callReturn = CallReturn(CallCenter.current?.state)
         Log.i(TAG, "Car screen source: $source")
         val scene = Scene.create(
             context = this,
@@ -237,21 +265,47 @@ class RustAutoService : Service() {
             },
             onExitToCar = {
                 Log.i(TAG, "Showing the car's own screen")
+                callReturn.onExit(SystemClock.uptimeMillis())
                 handle.exitToCar()
             },
             onRestartPicture = { restartPicture(handle, from = "car screen") },
         )
-        return ActiveSession(sessionId, handle, encoder, source, scene)
+        return ActiveSession(sessionId, handle, encoder, source, scene, callReturn)
     }
 
     /**
-     * Restarts the video stream for a car screen that's stuck; everything
+     * Restarts the video stream for a car screen that's stuck, or asks the
+     * car to show rustauto again while it shows its own screen; everything
      * else (the connection, the car app, a call) carries on. [from] says
      * where it was asked for, for the log.
      */
     private fun restartPicture(handle: SessionHandle, from: String) {
         Log.i(TAG, "Restart picture: asked from the $from")
         handle.restartVideo()
+    }
+
+    private fun toast(text: Int) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun scheduleCallReturn(session: ActiveSession) {
+        mainHandler.removeCallbacks(callReturnStep)
+        val at = session.callReturn.nextAt ?: return
+        mainHandler.postDelayed(callReturnStep, (at - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+    }
+
+    /** Asks for the car's screen back when a call is over and the car kept it ([CallReturn]). */
+    private fun stepCallReturn(session: ActiveSession) {
+        if (!HostSettings.returnAfterCall(this)) return
+        when (session.callReturn.step(SystemClock.uptimeMillis())) {
+            CallReturn.Step.ASK -> {
+                Log.i(TAG, "The call is over but the car still shows its own screen: asking it to show rustauto")
+                session.handle.returnFromCar()
+            }
+            CallReturn.Step.GIVE_UP -> Log.i(TAG, "The car kept its own screen after the call")
+            null -> Unit
+        }
+        scheduleCallReturn(session)
     }
 
     /** Cleans up a session whose native start failed (no handle to release). */
@@ -365,8 +419,10 @@ class RustAutoService : Service() {
                 "visible ${content.width}x${content.height} (window=$maxUnacked)"
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
+                    session.callReturn.onVideoStarted()
+                    scheduleCallReturn(session)
                     session.scene.onVideoStarted(geometry, fps.coerceAtLeast(1))
-                    SessionStatusStore.update { it.copy(videoInfo = info) }
+                    SessionStatusStore.update { it.copy(videoInfo = info, screen = ScreenOwner.RUSTAUTO) }
                     updateNotification("Streaming ${width}x${height} @ ${fps}fps")
                 }
             }
@@ -383,6 +439,18 @@ class RustAutoService : Service() {
                     SessionStatusStore.update {
                         it.copy(videoInfo = "${it.videoInfo} (paused)")
                     }
+                }
+            }
+        }
+
+        override fun onCarScreen(transient: Boolean) {
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    Log.i(TAG, "The car is showing its own screen${if (transient) " for a moment" else ""}")
+                    session.callReturn.onCarScreen(transient, SystemClock.uptimeMillis())
+                    scheduleCallReturn(session)
+                    SessionStatusStore.update { it.copy(screen = ScreenOwner.CAR) }
+                    updateNotification(getString(R.string.car_own_screen))
                 }
             }
         }
@@ -415,6 +483,7 @@ class RustAutoService : Service() {
                     SessionStatusStore.update {
                         it.copy(
                             isRunning = false,
+                            screen = ScreenOwner.UNKNOWN,
                             sessionState = "Closed",
                             lastError = if (isNormalLocalStop) {
                                 it.lastError
@@ -452,6 +521,7 @@ class RustAutoService : Service() {
                 SessionStatusStore.update {
                     it.copy(
                         isRunning = false,
+                        screen = ScreenOwner.UNKNOWN,
                         sessionState = "Stopped",
                     )
                 }
@@ -561,13 +631,18 @@ class RustAutoService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val restartLabel = when (SessionStatusStore.snapshot().screen) {
+            ScreenOwner.CAR -> R.string.show_on_car
+            else -> R.string.restart_picture
+        }
+
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(text)
             .setOngoing(true)
             .setContentIntent(openAppIntent)
-            .addAction(0, getString(R.string.restart_picture), restartIntent)
+            .addAction(0, getString(restartLabel), restartIntent)
             .addAction(0, getString(R.string.notification_action_stop), stopIntent)
             .build()
     }
@@ -617,7 +692,7 @@ class RustAutoService : Service() {
             context.startService(intent)
         }
 
-        /** Restarts the picture on the car screen, from the phone app. */
+        /** Restarts the picture on the car screen, or asks the car to show it, from the phone app. */
         fun restartPicture(context: Context) {
             context.startService(restartPictureIntent(context, from = "phone app"))
         }
