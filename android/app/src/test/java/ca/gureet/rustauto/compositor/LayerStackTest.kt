@@ -6,6 +6,7 @@ import org.junit.Test
 class LayerStackTest {
     private class FakeLayer(val name: String) : Layer {
         override fun attach() {}
+        override fun update() = false
         override fun draw(renderer: GlRenderer) {}
         override fun detach() {}
         override fun toString() = name

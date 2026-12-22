@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.format.DateUtils
+import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.theme.CarTheme
@@ -135,6 +136,7 @@ class PhoneScreen(
                 onOpenChanged(true)
             }
         } else if (now == null && previous != null) {
+            loggedCaller = null
             book.refresh()
             if (openedForCall && isOpen) {
                 close()
@@ -245,9 +247,15 @@ class PhoneScreen(
                 c != null -> {
                     // The phone's own contact first: a calling app's name may only be a stand-in.
                     val name = book.nameFor(c.number) ?: c.name
+                    logCaller(c, name)
                     frame.copy(
                         callTitle = name ?: c.number ?: "Unknown caller",
-                        callSubtitle = callStatus(c, showNumber = name != null),
+                        callSubtitle = if (name == null && c.number == null && !c.fullControl && !book.canReadCallLog) {
+                            // Without call log access Android doesn't tell rustauto who's calling.
+                            "${callStatus(c, showNumber = false)} · Allow Call logs in rustauto's settings to see who's calling"
+                        } else {
+                            callStatus(c, showNumber = name != null)
+                        },
                         callAvatar = name,
                         muted = c.muted,
                     )
@@ -272,6 +280,24 @@ class PhoneScreen(
                 else -> frame
             },
         )
+    }
+
+    /** What was last logged about the caller, so each change is logged once. */
+    private var loggedCaller: String? = null
+
+    /**
+     * Logs whether rustauto knows who's calling and why not, never the
+     * number or the name: for "Unknown caller" in a shared log.
+     */
+    private fun logCaller(c: CallInfo, name: String?) {
+        val line = "phone: caller number ${if (c.number != null) "known" else "not given"}, " +
+            "name ${if (name != null) "found" else "not found"}, " +
+            "via ${if (c.fullControl) "in-call service" else "telephony"}, " +
+            "call logs ${if (book.canReadCallLog) "allowed" else "not allowed"}, " +
+            "contacts ${if (book.canReadContacts) "allowed" else "not allowed"}"
+        if (line == loggedCaller) return
+        loggedCaller = line
+        Log.i("rustauto", line)
     }
 
     private fun callStatus(c: CallInfo, showNumber: Boolean): String {

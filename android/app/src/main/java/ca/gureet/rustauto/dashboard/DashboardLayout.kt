@@ -49,6 +49,9 @@ enum class Control {
     /** Rail: the phone's voice assistant (an opt-in setting). */
     VOICE,
 
+    /** Rail: stop the video and start it again, for a car screen that's stuck (a debugging setting). */
+    RESTART_PICTURE,
+
     /** Rail: switch between split and full screen. */
     TOGGLE,
 
@@ -247,6 +250,8 @@ data class DashboardLayout(
         const val RAIL_BUTTON_DP = 56f
         /** The same gap between every pair of rail buttons. */
         const val RAIL_GAP_DP = 8f
+        /** The least it shrinks to on a rail that's a little short for all its buttons. */
+        const val RAIL_MIN_GAP_DP = 6f
         /** From the pill's ends to the clock and the last button; (72 - 56) / 2, as on its sides. */
         const val RAIL_PADDING_DP = 8f
         /** The clock with the phone's signal and battery under it. */
@@ -317,6 +322,7 @@ data class DashboardLayout(
             hasMedia: Boolean,
             portraitPlayer: PortraitPlayerSize = PortraitPlayerSize.STANDARD,
             voiceButton: Boolean = false,
+            restartButton: Boolean = false,
         ): DashboardLayout {
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
@@ -366,7 +372,7 @@ data class DashboardLayout(
                 }
             }
 
-            val (clock, buttons) = railButtons(rail, portrait, voiceButton, ::px)
+            val (clock, buttons) = railButtons(rail, portrait, voiceButton, restartButton, ::px)
 
             val mini = slots?.takeIf { it.mini }?.frame
             // The card mustn't run into a mini player below it on the same side.
@@ -625,9 +631,12 @@ data class DashboardLayout(
 
         /**
          * The clock and buttons: the navigation app, music and messages after
-         * the clock, the split/full toggle and exit at the far end, with the
-         * same gap between every pair. On a rail too short for everything,
-         * the start buttons go first, last one first. The start buttons are
+         * the clock, the Restart picture button (with the setting on), the
+         * split/full toggle and the apps button at the far end, with the same
+         * gap between every pair. The gap shrinks a little (to
+         * [RAIL_MIN_GAP_DP]) if that makes room for everything. On a rail
+         * still too short, the voice button goes first, then Restart picture,
+         * then the start buttons, last one first. The start buttons are
          * centred: along a portrait rail, and between the clock and the end
          * buttons on a landscape one.
          */
@@ -635,21 +644,27 @@ data class DashboardLayout(
             rail: PixelRect,
             portrait: Boolean,
             voiceButton: Boolean,
+            restartButton: Boolean,
             px: (Float) -> Int,
         ): Pair<PixelRect, List<Hit>> {
             val size = px(RAIL_BUTTON_DP)
-            val gap = px(RAIL_GAP_DP)
             val pad = px(RAIL_PADDING_DP)
             val start = mutableListOf(Control.MAPS, Control.MUSIC, Control.MESSAGES)
             if (voiceButton) start += Control.VOICE
-            val end = listOf(Control.TOGGLE, Control.APPS)
+            val end = mutableListOf(Control.TOGGLE, Control.APPS)
+            if (restartButton) end.add(0, Control.RESTART_PICTURE)
 
             val length = if (portrait) rail.width else rail.height
             val clockLength = if (portrait) px(CLOCK_WIDTH_PORTRAIT_DP) else px(CLOCK_DP)
+            // One gap before each button.
+            fun roomForGap(): Int = (length - 2 * pad - clockLength) / (start.size + end.size) - size
+            while (start.isNotEmpty() && roomForGap() < px(RAIL_MIN_GAP_DP)) {
+                if (!start.remove(Control.VOICE) && !end.remove(Control.RESTART_PICTURE)) start.removeAt(start.lastIndex)
+            }
+            val gap = roomForGap().coerceIn(px(RAIL_MIN_GAP_DP), px(RAIL_GAP_DP))
             val minStart = pad + clockLength + gap
             fun groupLength(count: Int) = count * size + (count - 1).coerceAtLeast(0) * gap
             val startOfEnd = length - pad - groupLength(end.size)
-            while (start.isNotEmpty() && minStart + groupLength(start.size) + gap > startOfEnd) start.removeAt(start.lastIndex)
             // Centred along the rail (portrait), or between the clock and the end buttons (landscape).
             val startOffset = if (portrait) {
                 ((length - groupLength(start.size)) / 2)

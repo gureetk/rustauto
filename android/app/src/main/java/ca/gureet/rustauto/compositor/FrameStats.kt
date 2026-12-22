@@ -18,7 +18,7 @@ class FrameStats(private val label: String) {
     private var aged = 0
 
     /**
-     * Called each time the layer is drawn, at [nowNanos] (`System.nanoTime`),
+     * Called each time the layer is updated, at [nowNanos] (`System.nanoTime`),
      * with the latched frame's [timestampNanos] (`SurfaceTexture.getTimestamp`,
      * 0 before the first frame). Returns the log line when an interval is up.
      */

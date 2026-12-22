@@ -16,7 +16,9 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Hardware `MediaCodec` H.264 Baseline video source. Each frame is composed
  * from [layers] by a GL [Compositor] into the encoder's input [Surface],
- * paced by [VideoPacer] before drawing.
+ * paced before drawing: by [VideoPacer] to what the head unit has room for,
+ * and by [FrameSchedule] to the rate and the changes in the picture that
+ * [tuning] asks for.
  *
  * All `on*` methods are safe to call directly on the Rust JNI callback thread:
  * they perform only fast lock/atomic updates and hand off MediaCodec creation,
@@ -28,6 +30,8 @@ class VideoEncoder(
     private val sessionHandle: SessionHandle,
     /** What to draw. Any thread may change it; see [LayerStack]. */
     val layers: LayerStack,
+    /** The frame rate limit and skipping as set now. Asked for every frame, so a change applies at once. */
+    private val tuning: () -> VideoTuning,
     private val onFrameSubmitted: (Long) -> Unit,
     private val onEncoderError: (String) -> Unit,
 ) {
@@ -52,8 +56,13 @@ class VideoEncoder(
     private val pendingSyncFrame = AtomicBoolean(false)
     private val totalFramesSubmitted = java.util.concurrent.atomic.AtomicLong(0L)
 
-    /** Frames drawn into the encoder since the last stats line ([runDrainLoop]). */
+    /** Frames drawn into the encoder, and left out as unchanged, since the last stats line ([runDrainLoop]). */
     private val framesDrawn = java.util.concurrent.atomic.AtomicInteger(0)
+    private val framesSkipped = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** The settings the draw thread last used, for the stats line. */
+    @Volatile
+    private var tuningInUse = VideoTuning()
 
     private val controlThread: Thread = Thread(
         { runControlAndDrawLoop() },
@@ -111,7 +120,11 @@ class VideoEncoder(
     private fun runControlAndDrawLoop() {
         var compositor: Compositor? = null
         var active: ActiveCodec? = null
-        var nextFrameDueNanos = 0L
+        val schedule = FrameSchedule()
+        // The settings as last logged for this stream.
+        var logged: VideoTuning? = null
+        // A keyframe was asked for: the next frame goes out even if nothing changed.
+        var keyframeOwed = false
 
         try {
             while (!pacer.isClosed()) {
@@ -119,7 +132,8 @@ class VideoEncoder(
                 if (startReq != null) {
                     teardownActive(compositor, active)
                     active = null
-                    nextFrameDueNanos = 0L
+                    schedule.reset()
+                    logged = null
 
                     // The GL context lives as long as this thread, so layers
                     // stay attached across encoder restarts.
@@ -138,7 +152,7 @@ class VideoEncoder(
                 val current = active
                 val comp = compositor
                 if (current == null || comp == null || !pacer.isStreaming()) {
-                    nextFrameDueNanos = 0L
+                    schedule.reset()
                     pacer.awaitDrawOrWake(
                         timeoutNanos = 100_000_000L,
                         wakeCondition = { pendingStart.get() != null },
@@ -148,6 +162,7 @@ class VideoEncoder(
 
                 if (pendingSyncFrame.getAndSet(false)) {
                     requestSyncFrame(current.codec)
+                    keyframeOwed = true
                 }
 
                 // Wait until head unit's credit window has room BEFORE drawing
@@ -162,15 +177,34 @@ class VideoEncoder(
                     continue
                 }
 
-                // Pace to the negotiated FPS without busy-looping.
-                val nowNanos = System.nanoTime()
-                if (nextFrameDueNanos > 0L && nowNanos < nextFrameDueNanos) {
+                // Pace to the frame rate without busy-looping.
+                val waitNanos = schedule.waitNanos(System.nanoTime())
+                if (waitNanos > 0L) {
                     pacer.sleepPacing(
-                        waitNanos = nextFrameDueNanos - nowNanos,
+                        waitNanos = waitNanos,
                         wakeCondition = {
                             pendingStart.get() != null || pendingSyncFrame.get()
                         },
                     )
+                    continue
+                }
+
+                val settings = tuning()
+                if (settings != logged) {
+                    val what = if (logged == null) "video settings" else "video settings changed"
+                    Log.i(TAG, "$what: ${settings.describe(current.config.fps)}")
+                    logged = settings
+                    tuningInUse = settings
+                }
+                val fps = settings.fps(current.config.fps)
+
+                // Take in every layer's newest picture even if this frame is
+                // then left out, so the car app never waits for the car.
+                val changed = comp.update(current.target) || keyframeOwed
+                val drawTimeNanos = System.nanoTime()
+                if (!schedule.shouldSend(drawTimeNanos, changed, settings.skipUnchanged)) {
+                    schedule.onSkipped(drawTimeNanos, fps)
+                    framesSkipped.incrementAndGet()
                     continue
                 }
 
@@ -182,7 +216,6 @@ class VideoEncoder(
                     requestSyncFrame(current.codec)
                 }
 
-                val drawTimeNanos = System.nanoTime()
                 if (!comp.render(current.target, drawTimeNanos)) {
                     onEncoderError("Compositor could not post a frame to the encoder")
                     pacer.releaseUnusedDraw()
@@ -191,16 +224,8 @@ class VideoEncoder(
                     continue
                 }
                 framesDrawn.incrementAndGet()
-
-                val frameIntervalNanos = 1_000_000_000L / current.config.fps.coerceAtLeast(1)
-                nextFrameDueNanos = if (
-                    nextFrameDueNanos > 0L &&
-                    (drawTimeNanos - nextFrameDueNanos) <= frameIntervalNanos
-                ) {
-                    nextFrameDueNanos + frameIntervalNanos
-                } else {
-                    drawTimeNanos + frameIntervalNanos
-                }
+                keyframeOwed = false
+                schedule.onSent(drawTimeNanos, changed, fps)
             }
         } finally {
             teardownActive(compositor, active)
@@ -363,9 +388,10 @@ class VideoEncoder(
         // lacks them. The DHU needs the parameter sets in the stream with the
         // IDR; a separate codec-config message alone left it unable to decode.
         var lastCodecConfig: ByteArray? = null
-        // One line every STATS_INTERVAL_NANOS: frames drawn, encoded and sent,
-        // how long a frame takes from drawing to the car, and how long the
-        // phone waited for the car's go-ahead. Lag inside the phone shows here.
+        // One line every STATS_INTERVAL_NANOS: frames drawn, left out, encoded
+        // and sent, the settings in use, how long a frame takes from drawing
+        // to the car, and how long the phone waited for the car's go-ahead.
+        // Lag inside the phone shows here.
         var statsStart = System.nanoTime()
         var encoded = 0
         var sent = 0
@@ -373,6 +399,7 @@ class VideoEncoder(
         var latencyMaxUs = 0L
         var waitedNanos = 0L
         framesDrawn.set(0)
+        framesSkipped.set(0)
         while (!stopFlag.get() && !pacer.isClosed()) {
             val statsNow = System.nanoTime()
             if (statsNow - statsStart >= STATS_INTERVAL_NANOS && pacer.isStreaming()) {
@@ -382,9 +409,12 @@ class VideoEncoder(
                 } else {
                     ""
                 }
+                val settings = tuningInUse
                 Log.i(
                     TAG,
-                    "video out: drew ${framesDrawn.getAndSet(0)} frames, the encoder gave $encoded and $sent went to the car " +
+                    "video out: drew ${framesDrawn.getAndSet(0)} frames and skipped ${framesSkipped.getAndSet(0)} unchanged " +
+                        "(limit ${settings.limit.fps} fps, skipping ${if (settings.skipUnchanged) "on" else "off"}), " +
+                        "the encoder gave $encoded and $sent went to the car " +
                         "in %.1f s%s; %d ms waiting for the car".format(secs, latency, waitedNanos / 1_000_000),
                 )
                 statsStart = statsNow

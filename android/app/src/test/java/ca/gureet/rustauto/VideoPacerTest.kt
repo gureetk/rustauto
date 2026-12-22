@@ -74,6 +74,21 @@ class VideoPacerTest {
     }
 
     @Test
+    fun aBreakBetweenFramesIsNotAnEncoderStall() {
+        var now = 0L
+        val pacer = VideoPacer { now }
+        pacer.onVideoStarted(maxUnacked = 1, fps = 30)
+
+        // Nothing is drawn for a while because the picture doesn't change.
+        now += 5 * VideoPacer.ENCODER_STALL_NANOS
+        assertTrue(pacer.tryReserveDraw())
+        // The encoder only just got this frame, so there's no extra one yet.
+        assertFalse(pacer.canDraw())
+        now += VideoPacer.ENCODER_STALL_NANOS
+        assertTrue(pacer.canDraw())
+    }
+
+    @Test
     fun startsPausedWithZeroCredits() {
         val pacer = VideoPacer(frozenClock)
         assertFalse(pacer.isStreaming())

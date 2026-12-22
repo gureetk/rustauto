@@ -24,6 +24,7 @@ class SwitchingScene(
     private val layers: LayerStack,
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
+    private val onRestartPicture: () -> Unit,
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     @Volatile
@@ -36,8 +37,15 @@ class SwitchingScene(
     private var touchScreen: Pair<Int, Int>? = null
     private var carNight: Boolean? = null
 
-    private fun create(app: VideoSourceChoice.CarApp) =
-        CarAppScene(context, app, layers, onCarAppStatus, onExitToCar, onSwitchApp = { next -> main.post { switchTo(next) } })
+    private fun create(app: VideoSourceChoice.CarApp) = CarAppScene(
+        context,
+        app,
+        layers,
+        onCarAppStatus,
+        onExitToCar,
+        onRestartPicture,
+        onSwitchApp = { next -> main.post { switchTo(next) } },
+    )
 
     private fun switchTo(app: VideoSourceChoice.CarApp) {
         if (stopped || switching) return

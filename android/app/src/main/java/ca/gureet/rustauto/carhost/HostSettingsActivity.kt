@@ -26,6 +26,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
@@ -43,7 +44,8 @@ import ca.gureet.rustauto.phone.CallCenter
  * (banners, reading aloud, which apps, quick replies), the notification
  * access the player and messages need, and a check of which media apps let
  * rustauto browse them. Choices apply from the next session, except the
- * message settings, which apply at once.
+ * message settings, the frame rate and skipping, and how touches are read,
+ * which apply at once.
  */
 class HostSettingsActivity : AppCompatActivity() {
     private var pad = 0
@@ -87,6 +89,7 @@ class HostSettingsActivity : AppCompatActivity() {
         addPhoneSection(content)
         addMediaSection(content)
         addMediaAppsSection(content)
+        addVideoDebugSection(content)
         addTouchDebugSection(content)
 
         setContentView(root)
@@ -181,6 +184,32 @@ class HostSettingsActivity : AppCompatActivity() {
         content.addView(hint(R.string.host_settings_wheel_hint))
         content.addView(switch(R.string.host_settings_wheel_keys, HostSettings.wheelKeys(this)) {
             HostSettings.saveWheelKeys(this, it)
+        })
+    }
+
+    /** Debugging a car whose picture falls behind or freezes. */
+    private fun addVideoDebugSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_video_heading))
+        content.addView(hint(R.string.host_settings_video_hint))
+        content.addView(subheading(R.string.host_settings_video_rate))
+        val group = RadioGroup(this)
+        content.addView(group)
+        val current = HostSettings.videoTuning(this)
+        val choices = listOf(
+            FrameRateLimit.FPS_24 to R.string.host_settings_video_24,
+            FrameRateLimit.FPS_30 to R.string.host_settings_video_30,
+            FrameRateLimit.FPS_60 to R.string.host_settings_video_60,
+        )
+        for ((limit, label) in choices) {
+            group.addView(option(getString(label), checked = limit == current.limit, enabled = true) {
+                HostSettings.saveFrameRateLimit(this, limit)
+            })
+        }
+        content.addView(switch(R.string.host_settings_video_skip, current.skipUnchanged) {
+            HostSettings.saveSkipUnchanged(this, it)
+        })
+        content.addView(switch(R.string.host_settings_video_restart_button, HostSettings.restartButton(this)) {
+            HostSettings.saveRestartButton(this, it)
         })
     }
 
@@ -536,6 +565,7 @@ class HostSettingsActivity : AppCompatActivity() {
             Manifest.permission.ANSWER_PHONE_CALLS to "Phone (answer calls)",
             Manifest.permission.CALL_PHONE to "Phone (make calls)",
             Manifest.permission.READ_CALL_LOG to "Call logs",
+            Manifest.permission.PROCESS_OUTGOING_CALLS to "Call logs (outgoing calls)",
             Manifest.permission.READ_CONTACTS to "Contacts",
         )
 

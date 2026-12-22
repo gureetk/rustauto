@@ -34,10 +34,17 @@ open class SurfaceLayer(
     private val frames = AtomicLong(0)
     private val nextFrameCallback = AtomicReference<(() -> Unit)?>(null)
 
+    /** What [draw] puts in the frame: the producer's picture from [timestamp], where, and how opaque. */
+    private data class Look(val timestamp: Long, val place: PixelRect, val alpha: Float)
+
     // Guarded by lock.
     private var texture = 0
     private var released = false
     private var hasImage = false
+
+    /** What to draw next, from [update], and what's in the last frame; null for nothing. */
+    private var look: Look? = null
+    private var drawn: Look? = null
 
     /** The producer side. Valid until [release]. */
     val surface: Surface
@@ -110,28 +117,48 @@ open class SurfaceLayer(
         }
     }
 
+    override fun update(): Boolean {
+        synchronized(lock) {
+            look = latch()
+            return look != drawn
+        }
+    }
+
+    /** Takes the producer's newest frame and returns what to draw, or null for nothing. Holds [lock]. */
+    private fun latch(): Look? {
+        if (released || texture == 0) return null
+        try {
+            // Latch the newest frame even when hidden so producers never stall.
+            surfaceTexture.updateTexImage()
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "updateTexImage failed", e)
+            return null
+        }
+        // The queue stamps each frame as it's posted, so a new timestamp is a new picture.
+        val timestamp = surfaceTexture.timestamp
+        stats?.onDrawn(System.nanoTime(), timestamp)?.let { Log.i(TAG, it) }
+        // The frame listener runs later on a looper, so also check whether
+        // a buffer was latched (its timestamp is set).
+        if (!hasImage) hasImage = frames.get() > 0L || timestamp != 0L
+        val opacity = alpha
+        if (!shown() || !hasImage || opacity <= 0f) return null
+        return Look(timestamp, placed(dest), opacity)
+    }
+
     override fun draw(renderer: GlRenderer) {
         synchronized(lock) {
-            if (released || texture == 0) return
-            try {
-                // Latch the newest frame even when hidden so producers never stall.
-                surfaceTexture.updateTexImage()
-            } catch (e: RuntimeException) {
-                Log.w(TAG, "updateTexImage failed", e)
-                return
-            }
-            stats?.onDrawn(System.nanoTime(), surfaceTexture.timestamp)?.let { Log.i(TAG, it) }
-            // The frame listener runs later on a looper, so also check whether
-            // a buffer was latched (its timestamp is set).
-            if (!hasImage) hasImage = frames.get() > 0L || surfaceTexture.timestamp != 0L
-            if (!shown() || !hasImage || alpha <= 0f) return
+            val next = look.takeUnless { released || texture == 0 }
+            drawn = next
+            if (next == null) return
             surfaceTexture.getTransformMatrix(texMatrix)
-            renderer.drawExternal(texture, texMatrix, placed(dest), alpha)
+            renderer.drawExternal(texture, texMatrix, next.place, next.alpha)
         }
     }
 
     override fun detach() {
         synchronized(lock) {
+            look = null
+            drawn = null
             if (texture == 0) return
             if (released) {
                 GLES20.glDeleteTextures(1, intArrayOf(texture), 0)
@@ -159,7 +186,7 @@ open class SurfaceLayer(
         }
     }
 
-    /** Whether [draw] puts the layer in the frame: [visible], or still on its way out for a subclass. */
+    /** Whether the layer goes in the frame: [visible], or still on its way out for a subclass. */
     protected open fun shown(): Boolean = visible
 
     /** Where [at] is drawn after [scale] and the offset. */
@@ -207,9 +234,10 @@ open class SurfaceLayer(
 
 /**
  * A [SurfaceLayer] that rustauto paints itself with a [Canvas] on the GL
- * thread, just before each frame is composed: the test pattern, status
- * cards, the dashboard and rustauto's other screens. Its painter can also
- * fade and move the whole layer, which costs no painting ([Painter.motion]).
+ * thread, in [update], just before each frame is composed: the test pattern,
+ * status cards, the dashboard and rustauto's other screens. Its painter can
+ * also fade and move the whole layer, which costs no painting
+ * ([Painter.motion]).
  */
 class CanvasLayer(
     bufferWidth: Int,
@@ -256,7 +284,7 @@ class CanvasLayer(
 
     override fun shown(): Boolean = visible || painter.lingering(nowMs)
 
-    override fun draw(renderer: GlRenderer) {
+    override fun update(): Boolean {
         nowMs = SystemClock.uptimeMillis()
         if (shown()) {
             if (painter.needsPaint()) paintLocally(painter.dirty(), painter::paint)
@@ -268,6 +296,6 @@ class CanvasLayer(
             pivotX = motion.pivotX
             pivotY = motion.pivotY
         }
-        super.draw(renderer)
+        return super.update()
     }
 }

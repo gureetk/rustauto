@@ -402,10 +402,13 @@ Background in
   `RustAutoService` -> `nativeStartUsb`. Rust closes the fd exactly once.
 - `RustAutoService`: `connectedDevice` foreground service enforcing one session
   at a time across both TCP desk mode and USB accessory mode.
-- `VideoEncoder` + `VideoPacer`: `MediaCodec` H.264 Baseline encoder
-  (no B-frames, ~4 Mbps, 1 s IDR interval, `KEY_LATENCY = 1` on API 30+,
-  `KEY_PRIORITY = 0`), paced before the encoder using the head unit's
-  `max_unacked` credit window. Each frame is composed by the GL compositor.
+- `VideoEncoder` + `VideoPacer` + `FrameSchedule`: `MediaCodec` H.264
+  Baseline encoder (no B-frames, ~4 Mbps, an IDR when the head unit needs one
+  and otherwise every 60 s, `KEY_LATENCY = 1` on API 30+, `KEY_PRIORITY = 0`),
+  paced before the encoder: by the head unit's `max_unacked` credit window
+  (`VideoPacer`), and by the frame rate limit and the changes in the picture
+  (`FrameSchedule`, set by `VideoTuning` in the Video debugging settings).
+  Each frame is composed by the GL compositor.
 - `compositor/`: EGL + GLES2 compositor that draws a z-ordered `LayerStack`
   into the encoder's input surface, on the encoder's draw thread. Layers are
   `SurfaceTexture`s created detached from GL, so a car app's surface exists

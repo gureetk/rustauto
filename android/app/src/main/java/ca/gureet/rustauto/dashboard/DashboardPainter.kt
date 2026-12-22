@@ -303,6 +303,7 @@ class DashboardPainter : CanvasLayer.Painter {
                     canvas.drawCircle(cx, cy, appIcon / 2f, fill)
                     drawIcon(canvas, Icon.MIC, cx, cy, appIcon * 0.55f, theme.onSurface)
                 }
+                Control.RESTART_PICTURE -> drawIcon(canvas, Icon.RESTART, cx, cy, layout.px(26f), theme.onSurface)
                 Control.EXIT -> drawIcon(canvas, Icon.EXIT, cx, cy, layout.px(26f), theme.onSurface)
                 Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER, Control.END_NAVIGATION -> continue
             }
@@ -718,6 +719,7 @@ class DashboardPainter : CanvasLayer.Painter {
         EXPAND("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", filled = false),
         SPLIT("M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM15 5v14", filled = false),
         EXIT("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9", filled = false),
+        RESTART("M20.8 5.6v4.8h-4.8M18.8 14.4a7.2 7.2 0 1 1 -1.7 -7.5L20.8 10.4", filled = false),
         APPS(
             "M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z" +
                 "M4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z",

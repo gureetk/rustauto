@@ -98,9 +98,11 @@ interface Scene {
             layers: LayerStack,
             onCarAppStatus: (String) -> Unit,
             onExitToCar: () -> Unit,
+            onRestartPicture: () -> Unit,
         ): Scene = when (choice) {
             VideoSourceChoice.TestPattern -> TestPatternScene(layers)
-            is VideoSourceChoice.CarApp -> SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar)
+            is VideoSourceChoice.CarApp ->
+                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture)
         }
     }
 }
@@ -181,6 +183,8 @@ class CarAppScene(
     private val layers: LayerStack,
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
+    /** The rail's Restart picture button: stop the video and start it again. */
+    private val onRestartPicture: () -> Unit,
     /** The app launcher picked another car app: the session should show it instead ([SwitchingScene]). */
     private val onSwitchApp: (VideoSourceChoice.CarApp) -> Unit = {},
 ) : Scene {
@@ -256,6 +260,8 @@ class CarAppScene(
     private val playerOpacity = HostSettings.playerOpacity(context) / 100f
     /** The rail's voice button: opt-in, and only with an assistant installed. */
     private val voiceButton = HostSettings.voiceButton(context) && VoiceAssistant.available(context)
+    /** Debugging: the rail's Restart picture button, when the setting is on. */
+    private val restartButton = HostSettings.restartButton(context)
     private var theme = CarTheme.of(isNight())
 
     init {
@@ -669,6 +675,7 @@ class CarAppScene(
             Control.PLAY_PAUSE -> media?.playPause()
             Control.NEXT -> media?.next()
             Control.VOICE -> VoiceAssistant.launch(context)
+            Control.RESTART_PICTURE -> onRestartPicture()
             Control.EXIT -> onExitToCar()
         }
     }
@@ -842,6 +849,7 @@ class CarAppScene(
             dpi = geom.dpi,
             portraitPlayer = portraitPlayer,
             voiceButton = voiceButton,
+            restartButton = restartButton,
             mode = mode,
             player = playerPosition,
             parts = navigation?.parts?.copy(end = templates.endAction != null) ?: OverlayParts(guidance = false),

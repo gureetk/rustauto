@@ -27,6 +27,13 @@ internal class Compositor(private val layers: LayerStack) {
     private val egl = EglCore()
     private val renderer: GlRenderer
     private val attached = LinkedHashSet<Layer>()
+
+    /** The layers as of the last [update], bottom first, and the ones in the last frame. */
+    private var stack: List<Layer> = emptyList()
+    private var drawnStack: List<Layer> = emptyList()
+
+    /** The last [update] failed, so there's no frame to draw. */
+    private var updateFailed = false
     private var released = false
 
     init {
@@ -47,18 +54,42 @@ internal class Compositor(private val layers: LayerStack) {
     }
 
     /**
-     * Draws one frame into [target] and posts it to the encoder with
-     * presentation time [ptsNanos]. Returns false if the frame couldn't be
-     * posted (the encoder's surface is gone).
+     * Takes in what's new on every layer. Returns whether the next frame
+     * would look different from the last one drawn. If something goes wrong,
+     * it returns true and [render] then returns false.
+     */
+    fun update(target: Target): Boolean {
+        return try {
+            updateFailed = false
+            egl.makeCurrent(target.eglSurface)
+            stack = syncLayers()
+            var changed = stack != drawnStack
+            // Every layer, even once one has changed: each has to take in its newest picture.
+            for (layer in stack) {
+                if (layer.update()) changed = true
+            }
+            changed
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "compositor update failed", e)
+            updateFailed = true
+            true
+        }
+    }
+
+    /**
+     * Draws one frame into [target], as the last [update] left the layers,
+     * and posts it to the encoder with presentation time [ptsNanos]. Returns
+     * false if the frame couldn't be posted (the encoder's surface is gone).
      */
     fun render(target: Target, ptsNanos: Long): Boolean {
+        if (updateFailed) return false
         return try {
             egl.makeCurrent(target.eglSurface)
-            val current = syncLayers()
             renderer.beginFrame(target.width, target.height)
-            for (layer in current) {
+            for (layer in stack) {
                 layer.draw(renderer)
             }
+            drawnStack = stack
             egl.setPresentationTime(target.eglSurface, ptsNanos)
             val ok = egl.swapBuffers(target.eglSurface)
             if (!ok) Log.e(TAG, "eglSwapBuffers failed: ${EglCore.eglErrorString()}")
@@ -79,6 +110,8 @@ internal class Compositor(private val layers: LayerStack) {
                 runCatching { layer.detach() }.onFailure { Log.w(TAG, "layer detach failed", it) }
             }
             attached.clear()
+            stack = emptyList()
+            drawnStack = emptyList()
             renderer.release()
         }.onFailure { Log.w(TAG, "compositor cleanup failed", it) }
         egl.release()

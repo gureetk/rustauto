@@ -366,6 +366,51 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         );
     }
 
+    // Restart picture: STOP, then START with a new session id, and the
+    // callbacks that make the app build a new encoder. The session stays up.
+    seen.clear();
+    host.restart_video().expect("restart the picture");
+    let (_, stop_msg, _) = hu.recv_av(CH_VIDEO);
+    assert!(matches!(stop_msg, AvMessage::StopIndication(_)));
+    let (_, start_msg, _) = hu.recv_av(CH_VIDEO);
+    let AvMessage::StartIndication(restarted) = start_msg else {
+        panic!("expected START_INDICATION after the restart, got {start_msg:?}");
+    };
+    assert_ne!(restarted.session, video_session);
+    wait_for_event(
+        &ev_rx,
+        &mut seen,
+        |ev| matches!(ev, RecordedEvent::VideoWindow(w) if *w == max_unacked),
+    );
+    let order: Vec<&RecordedEvent> = seen
+        .iter()
+        .filter(|ev| {
+            matches!(
+                ev,
+                RecordedEvent::VideoPaused
+                    | RecordedEvent::VideoStarted(_)
+                    | RecordedEvent::KeyframeNeeded
+                    | RecordedEvent::FrameRejected(_)
+                    | RecordedEvent::Closed(_)
+            )
+        })
+        .collect();
+    assert!(
+        matches!(
+            order.as_slice(),
+            [
+                RecordedEvent::VideoPaused,
+                RecordedEvent::VideoStarted(_),
+                RecordedEvent::KeyframeNeeded
+            ]
+        ),
+        "seen={seen:?}"
+    );
+    host.submit_video(codec_config, 0, true)
+        .expect("codec config of the new stream");
+    let (msg, _) = hu.recv_video_media(CH_VIDEO, restarted.session);
+    assert!(matches!(msg, AvMessage::MediaIndication { .. }));
+
     // Focus loss -> STOP_INDICATION + VideoPaused callback.
     hu.send_video_focus(CH_VIDEO, false, true);
     let (_, stop_msg, _) = hu.recv_av(CH_VIDEO);

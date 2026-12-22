@@ -569,25 +569,29 @@ impl SessionHost {
         timestamp_us: u64,
         codec_config: bool,
     ) -> Result<(), HostError> {
-        let sender = {
-            let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
-        let Some(sender) = sender else {
-            return Err(HostError::SessionClosed);
-        };
-        sender
-            .send(SessionInput::VideoFrame {
-                data,
-                timestamp_us,
-                codec_config,
-            })
-            .map_err(|_| HostError::SessionClosed)
+        self.send(SessionInput::VideoFrame {
+            data,
+            timestamp_us,
+            codec_config,
+        })
     }
 
     /// Asks the head unit to show its own screen (the rail's exit button).
     /// Ignored unless video is streaming. Non-blocking.
     pub fn exit_to_native(&self) -> Result<(), HostError> {
+        self.send(SessionInput::ExitToNative)
+    }
+
+    /// Stops the video stream and starts it again (the Restart picture
+    /// button). The events are [`HostEvents::on_video_paused`], then
+    /// [`HostEvents::on_video_started`] about half a second later. Ignored
+    /// unless video is streaming. Non-blocking.
+    pub fn restart_video(&self) -> Result<(), HostError> {
+        self.send(SessionInput::RestartVideo)
+    }
+
+    /// Hands `input` to the session through its [`CommandSender`].
+    fn send(&self, input: SessionInput) -> Result<(), HostError> {
         let sender = {
             let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
             guard.clone()
@@ -595,9 +599,7 @@ impl SessionHost {
         let Some(sender) = sender else {
             return Err(HostError::SessionClosed);
         };
-        sender
-            .send(SessionInput::ExitToNative)
-            .map_err(|_| HostError::SessionClosed)
+        sender.send(input).map_err(|_| HostError::SessionClosed)
     }
 
     /// Requests a graceful local shutdown (identical to `rustauto-desk`'s
