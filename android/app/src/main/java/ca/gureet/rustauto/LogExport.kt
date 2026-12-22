@@ -14,15 +14,17 @@ import java.time.format.DateTimeFormatter
  *
  * Android lets an app read its own log lines with `logcat -d`, but the log
  * buffer is shared and small, so lines from a failed car session are gone
- * within minutes. [saveSessionLog] therefore copies the buffer to a file each
- * time a session ends, keeping the last [MAX_SAVED] copies, and [share] puts
- * those copies and the current buffer into one text file for the share sheet.
+ * within minutes. [DriveLog] keeps every rustauto line in a file as it's
+ * logged, so a whole drive survives. [saveSessionLog] also copies the buffer
+ * (with the system's own lines) each time a session ends, keeping the last
+ * [MAX_SAVED] copies, and [buildExport] puts the drive log, those copies and
+ * the current buffer into one text file for the share sheet.
  */
 object LogExport {
     private const val TAG = "rustauto"
     private const val SAVED_DIR = "session-logs"
     private const val EXPORT_DIR = "logs"
-    private const val MAX_SAVED = 6
+    private const val MAX_SAVED = 3
     private const val MAX_LINES = "20000"
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
@@ -58,6 +60,11 @@ object LogExport {
             }.getOrNull()
             out.write("rustauto $version, Android ${android.os.Build.VERSION.RELEASE}\n")
             out.write("Last error: ${SessionStatusStore.snapshot().lastError ?: "none"}\n\n")
+            DriveLog.flush()
+            for (log in DriveLog.files(context)) {
+                out.write("\n##### ${log.name} (rustauto's own lines, oldest first)\n")
+                log.bufferedReader().use { it.copyTo(out) }
+            }
             val saved = File(context.filesDir, SAVED_DIR).listFiles()?.sortedBy { it.name }.orEmpty()
             for (log in saved) {
                 out.write("\n##### ${log.name}\n")

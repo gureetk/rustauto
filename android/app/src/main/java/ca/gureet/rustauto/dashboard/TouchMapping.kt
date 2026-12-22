@@ -13,6 +13,13 @@ enum class TouchMode {
 
     /** The whole video frame, margins included: touches scale to the frame and lose the margins. */
     FRAME,
+
+    /**
+     * The car's touches are already shown-area pixels, whatever touch screen
+     * size it reports: nothing is scaled. For a car whose taps land short of
+     * the finger, more so the further right and down.
+     */
+    PIXELS,
 }
 
 /**
@@ -72,7 +79,7 @@ class TouchMapping {
             TouchMode.AUTO -> touchWidth > 0 && touchHeight > 0 &&
                 touchWidth == frameWidth && touchHeight == frameHeight &&
                 (contentWidthPx != frameWidth || contentHeightPx != frameHeight)
-            TouchMode.SHOWN -> false
+            TouchMode.SHOWN, TouchMode.PIXELS -> false
             TouchMode.FRAME -> frameWidth > 0 && frameHeight > 0
         }
 
@@ -81,20 +88,18 @@ class TouchMapping {
      * it's scaled to the frame first (nothing to do when the touch screen is
      * the frame's size), then the left margin comes off.
      */
-    fun mapX(x: Int, toWidth: Int): Int =
-        if (touchesIncludeMargins) {
-            scale(scale(x, touchWidth, frameWidth) - contentLeft, contentWidthPx, toWidth)
-        } else {
-            scale(x, touchWidth, toWidth)
-        }
+    fun mapX(x: Int, toWidth: Int): Int = when {
+        mode == TouchMode.PIXELS -> scale(x, contentWidthPx, toWidth)
+        touchesIncludeMargins -> scale(scale(x, touchWidth, frameWidth) - contentLeft, contentWidthPx, toWidth)
+        else -> scale(x, touchWidth, toWidth)
+    }
 
     /** Maps a touch y to a [toHeight]-high visible area, as [mapX]. */
-    fun mapY(y: Int, toHeight: Int): Int =
-        if (touchesIncludeMargins) {
-            scale(scale(y, touchHeight, frameHeight) - contentTop, contentHeightPx, toHeight)
-        } else {
-            scale(y, touchHeight, toHeight)
-        }
+    fun mapY(y: Int, toHeight: Int): Int = when {
+        mode == TouchMode.PIXELS -> scale(y, contentHeightPx, toHeight)
+        touchesIncludeMargins -> scale(scale(y, touchHeight, frameHeight) - contentTop, contentHeightPx, toHeight)
+        else -> scale(y, touchHeight, toHeight)
+    }
 
     /** The button under the finger while it's down, drawn as pressed. */
     var pressed: Control? = null

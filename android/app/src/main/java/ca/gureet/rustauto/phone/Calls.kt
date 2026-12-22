@@ -79,8 +79,33 @@ object CallCenter {
         listeners -= listener
     }
 
+    /** The last call state logged, so each change is logged once. */
+    private var loggedState: CallState? = null
+    private var loggedControl: Boolean? = null
+
     internal fun changed() {
+        logStateChange(current)
         for (listener in listeners.toList()) listener()
+    }
+
+    /**
+     * Logs each call state change with the time, so a log can line a call
+     * up with the car screen. Never the number or the name.
+     */
+    private fun logStateChange(call: CallInfo?) {
+        val state = call?.state
+        val control = call?.fullControl
+        if (state == loggedState && control == loggedControl) return
+        when {
+            call == null -> Log.i(TAG, "phone: call ended")
+            else -> Log.i(
+                TAG,
+                "phone: call ${call.state.name.lowercase().replace('_', ' ')}, " +
+                    if (call.fullControl) "full control" else "answer and hang up only",
+            )
+        }
+        loggedState = state
+        loggedControl = control
     }
 
     fun answer(context: Context) {
@@ -199,13 +224,15 @@ class CarInCallService : InCallService() {
             else -> CallState.DIALING
         }
         val details = call.details
-        val name = details.callerDisplayName?.takeIf { it.isNotBlank() }
-            ?: if (Build.VERSION.SDK_INT >= 30) details.contactDisplayName?.takeIf { it.isNotBlank() } else null
+        // A SIP calling app may name the caller "user@host" or "Unknown
+        // Caller ID"; those aren't names, so the number shows instead.
+        val name = CallerNumber.realName(details.callerDisplayName)
+            ?: if (Build.VERSION.SDK_INT >= 30) CallerNumber.realName(details.contactDisplayName) else null
         @Suppress("DEPRECATION")
         val muted = callAudioState?.isMuted == true
         return CallInfo(
             state = state,
-            number = details.handle?.schemeSpecificPart?.takeIf { it.isNotBlank() },
+            number = CallerNumber.of(details.handle?.schemeSpecificPart),
             name = name,
             connectedAt = connectedAt[call],
             muted = muted,
@@ -249,7 +276,7 @@ class CallStateWatcher(private val context: Context) {
     private val listener = object : PhoneStateListener(context.mainExecutor) {
         @Deprecated("The replacement doesn't give the number")
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-            phoneNumber?.takeIf { it.isNotBlank() }?.let { number = it }
+            CallerNumber.of(phoneNumber)?.let { number = it }
             CallCenter.fallback = when (state) {
                 TelephonyManager.CALL_STATE_RINGING -> CallInfo(CallState.RINGING, number, null, null, muted = false, fullControl = false)
                 TelephonyManager.CALL_STATE_OFFHOOK -> CallInfo(

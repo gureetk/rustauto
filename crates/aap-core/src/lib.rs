@@ -25,4 +25,5 @@ pub mod session;
 pub mod tls;
 pub mod transport;
 pub mod video;
+pub mod video_stats;
 pub mod writer;

@@ -228,9 +228,12 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
   scales them from the head unit's touch screen size (from service
   discovery) to the visible area, or, when the touch screen is exactly the
-  video frame's size, shifts them by the margins. The phone's settings have
-  a Touch debugging section that forces either reading (Shown area or Full
-  video resolution) from the next touch, and can mark each touch on the car
+  video frame's size, shifts them by the margins. A head unit can list more
+  than one touch screen; the first one not marked secondary is used, and
+  each is logged. The phone's settings have a Touch debugging section that
+  forces a reading (Shown area, Full video resolution, or Car's own pixels,
+  which uses the car's coordinates unscaled for a car that reports a bigger
+  touch screen than it sends) from the next touch, and can mark each touch on the car
   screen (`TouchMarker`, its own layer at `Z_DEBUG`) with the car's raw
   coordinates and where they landed; each press is logged as
   `touch: car x,y -> x,y (mode: reading)`. A tap is a press and a release on

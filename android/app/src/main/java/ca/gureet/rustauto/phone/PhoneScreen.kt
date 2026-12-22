@@ -5,7 +5,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.format.DateUtils
-import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
 import ca.gureet.rustauto.theme.CarTheme
@@ -129,7 +128,6 @@ class PhoneScreen(
         val now = call
         if (now != null && previous == null) {
             callKeypad = false
-            Log.i(TAG, "phone: call ${now.state.name.lowercase()}, ${if (now.fullControl) "full control" else "answer and hang up only"}")
             if (!isOpen) {
                 isOpen = true
                 openedForCall = true
@@ -137,7 +135,6 @@ class PhoneScreen(
                 onOpenChanged(true)
             }
         } else if (now == null && previous != null) {
-            Log.i(TAG, "phone: call ended")
             book.refresh()
             if (openedForCall && isOpen) {
                 close()
@@ -246,7 +243,8 @@ class PhoneScreen(
         painter.show(
             when {
                 c != null -> {
-                    val name = c.name ?: book.nameFor(c.number)
+                    // The phone's own contact first: a calling app's name may only be a stand-in.
+                    val name = book.nameFor(c.number) ?: c.name
                     frame.copy(
                         callTitle = name ?: c.number ?: "Unknown caller",
                         callSubtitle = callStatus(c, showNumber = name != null),
@@ -256,7 +254,7 @@ class PhoneScreen(
                 }
                 tab == PhoneTab.RECENTS -> frame.copy(
                     rows = book.recents.map { r ->
-                        val name = r.name ?: book.nameFor(r.number)
+                        val name = book.nameFor(r.number) ?: r.name
                         val who = name ?: r.number
                         PhoneRow(
                             title = if (r.count > 1) "$who (${r.count})" else who,
@@ -293,7 +291,6 @@ class PhoneScreen(
     private fun inside(r: PixelRect, x: Int, y: Int) = x >= r.left && x < r.right && y >= r.top && y < r.bottom
 
     private companion object {
-        const val TAG = "rustauto"
         const val MAX_TYPED = 32
         val KIND_LABELS = mapOf(CallKind.INCOMING to "Incoming", CallKind.OUTGOING to "Outgoing", CallKind.MISSED to "Missed")
     }

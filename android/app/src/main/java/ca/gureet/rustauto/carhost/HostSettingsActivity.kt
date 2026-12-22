@@ -195,6 +195,7 @@ class HostSettingsActivity : AppCompatActivity() {
             TouchMode.AUTO to R.string.host_settings_touch_auto,
             TouchMode.SHOWN to R.string.host_settings_touch_shown,
             TouchMode.FRAME to R.string.host_settings_touch_frame,
+            TouchMode.PIXELS to R.string.host_settings_touch_pixels,
         )
         for ((mode, label) in choices) {
             group.addView(option(getString(label), checked = mode == current, enabled = true) {

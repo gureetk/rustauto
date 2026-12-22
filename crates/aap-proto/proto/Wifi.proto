@@ -428,11 +428,25 @@ message TouchConfig
     required uint32 height = 2;
 }
 
+// One touch screen in Android Auto's InputSourceService (recovered in
+// aa-proxy-rs). type is TouchScreenType: 1 capacitive, 2 resistive,
+// 3 infrared.
+message TouchScreenConfig
+{
+    required uint32 width = 1;
+    required uint32 height = 2;
+    optional int32 type = 3;
+    optional bool is_secondary = 4;
+}
+
 message InputChannel
 {
     repeated uint32 supported_keycodes = 1;
-    optional TouchConfig touch_screen_config = 2;
-    optional TouchConfig touch_pad_config = 3;
+    // Both lists are repeated in Android Auto: a car can list more than one
+    // touch screen. Read as single fields, protobuf merged them and kept the
+    // last one's size.
+    repeated TouchScreenConfig touch_screen_config = 2;
+    repeated TouchConfig touch_pad_config = 3;
 }
 
 message AVInputChannel

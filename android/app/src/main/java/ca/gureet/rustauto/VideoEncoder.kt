@@ -52,6 +52,9 @@ class VideoEncoder(
     private val pendingSyncFrame = AtomicBoolean(false)
     private val totalFramesSubmitted = java.util.concurrent.atomic.AtomicLong(0L)
 
+    /** Frames drawn into the encoder since the last stats line ([runDrainLoop]). */
+    private val framesDrawn = java.util.concurrent.atomic.AtomicInteger(0)
+
     private val controlThread: Thread = Thread(
         { runControlAndDrawLoop() },
         "rustauto-video-draw",
@@ -187,6 +190,7 @@ class VideoEncoder(
                     active = null
                     continue
                 }
+                framesDrawn.incrementAndGet()
 
                 val frameIntervalNanos = 1_000_000_000L / current.config.fps.coerceAtLeast(1)
                 nextFrameDueNanos = if (
@@ -359,7 +363,37 @@ class VideoEncoder(
         // lacks them. The DHU needs the parameter sets in the stream with the
         // IDR; a separate codec-config message alone left it unable to decode.
         var lastCodecConfig: ByteArray? = null
+        // One line every STATS_INTERVAL_NANOS: frames drawn, encoded and sent,
+        // how long a frame takes from drawing to the car, and how long the
+        // phone waited for the car's go-ahead. Lag inside the phone shows here.
+        var statsStart = System.nanoTime()
+        var encoded = 0
+        var sent = 0
+        var latencySumUs = 0L
+        var latencyMaxUs = 0L
+        var waitedNanos = 0L
+        framesDrawn.set(0)
         while (!stopFlag.get() && !pacer.isClosed()) {
+            val statsNow = System.nanoTime()
+            if (statsNow - statsStart >= STATS_INTERVAL_NANOS && pacer.isStreaming()) {
+                val secs = (statsNow - statsStart) / 1e9
+                val latency = if (sent > 0) {
+                    "; drawing to sending %d ms on average, slowest %d ms".format(latencySumUs / sent / 1000, latencyMaxUs / 1000)
+                } else {
+                    ""
+                }
+                Log.i(
+                    TAG,
+                    "video out: drew ${framesDrawn.getAndSet(0)} frames, the encoder gave $encoded and $sent went to the car " +
+                        "in %.1f s%s; %d ms waiting for the car".format(secs, latency, waitedNanos / 1_000_000),
+                )
+                statsStart = statsNow
+                encoded = 0
+                sent = 0
+                latencySumUs = 0L
+                latencyMaxUs = 0L
+                waitedNanos = 0L
+            }
             val outIndex = try {
                 codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
             } catch (err: Throwable) {
@@ -389,9 +423,11 @@ class VideoEncoder(
                 val buffer = codec.getOutputBuffer(outIndex) ?: continue
                 val isCodecConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
                 val ptsUs = if (isCodecConfig) 0L else info.presentationTimeUs.coerceAtLeast(0L)
+                if (!isCodecConfig) encoded++
 
                 // Never drop an encoded buffer while streaming: wait until the head
                 // unit's credit window has room before submitting to Rust.
+                val waitStart = System.nanoTime()
                 var permitted = false
                 while (!stopFlag.get() && !pacer.isClosed()) {
                     when (pacer.awaitSubmitPermit(isCodecConfig, 50L) { stopFlag.get() }) {
@@ -403,6 +439,7 @@ class VideoEncoder(
                         VideoPacer.SubmitPermit.STOPPED -> break
                     }
                 }
+                waitedNanos += System.nanoTime() - waitStart
                 if (!permitted) {
                     continue
                 }
@@ -443,8 +480,14 @@ class VideoEncoder(
                     break
                 }
                 if (!isCodecConfig) {
-                    val sent = totalFramesSubmitted.incrementAndGet()
-                    onFrameSubmitted(sent)
+                    sent++
+                    // The pts is the draw time (Compositor.render), on System.nanoTime's clock.
+                    val latencyUs = System.nanoTime() / 1000 - ptsUs
+                    if (latencyUs in 0..MAX_PLAUSIBLE_LATENCY_US) {
+                        latencySumUs += latencyUs
+                        latencyMaxUs = maxOf(latencyMaxUs, latencyUs)
+                    }
+                    onFrameSubmitted(totalFramesSubmitted.incrementAndGet())
                 }
             } finally {
                 try { codec.releaseOutputBuffer(outIndex, false) } catch (_: Throwable) {}
@@ -486,5 +529,7 @@ class VideoEncoder(
         // periodic keyframes only add a large frame to push over USB.
         private const val KEY_I_FRAME_INTERVAL_SECS = 60
         private const val DEQUEUE_TIMEOUT_US = 10_000L
+        private const val STATS_INTERVAL_NANOS = 10_000_000_000L
+        private const val MAX_PLAUSIBLE_LATENCY_US = 60_000_000L
     }
 }
