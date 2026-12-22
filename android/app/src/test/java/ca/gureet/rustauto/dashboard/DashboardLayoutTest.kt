@@ -499,27 +499,27 @@ class TouchMappingTest {
 
     @Test
     fun theCarsOwnPixelsAreUsedAsTheyAre() {
-        // A car that reports a 1920x720 touch screen but sends shown-area
-        // pixels: read as the shown area, a tap at the bottom right lands
-        // well up and to the left of the finger.
+        // A head unit that reports an 1800x750 touch screen but sends
+        // shown-area pixels: read as the shown area, a tap at the bottom right
+        // lands well up and to the left of the finger.
         val touch = TouchMapping().apply {
-            touchWidth = 1920
-            touchHeight = 720
-            setVideoFrame(1280, 720, 44, 120, 1192, 480)
+            touchWidth = 1800
+            touchHeight = 750
+            setVideoFrame(1280, 720, 40, 110, 1200, 500)
             mode = TouchMode.SHOWN
         }
-        assertEquals(740, touch.mapX(1192, 1192))
-        assertEquals(320, touch.mapY(480, 480))
+        assertEquals(800, touch.mapX(1200, 1200))
+        assertEquals(333, touch.mapY(500, 500))
 
         touch.mode = TouchMode.PIXELS
         assertFalse(touch.touchesIncludeMargins)
-        assertEquals(1192, touch.mapX(1192, 1192))
-        assertEquals(480, touch.mapY(480, 480))
-        assertEquals(0, touch.mapX(0, 1192))
-        assertEquals(37, touch.mapY(37, 480))
+        assertEquals(1200, touch.mapX(1200, 1200))
+        assertEquals(500, touch.mapY(500, 500))
+        assertEquals(0, touch.mapX(0, 1200))
+        assertEquals(37, touch.mapY(37, 500))
         // Drawn at another size (not the car's), the shown area still scales.
-        assertEquals(298, touch.mapX(596, 596))
-        assertEquals(120, touch.mapY(240, 240))
+        assertEquals(300, touch.mapX(600, 600))
+        assertEquals(125, touch.mapY(250, 250))
     }
 
     @Test
