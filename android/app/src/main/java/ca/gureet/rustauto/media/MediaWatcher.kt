@@ -4,7 +4,6 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -23,8 +22,8 @@ import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.messages.MessageSettings
 import ca.gureet.rustauto.messages.MessagingReader
 import ca.gureet.rustauto.messages.NotificationFeed
-import kotlin.math.max
-import kotlin.math.roundToInt
+import ca.gureet.rustauto.theme.AppDetails
+import ca.gureet.rustauto.theme.fitWithin
 
 /** What's playing on the phone, for the car screen's player. */
 data class NowPlaying(
@@ -107,6 +106,7 @@ object MediaAccess {
  */
 class MediaWatcher(
     private val context: Context,
+    private val apps: AppDetails,
     private val onChange: (NowPlaying?) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -240,7 +240,7 @@ class MediaWatcher(
             durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0) ?: 0L,
         )
         return NowPlaying(
-            appLabel = appLabel(c.packageName),
+            appLabel = apps.label(c.packageName),
             packageName = c.packageName,
             title = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
             artist = text(
@@ -268,28 +268,10 @@ class MediaWatcher(
     }
 
     private fun scaled(bitmap: Bitmap): Bitmap? = try {
-        val longest = max(bitmap.width, bitmap.height)
-        if (longest <= ART_MAX_PX) {
-            bitmap
-        } else {
-            val ratio = ART_MAX_PX.toFloat() / longest
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
-                (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
-                true,
-            )
-        }
+        bitmap.fitWithin(ART_MAX_PX)
     } catch (e: RuntimeException) {
         Log.w(TAG, "album art unusable", e)
         null
-    }
-
-    private fun appLabel(packageName: String): String = try {
-        val pm = context.packageManager
-        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
-    } catch (e: PackageManager.NameNotFoundException) {
-        packageName
     }
 
     companion object {

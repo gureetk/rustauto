@@ -53,7 +53,7 @@ data class PhoneLayout(
     fun px(dp: Float): Float = dp * unit
 
     fun hit(x: Int, y: Int): PhoneTarget? = hits.firstOrNull { h ->
-        inside(h.rect, x, y) && (h.target !is PhoneTarget.Row || list == null || inside(list, x, y))
+        h.rect.contains(x, y) && (h.target !is PhoneTarget.Row || list == null || list.contains(x, y))
     }?.target
 
     /** The list's rows at least partly on screen, by index. */
@@ -181,7 +181,5 @@ data class PhoneLayout(
             }
             return number
         }
-
-        private fun inside(r: PixelRect, x: Int, y: Int) = x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 }

@@ -1,12 +1,11 @@
 package ca.gureet.rustauto.phone
 
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.Path
 import androidx.core.graphics.PathParser
+import ca.gureet.rustauto.theme.CarIcon
 
 /** The phone's glyphs: Material Symbols' 24x24 paths (Apache 2.0), drawn filled. */
-enum class PhoneIcon(data: String) {
+enum class PhoneIcon(data: String) : CarIcon {
     CALL(
         "M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20" +
             "c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z",
@@ -42,20 +41,9 @@ enum class PhoneIcon(data: String) {
     ),
     ;
 
-    val path: Path = PathParser.createPathFromPathData(data)
-
-    /** Draws the glyph [size] pixels across, centred on ([cx], [cy]), with [paint] (set its colour first). */
-    fun draw(canvas: Canvas, cx: Float, cy: Float, size: Float, paint: Paint) {
-        canvas.save()
-        canvas.translate(cx - size / 2f, cy - size / 2f)
-        canvas.scale(size / UNITS, size / UNITS)
-        canvas.drawPath(path, paint)
-        canvas.restore()
-    }
+    override val path: Path = PathParser.createPathFromPathData(data)
 
     companion object {
-        private const val UNITS = 24f
-
         /** Answer and dial, and decline and hang up: the colours every phone uses. */
         val GREEN = 0xFF1E8E3E.toInt()
         val RED = 0xFFD93025.toInt()

@@ -1,6 +1,9 @@
 package ca.gureet.rustauto.compositor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoGeometryTest {
@@ -56,5 +59,26 @@ class VideoGeometryTest {
     fun absurdDpiIsClamped() {
         assertEquals(640, VideoGeometry.fromHeadUnit(800, 480, 0, 0, 100_000).dpi)
         assertEquals(60, VideoGeometry.fromHeadUnit(800, 480, 0, 0, 1).dpi)
+    }
+
+    @Test
+    fun rectanglesTakeTheirLeftAndTopEdgesOnly() {
+        val r = PixelRect(10, 20, 30, 40)
+        assertTrue(r.contains(10, 20))
+        assertTrue(r.contains(39, 59))
+        assertFalse(r.contains(40, 59))
+        assertFalse(r.contains(39, 60))
+        assertTrue(r.contains(44, 15, slop = 5))
+        assertFalse(r.contains(45, 15, slop = 5))
+        assertFalse(PixelRect(10, 20, 0, 40).contains(10, 20, slop = 5))
+    }
+
+    @Test
+    fun theNearestCentreWins() {
+        val rects = listOf(PixelRect(0, 0, 10, 10), PixelRect(12, 0, 10, 10))
+        fun at(x: Int) = PixelRect.nearest(rects, x, 5, slop = 8) { it }
+        assertEquals(rects[0], at(10))
+        assertEquals(rects[1], at(13))
+        assertNull(at(40))
     }
 }

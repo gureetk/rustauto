@@ -77,9 +77,6 @@ open class SurfaceLayer(
     @Volatile
     var pivotY: Int = 0
 
-    /** Frames the producer has posted so far. */
-    val framesProduced: Long get() = frames.get()
-
     init {
         surfaceTexture.setDefaultBufferSize(bufferWidth, bufferHeight)
         // Null handler: runs on the creating thread's looper, or the main one.

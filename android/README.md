@@ -435,9 +435,7 @@ Background in
      in; Now Playing is on the album art; closing fades it out.
    - Turn the phone's animations off (Developer options, Animator duration
      scale: off): every transition becomes a short fade.
-4. Logs: `adb logcat -s rustauto rustauto-carhost`. `dashboard: first
-   paint … ms`, `dashboard: … paints, slowest … ms` and `media screen: …
-   paints, slowest … ms` show the paint cost on the phone.
+4. Logs: `adb logcat -s rustauto rustauto-carhost`.
 
 ## Architecture notes
 
@@ -476,8 +474,10 @@ Background in
   (`MediaAppCheck`).
 - `mediascreen/`: the music app full screen. `MediaScreen` keeps the
   driver's place (view, tab, folders, search) and turns taps into calls to
-  the app; `MediaLayout` places everything in dp; `MediaPainter` draws it;
-  `MediaTouch` turns fingers into taps and scrolling.
+  the app; `MediaLayout` places everything in dp; `MediaPainter` draws it.
+- `theme/`: what the screens share: colours, motion, cards, icons and text
+  (`Icons`, `Drawing`), other apps' names and icons (`AppDetails`), and one
+  finger's taps, scrolling and flings on a list (`ListTouch`).
 - `overlay/`: the turn cards. `OverlayLayout` places them in dp for the head
   unit's dpi and works out the clear area; `TurnCardPainter` draws them;
   `NavFormat` formats distances and times.

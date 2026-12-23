@@ -13,6 +13,8 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.projection.SceneScreen
+import ca.gureet.rustauto.theme.AppDetails
 import ca.gureet.rustauto.theme.CarTheme
 import kotlin.math.roundToInt
 
@@ -37,15 +39,16 @@ import kotlin.math.roundToInt
  */
 class MessageScreen(
     private val context: Context,
+    private val apps: AppDetails,
     /** Hands what to draw to the banner's and the panel's painters ([MessagePainter.show]). */
     private val paint: (MessageFrame?) -> Unit,
     /** Something changed; [relayout] is true when the banner or the panel came or went. */
     private val onChanged: (relayout: Boolean) -> Unit,
     /** The panel is opening: close whatever it replaces (the media screen). */
     private val onOpening: () -> Unit,
-) : NotificationFeed.Watcher {
+) : NotificationFeed.Watcher, SceneScreen {
     private val main = Handler(Looper.getMainLooper())
-    private val reader = MessagingReader(context)
+    private val reader = MessagingReader(context, apps)
     private val inbox = MessageInbox()
     private val reads = HashMap<String, ReadConversation>()
     private var speaker: MessageSpeaker? = null
@@ -126,9 +129,6 @@ class MessageScreen(
     /** A banner is showing in the music player's place (the player shrinks beside it). */
     val bannerShowing: Boolean get() = view == null && bannerKey != null && bannerLayout != null
 
-    /** The banner or the panel is showing. */
-    val showing: Boolean get() = view != null || (bannerKey != null && bannerLayout != null)
-
     /** Unread conversations, for the rail's badge. */
     val unreadCount: Int get() = inbox.unread.size
 
@@ -146,7 +146,7 @@ class MessageScreen(
             ?: MessageSettings.seenApps(context).singleOrNull()
 
     /** Day or night colours, set by the scene before it renders. */
-    var theme: CarTheme = CarTheme.NIGHT
+    override var theme: CarTheme = CarTheme.NIGHT
 
     /** What the panel takes from the map (for the car app's visible area), or null while it's closed. */
     val covered: PixelRect? get() = panelLayout?.covered
@@ -169,7 +169,7 @@ class MessageScreen(
         }
     }
 
-    fun stop() {
+    override fun stop() {
         (view as? MessageView.Sending)?.let { if (!sent && !sendFailed) send(it) }
         started = false
         NotificationFeed.unwatch(this)
@@ -551,7 +551,7 @@ class MessageScreen(
     // ------------------------------------------------------------------ touch
 
     /** A finger went down at ([x], [y]). Returns false if it's not on the banner or the panel. */
-    fun press(x: Int, y: Int): Boolean {
+    override fun press(x: Int, y: Int, timeMs: Long): Boolean {
         val slop = slop()
         val shown = bannerKey?.takeIf { view == null }
         val onBanner = bannerLayout?.takeIf { shown != null }?.hitTest(x, y, slop)
@@ -576,7 +576,7 @@ class MessageScreen(
     }
 
     /** The finger that [press] took moved or came up. */
-    fun onTouch(action: Int, x: Int, y: Int) {
+    override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val down = pressed ?: return
         val here = if (pressedBanner) bannerLayout?.hitTest(x, y, slop()) else panelLayout?.hitTest(x, y, slop())
         when (action) {
@@ -593,7 +593,7 @@ class MessageScreen(
         }
     }
 
-    fun cancel() {
+    override fun cancel() {
         if (pressed == null) return
         pressed = null
         render()
@@ -607,7 +607,7 @@ class MessageScreen(
     // ------------------------------------------------------------------ drawing
 
     /** Hands the painter what to draw now. */
-    fun render() {
+    override fun render() {
         if (!started) return
         val speaking = speaker?.speaking
         val now = SystemClock.uptimeMillis()
@@ -660,7 +660,7 @@ class MessageScreen(
             group = c.group,
             bubbles = unread.takeLast(MAX_BUBBLES).map { BubbleItem(it.sender, it.text, timeLabel(it.timeMs)) },
             avatar = read.avatar,
-            appIcon = reader.appIcon(c.packageName),
+            appIcon = apps.badge(c.packageName),
             read = inbox.unread.none { it.key == c.key },
         )
     }
@@ -675,7 +675,7 @@ class MessageScreen(
             time = (c.newestUnreadMs ?: last?.timeMs)?.let { timeLabel(it) }.orEmpty(),
             count = if (inbox.isUnread(c.key)) c.unread.size else 0,
             avatar = read?.avatar,
-            appIcon = reader.appIcon(c.packageName),
+            appIcon = apps.badge(c.packageName),
         )
     }
 

@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
@@ -18,7 +17,6 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
-import androidx.core.graphics.PathParser
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.media.PlaybackPosition
@@ -27,7 +25,12 @@ import ca.gureet.rustauto.template.TextMeasure
 import ca.gureet.rustauto.theme.ArtBackdrop
 import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.CardMotion
+import ca.gureet.rustauto.theme.Glyph
+import ca.gureet.rustauto.theme.IconPainter
 import ca.gureet.rustauto.theme.WidgetCards
+import ca.gureet.rustauto.theme.baselineIn
+import ca.gureet.rustauto.theme.drawTextLine
+import ca.gureet.rustauto.theme.toRectF
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
@@ -67,7 +70,7 @@ class MediaPainter : CanvasLayer.Painter {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val icons = IconPainter()
     private val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
     private val rect = RectF()
@@ -89,9 +92,6 @@ class MediaPainter : CanvasLayer.Painter {
             measurePaint.measureText(value)
         }
     }
-
-    private var paints = 0
-    private var slowestNanos = 0L
 
     /** Sets what to paint next, or null for nothing. Any thread. */
     fun show(next: MediaFrame?) {
@@ -138,7 +138,6 @@ class MediaPainter : CanvasLayer.Painter {
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
-        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (current != null) {
             lastLayout = current.layout
@@ -150,17 +149,11 @@ class MediaPainter : CanvasLayer.Painter {
             }
         }
         painted.set(current)
-        val nanos = SystemClock.elapsedRealtimeNanos() - start
-        slowestNanos = max(slowestNanos, nanos)
-        if (++paints % PAINTS_PER_LOG == 0) {
-            Log.i(TAG, "media screen: $PAINTS_PER_LOG paints, slowest ${"%.1f".format(slowestNanos / 1_000_000f)} ms")
-            slowestNanos = 0L
-        }
     }
 
     private fun paintFrame(canvas: Canvas, f: MediaFrame) {
         val l = f.layout
-        val card = rectOf(l.area)
+        val card = l.area.toRectF()
         val corner = l.px(CORNER_DP)
         val unit = l.px(1f)
         val playing = f.model.playback
@@ -201,7 +194,7 @@ class MediaPainter : CanvasLayer.Painter {
                 MediaTarget.Queue -> Glyph.QUEUE
                 else -> continue
             }
-            val r = rectOf(button.rect)
+            val r = button.rect.toRectF()
             val radius = min(r.width(), r.height()) / 2f
             if (button.target != MediaTarget.Back) {
                 fill.color = c.tonal
@@ -211,11 +204,11 @@ class MediaPainter : CanvasLayer.Painter {
                 fill.color = c.pressed
                 canvas.drawCircle(r.centerX(), r.centerY(), radius, fill)
             }
-            drawGlyph(canvas, glyph, r.centerX(), r.centerY(), l.px(24f), c.on)
+            icons.draw(canvas, glyph, r.centerX(), r.centerY(), l.px(24f), c.on)
         }
 
         l.chip?.let { chip ->
-            val r = rectOf(chip)
+            val r = chip.toRectF()
             val switchable = m.apps.size > 1
             val radius = r.height() / 2f
             if (switchable) {
@@ -234,9 +227,9 @@ class MediaPainter : CanvasLayer.Painter {
             text.typeface = medium
             text.textSize = l.px(MediaLayout.HEADER_TEXT_DP)
             text.color = c.on
-            drawLine(canvas, m.app?.label.orEmpty(), textLeft, r.right - l.px(14f) - chevron, r.top, r.height(), center = false)
+            canvas.drawTextLine(text, m.app?.label.orEmpty(), textLeft, r.right - l.px(14f) - chevron, r.top, r.height(), center = false)
             if (switchable) {
-                drawGlyph(canvas, Glyph.CHEVRON_DOWN, r.right - l.px(14f) - l.px(MediaLayout.CHEVRON_DP) / 2f, r.centerY(), l.px(MediaLayout.CHEVRON_DP), c.variant)
+                icons.draw(canvas, Glyph.CHEVRON_DOWN, r.right - l.px(14f) - l.px(MediaLayout.CHEVRON_DP) / 2f, r.centerY(), l.px(MediaLayout.CHEVRON_DP), c.variant)
             }
         }
 
@@ -246,11 +239,11 @@ class MediaPainter : CanvasLayer.Painter {
             text.typeface = medium
             text.textSize = l.px(MediaLayout.HEADER_TEXT_DP)
             text.color = c.on
-            drawLine(canvas, titleText, title.left.toFloat(), title.right.toFloat(), title.top.toFloat(), title.height.toFloat(), center = false)
+            canvas.drawTextLine(text, titleText, title.left.toFloat(), title.right.toFloat(), title.top.toFloat(), title.height.toFloat(), center = false)
         }
 
         l.searchBox?.let { box ->
-            val r = rectOf(box)
+            val r = box.toRectF()
             val radius = r.height() / 2f
             fill.color = c.tonal
             canvas.drawRoundRect(r, radius, radius, fill)
@@ -259,16 +252,16 @@ class MediaPainter : CanvasLayer.Painter {
                 canvas.drawRoundRect(r, radius, radius, fill)
             }
             val glyph = l.px(22f)
-            drawGlyph(canvas, Glyph.SEARCH, r.left + l.px(14f) + glyph / 2f, r.centerY(), glyph, c.variant)
+            icons.draw(canvas, Glyph.SEARCH, r.left + l.px(14f) + glyph / 2f, r.centerY(), glyph, c.variant)
             val left = r.left + l.px(14f) + glyph + l.px(10f)
             text.typeface = Typeface.DEFAULT
             text.textSize = l.px(18f)
             if (m.query.isEmpty()) {
                 text.color = c.variant
-                drawLine(canvas, "Search ${m.app?.label.orEmpty()}".trim(), left, r.right - l.px(16f), r.top, r.height(), center = false)
+                canvas.drawTextLine(text, "Search ${m.app?.label.orEmpty()}".trim(), left, r.right - l.px(16f), r.top, r.height(), center = false)
             } else {
                 text.color = c.on
-                drawLine(canvas, m.query, left, r.right - l.px(20f), r.top, r.height(), center = false)
+                canvas.drawTextLine(text, m.query, left, r.right - l.px(20f), r.top, r.height(), center = false)
             }
             if (m.keyboard) {
                 // A caret after the text.
@@ -283,7 +276,7 @@ class MediaPainter : CanvasLayer.Painter {
         val l = f.layout
         val tab = f.model.tabs.getOrNull(slot.index) ?: return
         val selected = slot.index == f.model.tab
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val radius = r.height() / 2f
         if (selected) {
             fill.color = c.tonal
@@ -301,7 +294,7 @@ class MediaPainter : CanvasLayer.Painter {
         val iconSize = l.px(MediaLayout.TAB_ICON_DP)
         val bitmap = if (slot.icon) art(tab.icon) else null
         if (bitmap == null) {
-            drawLine(canvas, tab.title, r.left + l.px(8f), r.right - l.px(8f), r.top, r.height(), center = true)
+            canvas.drawTextLine(text, tab.title, r.left + l.px(8f), r.right - l.px(8f), r.top, r.height(), center = true)
             return
         }
         // Icon and title centred together.
@@ -310,13 +303,13 @@ class MediaPainter : CanvasLayer.Painter {
         val total = iconSize + l.px(8f) + text.measureText(shown)
         val left = r.centerX() - total / 2f
         drawTinted(canvas, bitmap, RectF(left, r.centerY() - iconSize / 2f, left + iconSize, r.centerY() + iconSize / 2f), colour)
-        canvas.drawText(shown, left + iconSize + l.px(8f), baseline(r.top, r.height()), text)
+        canvas.drawText(shown, left + iconSize + l.px(8f), text.baselineIn(r.top, r.height()), text)
     }
 
     private fun drawCells(canvas: Canvas, f: MediaFrame, area: PixelRect) {
         val l = f.layout
         canvas.save()
-        canvas.clipRect(rectOf(area))
+        canvas.clipRect(area.toRectF())
         for ((i, cell) in l.cells.withIndex()) {
             when (cell.kind) {
                 CellKind.GROUP -> drawGroup(canvas, l, cell)
@@ -344,14 +337,14 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = medium
         text.textSize = l.px(MediaLayout.GROUP_TEXT_DP)
         text.color = c.variant
-        val r = rectOf(cell.rect)
-        drawLine(canvas, cell.title, r.left + l.px(8f), r.right, r.top + l.px(8f), r.height() - l.px(8f), center = false)
+        val r = cell.rect.toRectF()
+        canvas.drawTextLine(text, cell.title, r.left + l.px(8f), r.right, r.top + l.px(8f), r.height() - l.px(8f), center = false)
     }
 
     private fun drawRow(canvas: Canvas, f: MediaFrame, cell: MediaCell, divider: Boolean) {
         val l = f.layout
         val item = cell.item ?: return
-        val r = rectOf(cell.rect)
+        val r = cell.rect.toRectF()
         if (f.pressed == cell.target) {
             fill.color = c.tonal
             canvas.drawRoundRect(r, l.px(16f), l.px(16f), fill)
@@ -375,19 +368,19 @@ class MediaPainter : CanvasLayer.Painter {
         var right = r.right - pad
         val glyph = l.px(22f)
         if (item.browsable) {
-            drawGlyph(canvas, Glyph.CHEVRON, right - glyph / 2f, r.centerY(), glyph, c.variant)
+            icons.draw(canvas, Glyph.CHEVRON, right - glyph / 2f, r.centerY(), glyph, c.variant)
             right -= glyph + l.px(8f)
         }
         if (cell.current) {
-            drawGlyph(canvas, Glyph.EQUALIZER, right - glyph / 2f, r.centerY(), glyph, c.on)
+            icons.draw(canvas, Glyph.EQUALIZER, right - glyph / 2f, r.centerY(), glyph, c.on)
             right -= glyph + l.px(8f)
         }
         if (item.downloaded) {
-            drawGlyph(canvas, Glyph.DOWNLOADED, right - glyph / 2f, r.centerY(), l.px(20f), c.variant)
+            icons.draw(canvas, Glyph.DOWNLOADED, right - glyph / 2f, r.centerY(), l.px(20f), c.variant)
             right -= glyph + l.px(8f)
         }
         if (item.played) {
-            drawGlyph(canvas, Glyph.CHECK, right - glyph / 2f, r.centerY(), l.px(20f), c.variant)
+            icons.draw(canvas, Glyph.CHECK, right - glyph / 2f, r.centerY(), l.px(20f), c.variant)
             right -= glyph + l.px(8f)
         }
 
@@ -398,14 +391,14 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = if (cell.current) semibold else medium
         text.textSize = l.px(MediaLayout.ROW_TITLE_DP)
         text.color = c.on
-        drawLine(canvas, cell.title, left, right, top, titleLine, center = false)
+        canvas.drawTextLine(text, cell.title, left, right, top, titleLine, center = false)
         if (subtitleLine > 0f) {
             var textLeft = left
             if (item.explicit) textLeft += drawExplicit(canvas, l, textLeft, top + titleLine, subtitleLine)
             text.typeface = Typeface.DEFAULT
             text.textSize = l.px(MediaLayout.ROW_TEXT_DP)
             text.color = c.variant
-            drawLine(canvas, cell.subtitle, textLeft, right, top + titleLine, subtitleLine, center = false)
+            canvas.drawTextLine(text, cell.subtitle, textLeft, right, top + titleLine, subtitleLine, center = false)
         }
         item.progress?.takeIf { !item.played }?.let { progress ->
             val y = top + titleLine + subtitleLine + l.px(4f)
@@ -433,14 +426,14 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = Typeface.DEFAULT_BOLD
         text.textSize = l.px(11f)
         text.color = c.under
-        drawLine(canvas, "E", left, left + size, y, size, center = true)
+        canvas.drawTextLine(text, "E", left, left + size, y, size, center = true)
         return size + l.px(6f)
     }
 
     private fun drawTile(canvas: Canvas, f: MediaFrame, cell: MediaCell) {
         val l = f.layout
         val item = cell.item ?: return
-        val r = rectOf(cell.rect)
+        val r = cell.rect.toRectF()
         if (item.style.category) {
             val corner = l.px(20f)
             fill.color = c.tonal
@@ -460,7 +453,7 @@ class MediaPainter : CanvasLayer.Painter {
             text.typeface = medium
             text.textSize = l.px(15f)
             text.color = c.on
-            drawLine(canvas, cell.title, r.left + l.px(10f), r.right - l.px(10f), textTop, r.bottom - textTop - l.px(8f), center = true)
+            canvas.drawTextLine(text, cell.title, r.left + l.px(10f), r.right - l.px(10f), textTop, r.bottom - textTop - l.px(8f), center = true)
             return
         }
         val artRect = RectF(r.left, r.top, r.right, r.top + r.width())
@@ -475,24 +468,24 @@ class MediaPainter : CanvasLayer.Painter {
             val badge = l.px(32f)
             fill.color = CarTheme.MUSIC_PLAY
             canvas.drawCircle(artRect.right - badge * 0.75f, artRect.bottom - badge * 0.75f, badge / 2f, fill)
-            drawGlyph(canvas, Glyph.EQUALIZER, artRect.right - badge * 0.75f, artRect.bottom - badge * 0.75f, l.px(20f), CarTheme.ON_MUSIC_PLAY)
+            icons.draw(canvas, Glyph.EQUALIZER, artRect.right - badge * 0.75f, artRect.bottom - badge * 0.75f, l.px(20f), CarTheme.ON_MUSIC_PLAY)
         }
         val top = artRect.bottom + l.px(6f)
         text.typeface = if (cell.current) semibold else medium
         text.textSize = l.px(15f)
         text.color = c.on
-        drawLine(canvas, cell.title, r.left + l.px(2f), r.right - l.px(2f), top, l.px(22f), center = false)
+        canvas.drawTextLine(text, cell.title, r.left + l.px(2f), r.right - l.px(2f), top, l.px(22f), center = false)
         if (cell.subtitle.isNotEmpty()) {
             text.typeface = Typeface.DEFAULT
             text.textSize = l.px(13f)
             text.color = c.variant
-            drawLine(canvas, cell.subtitle, r.left + l.px(2f), r.right - l.px(2f), top + l.px(22f), l.px(18f), center = false)
+            canvas.drawTextLine(text, cell.subtitle, r.left + l.px(2f), r.right - l.px(2f), top + l.px(22f), l.px(18f), center = false)
         }
     }
 
     private fun drawQueueRow(canvas: Canvas, f: MediaFrame, cell: MediaCell) {
         val l = f.layout
-        val r = rectOf(cell.rect)
+        val r = cell.rect.toRectF()
         if (cell.current) {
             fill.color = c.tonal
             canvas.drawRoundRect(r, l.px(16f), l.px(16f), fill)
@@ -508,7 +501,7 @@ class MediaPainter : CanvasLayer.Painter {
         var right = r.right - pad
         if (cell.current) {
             val glyph = l.px(22f)
-            drawGlyph(canvas, Glyph.EQUALIZER, right - glyph / 2f, r.centerY(), glyph, c.on)
+            icons.draw(canvas, Glyph.EQUALIZER, right - glyph / 2f, r.centerY(), glyph, c.on)
             right -= glyph + l.px(8f)
         }
         val titleLine = l.px(22f)
@@ -517,18 +510,18 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = if (cell.current) semibold else medium
         text.textSize = l.px(17f)
         text.color = c.on
-        drawLine(canvas, cell.title, left, right, top, titleLine, center = false)
+        canvas.drawTextLine(text, cell.title, left, right, top, titleLine, center = false)
         if (subtitleLine > 0f) {
             text.typeface = Typeface.DEFAULT
             text.textSize = l.px(14f)
             text.color = c.variant
-            drawLine(canvas, cell.subtitle, left, right, top + titleLine, subtitleLine, center = false)
+            canvas.drawTextLine(text, cell.subtitle, left, right, top + titleLine, subtitleLine, center = false)
         }
     }
 
     private fun drawAppTile(canvas: Canvas, f: MediaFrame, cell: MediaCell) {
         val l = f.layout
-        val r = rectOf(cell.rect)
+        val r = cell.rect.toRectF()
         val corner = l.px(20f)
         fill.color = c.tonal
         canvas.drawRoundRect(r, corner, corner, fill)
@@ -549,14 +542,14 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = medium
         text.textSize = l.px(15f)
         text.color = c.on
-        drawLine(canvas, cell.title, r.left + l.px(8f), r.right - l.px(8f), top + size + l.px(8f), l.px(24f), center = true)
+        canvas.drawTextLine(text, cell.title, r.left + l.px(8f), r.right - l.px(8f), top + size + l.px(8f), l.px(24f), center = true)
     }
 
     private fun drawPlayback(canvas: Canvas, f: MediaFrame, slots: PlaybackSlots) {
         val l = f.layout
         val info = f.model.playback ?: return
         slots.art?.let { a ->
-            val artRect = rectOf(a)
+            val artRect = a.toRectF()
             val artCorner = l.px(24f)
             cards.shadow(canvas, artRect, artCorner, f.theme, l.px(1f))
             drawArt(canvas, info.art, artRect, artCorner, Glyph.MUSIC)
@@ -565,21 +558,21 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = semibold
         text.textSize = l.px(MediaLayout.TITLE_TEXT_DP)
         text.color = c.on
-        drawLine(canvas, info.title.ifEmpty { f.model.app?.label.orEmpty() }, slots.title.left.toFloat(), slots.title.right.toFloat(), slots.title.top.toFloat(), slots.title.height.toFloat(), center = false)
+        canvas.drawTextLine(text, info.title.ifEmpty { f.model.app?.label.orEmpty() }, slots.title.left.toFloat(), slots.title.right.toFloat(), slots.title.top.toFloat(), slots.title.height.toFloat(), center = false)
         text.typeface = Typeface.DEFAULT
         text.textSize = l.px(MediaLayout.SUBTITLE_TEXT_DP)
         text.color = c.variant
-        drawLine(canvas, info.subtitle, slots.subtitle.left.toFloat(), slots.subtitle.right.toFloat(), slots.subtitle.top.toFloat(), slots.subtitle.height.toFloat(), center = false)
+        canvas.drawTextLine(text, info.subtitle, slots.subtitle.left.toFloat(), slots.subtitle.right.toFloat(), slots.subtitle.top.toFloat(), slots.subtitle.height.toFloat(), center = false)
         slots.album?.let { album ->
             text.textSize = l.px(MediaLayout.ALBUM_TEXT_DP)
             text.color = c.variant
-            drawLine(canvas, info.album, album.left.toFloat(), album.right.toFloat(), album.top.toFloat(), album.height.toFloat(), center = false)
+            canvas.drawTextLine(text, info.album, album.left.toFloat(), album.right.toFloat(), album.top.toFloat(), album.height.toFloat(), center = false)
         }
 
         drawProgress(canvas, l, info, f.positionMs, slots.progress, f.pressed == MediaTarget.Seek)
 
         for (button in slots.controls) {
-            val r = rectOf(button.rect)
+            val r = button.rect.toRectF()
             val radius = min(r.width(), r.height()) / 2f
             val pressed = f.pressed == button.target
             when (val target = button.target) {
@@ -591,7 +584,7 @@ class MediaPainter : CanvasLayer.Painter {
                         canvas.drawCircle(r.centerX(), r.centerY(), radius, fill)
                     }
                     val glyph = if (info.playing || info.buffering) Glyph.PAUSE else Glyph.PLAY
-                    drawGlyph(canvas, glyph, r.centerX(), r.centerY(), l.px(36f), c.onPlay)
+                    icons.draw(canvas, glyph, r.centerX(), r.centerY(), l.px(36f), c.onPlay)
                 }
                 MediaTarget.Previous, MediaTarget.Next -> {
                     // Like the dashboard's skip buttons: no background, a round highlight when pressed.
@@ -601,7 +594,7 @@ class MediaPainter : CanvasLayer.Painter {
                         canvas.drawCircle(r.centerX(), r.centerY(), radius, fill)
                     }
                     val glyph = if (target == MediaTarget.Previous) Glyph.PREVIOUS else Glyph.NEXT
-                    drawGlyph(canvas, glyph, r.centerX(), r.centerY(), l.px(32f), c.on, if (enabled) 255 else DISABLED_ALPHA)
+                    icons.draw(canvas, glyph, r.centerX(), r.centerY(), l.px(32f), c.on, if (enabled) 255 else DISABLED_ALPHA)
                 }
                 is MediaTarget.Custom -> {
                     if (pressed) {
@@ -618,7 +611,7 @@ class MediaPainter : CanvasLayer.Painter {
                         text.typeface = medium
                         text.textSize = l.px(18f)
                         text.color = c.on
-                        drawLine(canvas, control?.name?.take(1)?.uppercase().orEmpty(), r.left, r.right, r.top, r.height(), center = true)
+                        canvas.drawTextLine(text, control?.name?.take(1)?.uppercase().orEmpty(), r.left, r.right, r.top, r.height(), center = true)
                     }
                 }
                 else -> Unit
@@ -649,11 +642,11 @@ class MediaPainter : CanvasLayer.Painter {
         val lineTop = top + bar + l.px(4f)
         val line = l.px(18f)
         val half = area.width / 2f
-        drawLine(canvas, PlaybackPosition.format(positionMs), area.left.toFloat(), area.left + half, lineTop, line, center = false)
+        canvas.drawTextLine(text, PlaybackPosition.format(positionMs), area.left.toFloat(), area.left + half, lineTop, line, center = false)
         if (duration > 0) {
             val value = PlaybackPosition.format(duration)
             val width = text.measureText(value)
-            drawLine(canvas, value, area.right - min(width, half), area.right.toFloat(), lineTop, line, center = false)
+            canvas.drawTextLine(text, value, area.right - min(width, half), area.right.toFloat(), lineTop, line, center = false)
         }
         text.fontFeatureSettings = null
     }
@@ -691,7 +684,7 @@ class MediaPainter : CanvasLayer.Painter {
             canvas.restore()
         }
         val button = l.messageButton ?: return
-        val r = rectOf(button)
+        val r = button.toRectF()
         val radius = r.height() / 2f
         fill.color = c.play
         canvas.drawRoundRect(r, radius, radius, fill)
@@ -702,7 +695,7 @@ class MediaPainter : CanvasLayer.Painter {
         text.typeface = medium
         text.textSize = l.px(MediaLayout.MESSAGE_TEXT_DP)
         text.color = c.onPlay
-        drawLine(canvas, m.actionLabel.orEmpty(), r.left + l.px(16f), r.right - l.px(16f), r.top, r.height(), center = true)
+        canvas.drawTextLine(text, m.actionLabel.orEmpty(), r.left + l.px(16f), r.right - l.px(16f), r.top, r.height(), center = true)
     }
 
     private fun drawKeyboard(canvas: Canvas, f: MediaFrame, area: PixelRect) {
@@ -710,7 +703,7 @@ class MediaPainter : CanvasLayer.Painter {
         // The keys sit on the card itself.
         val corner = l.px(12f)
         for (key in l.keys) {
-            val r = rectOf(key.rect)
+            val r = key.rect.toRectF()
             val background = when (key.key) {
                 Key.Search -> c.play
                 Key.Backspace, Key.Mode -> c.special
@@ -729,21 +722,21 @@ class MediaPainter : CanvasLayer.Painter {
                     text.typeface = Typeface.DEFAULT
                     text.textSize = min(l.px(22f), r.height() * 0.5f)
                     text.color = onColor
-                    drawLine(canvas, k.text, r.left, r.right, r.top, r.height(), center = true)
+                    canvas.drawTextLine(text, k.text, r.left, r.right, r.top, r.height(), center = true)
                 }
-                Key.Backspace -> drawGlyph(canvas, Glyph.BACKSPACE, r.centerX(), r.centerY(), glyphSize, onColor)
-                Key.Search -> drawGlyph(canvas, Glyph.SEARCH, r.centerX(), r.centerY(), glyphSize, onColor)
+                Key.Backspace -> icons.draw(canvas, Glyph.BACKSPACE, r.centerX(), r.centerY(), glyphSize, onColor)
+                Key.Search -> icons.draw(canvas, Glyph.SEARCH, r.centerX(), r.centerY(), glyphSize, onColor)
                 Key.Space -> {
                     text.typeface = Typeface.DEFAULT
                     text.textSize = min(l.px(16f), r.height() * 0.4f)
                     text.color = c.variant
-                    drawLine(canvas, "space", r.left, r.right, r.top, r.height(), center = true)
+                    canvas.drawTextLine(text, "space", r.left, r.right, r.top, r.height(), center = true)
                 }
                 Key.Mode -> {
                     text.typeface = medium
                     text.textSize = min(l.px(16f), r.height() * 0.4f)
                     text.color = onColor
-                    drawLine(canvas, if (f.model.numbers) "ABC" else "?123", r.left, r.right, r.top, r.height(), center = true)
+                    canvas.drawTextLine(text, if (f.model.numbers) "ABC" else "?123", r.left, r.right, r.top, r.height(), center = true)
                 }
             }
         }
@@ -777,7 +770,7 @@ class MediaPainter : CanvasLayer.Painter {
         }
         fill.color = c.tonal
         canvas.drawRoundRect(target, corner, corner, fill)
-        drawGlyph(canvas, placeholder, target.centerX(), target.centerY(), target.width() * 0.42f, c.variant)
+        icons.draw(canvas, placeholder, target.centerX(), target.centerY(), target.width() * 0.42f, c.variant)
     }
 
     /** An icon in one colour, fitted in [target]. */
@@ -791,26 +784,6 @@ class MediaPainter : CanvasLayer.Painter {
         artPaint.colorFilter = null
     }
 
-    private fun drawGlyph(canvas: Canvas, glyph: Glyph, cx: Float, cy: Float, size: Float, color: Int, alpha: Int = 255) {
-        val s = size / GLYPH_UNITS
-        canvas.save()
-        canvas.translate(cx - size / 2f, cy - size / 2f)
-        canvas.scale(s, s)
-        glyphFill.color = color
-        glyphFill.alpha = alpha * Color.alpha(color) / 255
-        canvas.drawPath(glyph.path, glyphFill)
-        canvas.restore()
-    }
-
-    /** One line, ellipsized to fit between [left] and [right], centred vertically in a [height] line at [top]. */
-    private fun drawLine(canvas: Canvas, value: String, left: Float, right: Float, top: Float, height: Float, center: Boolean) {
-        val width = right - left
-        if (width <= 0f || value.isEmpty()) return
-        val shown = TextUtils.ellipsize(value, text, width, TextUtils.TruncateAt.END).toString()
-        val x = if (center) left + (width - text.measureText(shown)) / 2f else left
-        canvas.drawText(shown, x, baseline(top, height), text)
-    }
-
     private fun staticLayout(value: String, width: Int, maxLines: Int): StaticLayout =
         StaticLayout.Builder.obtain(value, 0, value.length, TextPaint(text), width.coerceAtLeast(1))
             .setAlignment(Layout.Alignment.ALIGN_CENTER)
@@ -818,52 +791,9 @@ class MediaPainter : CanvasLayer.Painter {
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
 
-    private fun baseline(top: Float, height: Float): Float {
-        val metrics = text.fontMetrics
-        return top + (height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
-    }
-
-    private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
-
-    /** rustauto's own 24-unit glyphs (Material shapes, and the dashboard's transport buttons). */
-    private enum class Glyph(data: String) {
-        BACK("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"),
-        CHEVRON("M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"),
-        CHEVRON_DOWN("M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"),
-        SEARCH(
-            "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16" +
-                "c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5z" +
-                "M9.5 14C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
-        ),
-        BROWSE("M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"),
-        QUEUE(
-            "M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 " +
-                "3-1.34 3-3V8h3V6h-5z",
-        ),
-        EQUALIZER("M10 20h4V4h-4v16zm-6 0h4v-8H4v8zM16 9v11h4V9h-4z"),
-        MUSIC("M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"),
-        FOLDER("M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"),
-        DOWNLOADED("M5 18h14v2H5v-2zm4.6-2.7L5 10.7l2-1.9 2.6 2.6L17 4l2 2-9.4 9.3z"),
-        CHECK("M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"),
-        PLAY("M8 5.5v13l11-6.5z"),
-        PAUSE("M6 5h4v14H6zM14 5h4v14h-4z"),
-        NEXT("M5.5 6v12l9-6zM16 6h2.5v12H16z"),
-        PREVIOUS("M18.5 6v12l-9-6zM5.5 6h2.5v12H5.5z"),
-        BACKSPACE(
-            "M22 3H7c-0.69 0-1.23 0.35-1.59 0.88L0 12l5.41 8.11c0.36 0.53 0.9 0.89 1.59 0.89h15c1.1 0 2-0.9 2-2V5c0-1.1-0.9-2-2-2z" +
-                "M22 19H7.07L2.4 12l4.66-7H22v14z" +
-                "M10.41 17L14 13.41 17.59 17 19 15.59 15.41 12 19 8.41 17.59 7 14 10.59 10.41 7 9 8.41 12.59 12 9 15.59z",
-        ),
-        ;
-
-        val path: Path = PathParser.createPathFromPathData(data).apply { fillType = Path.FillType.EVEN_ODD }
-    }
-
     private companion object {
         const val TAG = "rustauto"
-        const val GLYPH_UNITS = 24f
         const val DISABLED_ALPHA = 100
-        const val PAINTS_PER_LOG = 120
 
         const val CORNER_DP = 28f
 

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Handler
@@ -14,6 +13,8 @@ import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import ca.gureet.rustauto.mediascreen.ArtKey
+import ca.gureet.rustauto.theme.fitWithin
+import ca.gureet.rustauto.theme.toBitmap
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -21,7 +22,6 @@ import java.net.URI
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
  * Album art, tab icons, app icons and custom action icons for the media
@@ -218,33 +218,14 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
     }
 
     private fun scaled(bitmap: Bitmap, size: Int): Bitmap? = try {
-        val longest = max(bitmap.width, bitmap.height)
-        if (longest <= size) {
-            bitmap
-        } else {
-            val ratio = size.toFloat() / longest
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
-                (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
-                true,
-            )
-        }
+        bitmap.fitWithin(size)
     } catch (e: RuntimeException) {
         Log.w(TAG, "art: unusable bitmap", e)
         null
     }
 
     private fun draw(drawable: Drawable, size: Int): Bitmap? = try {
-        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: size
-        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: size
-        val ratio = size.toFloat() / max(w, h)
-        val bw = (w * ratio).roundToInt().coerceAtLeast(1)
-        val bh = (h * ratio).roundToInt().coerceAtLeast(1)
-        Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).also { bmp ->
-            drawable.setBounds(0, 0, bw, bh)
-            drawable.draw(Canvas(bmp))
-        }
+        drawable.toBitmap(size)
     } catch (e: RuntimeException) {
         Log.w(TAG, "art: couldn't draw an icon", e)
         null

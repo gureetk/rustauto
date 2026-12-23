@@ -6,7 +6,6 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
-import android.os.Build
 import android.telephony.TelephonyManager
 import ca.gureet.rustauto.dashboard.PhoneStatus
 
@@ -33,12 +32,12 @@ class PhoneStatusReader(private val context: Context) {
             if (caps != null) {
                 if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
                     network = PhoneStatus.Network.WIFI
-                    bars = wifiBars(if (Build.VERSION.SDK_INT >= 29) caps.signalStrength else NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED)
+                    bars = wifiBars(caps.signalStrength)
                 } else if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
                     network = PhoneStatus.Network.MOBILE
                 }
             }
-            if (network != PhoneStatus.Network.WIFI && Build.VERSION.SDK_INT >= 28) {
+            if (network != PhoneStatus.Network.WIFI) {
                 val level = context.getSystemService(TelephonyManager::class.java)?.signalStrength?.level ?: 0
                 if (level > 0) network = PhoneStatus.Network.MOBILE
                 bars = level.coerceIn(0, 4)

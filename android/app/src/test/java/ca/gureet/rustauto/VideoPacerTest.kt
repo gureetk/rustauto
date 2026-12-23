@@ -13,6 +13,10 @@ class VideoPacerTest {
     // in tests that are not about it.
     private val frozenClock: () -> Long = { 0L }
 
+    /** Whether a buffer may be submitted now, or as good as now. */
+    private fun VideoPacer.reservesSubmit(codecConfig: Boolean): Boolean =
+        awaitSubmitPermit(codecConfig, timeoutMs = 1L) == VideoPacer.SubmitPermit.READY
+
     @Test
     fun encoderStallAllowsOneExtraDrawPerStallPeriodWithoutExceedingSubmitWindow() {
         var now = 0L
@@ -40,9 +44,9 @@ class VideoPacerTest {
         assertFalse(pacer.tryReserveDraw())
 
         // Submission stays gated by the real window: only 2 may be submitted.
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
-        assertFalse(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
+        assertFalse(pacer.reservesSubmit(codecConfig = false))
         assertEquals(0, pacer.effectiveSubmitCredits())
 
         // With the window full, a stall never allows more draws.
@@ -96,7 +100,7 @@ class VideoPacerTest {
         assertEquals(0, pacer.effectiveDrawCredits())
         assertEquals(0, pacer.effectiveSubmitCredits())
         assertFalse(pacer.tryReserveDraw())
-        assertFalse(pacer.tryReserveSubmit(codecConfig = false))
+        assertFalse(pacer.reservesSubmit(codecConfig = false))
     }
 
     @Test
@@ -104,7 +108,7 @@ class VideoPacerTest {
         val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 3, fps = 30)
         assertTrue(pacer.isStreaming())
-        assertEquals(30, pacer.currentFps())
+        assertEquals(30, pacer.snapshot().fps)
         assertEquals(3, pacer.effectiveDrawCredits())
         assertEquals(3, pacer.effectiveSubmitCredits())
 
@@ -114,7 +118,7 @@ class VideoPacerTest {
         assertEquals(3, pacer.effectiveSubmitCredits())
 
         // Drain submits frame 0 -> moves from drawnNotSubmitted to submittedNotReflected.
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
         assertEquals(2, pacer.effectiveDrawCredits())
         assertEquals(2, pacer.effectiveSubmitCredits())
 
@@ -144,7 +148,7 @@ class VideoPacerTest {
 
         // MediaCodec emits BUFFER_FLAG_CODEC_CONFIG first -> takes the 1 submit credit,
         // while keeping frame 0's drawnNotSubmitted reservation intact.
-        assertTrue(pacer.tryReserveSubmit(codecConfig = true))
+        assertTrue(pacer.reservesSubmit(codecConfig = true))
         assertEquals(0, pacer.effectiveSubmitCredits())
         assertEquals(0, pacer.effectiveDrawCredits())
         assertEquals(1, pacer.snapshot().drawnNotSubmitted)
@@ -152,7 +156,7 @@ class VideoPacerTest {
 
         // MediaCodec immediately emits frame 0 (IDR) -> cannot submit yet because
         // codec config holds the single credit.
-        assertFalse(pacer.tryReserveSubmit(codecConfig = false))
+        assertFalse(pacer.reservesSubmit(codecConfig = false))
 
         // Rust processes codec config -> window drops to 0 (submittedNotReflected -> 0).
         pacer.onVideoWindow(0)
@@ -167,7 +171,7 @@ class VideoPacerTest {
         assertEquals(0, pacer.effectiveDrawCredits())
 
         // Drain submits frame 0 -> drawnNotSubmitted drops to 0, submittedNotReflected -> 1.
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
         assertEquals(0, pacer.snapshot().drawnNotSubmitted)
         assertEquals(1, pacer.snapshot().submittedNotReflected)
         assertEquals(0, pacer.effectiveDrawCredits())
@@ -186,12 +190,12 @@ class VideoPacerTest {
 
         // Frame 0 drawn, submitted, processed by Rust -> window = 1.
         assertTrue(pacer.tryReserveDraw())
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
         pacer.onVideoWindow(1)
 
         // Frame 1 drawn and submitted, but NOT yet reflected by Rust.
         assertTrue(pacer.tryReserveDraw())
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
         assertEquals(0, pacer.effectiveDrawCredits())
 
         // HU ACKs frame 0 before Rust processes frame 1 -> window rises to 2.
@@ -216,7 +220,7 @@ class VideoPacerTest {
         assertEquals(2, pacer.effectiveDrawCredits())
 
         assertTrue(pacer.tryReserveDraw())
-        assertTrue(pacer.tryReserveSubmit(codecConfig = false))
+        assertTrue(pacer.reservesSubmit(codecConfig = false))
         assertEquals(1, pacer.effectiveSubmitCredits())
 
         pacer.onFrameRejected()
@@ -240,7 +244,7 @@ class VideoPacerTest {
 
         pacer.onVideoStarted(maxUnacked = 4, fps = 60)
         assertTrue(pacer.isStreaming())
-        assertEquals(60, pacer.currentFps())
+        assertEquals(60, pacer.snapshot().fps)
         assertEquals(4, pacer.effectiveDrawCredits())
         assertEquals(0, pacer.snapshot().drawnNotSubmitted)
         assertEquals(0, pacer.snapshot().submittedNotReflected)
@@ -251,7 +255,7 @@ class VideoPacerTest {
         val pacer = VideoPacer(frozenClock)
         pacer.onVideoStarted(maxUnacked = 1, fps = 30)
         assertTrue(pacer.tryReserveDraw())
-        assertTrue(pacer.tryReserveSubmit(codecConfig = true))
+        assertTrue(pacer.reservesSubmit(codecConfig = true))
         pacer.onVideoWindow(0)
 
         val started = CountDownLatch(1)

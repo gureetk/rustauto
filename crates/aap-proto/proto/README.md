@@ -1,11 +1,11 @@
 # AAP `.proto` files
 
 Copied unmodified from the [`android-auto`](https://crates.io/crates/android-auto)
-crate, version 0.3.8, directory `protobuf/`:
+crate, version 0.3.8, directory `protobuf/`. Its `Bluetooth.proto` is only
+needed for wireless setup, so it isn't here:
 
 - `Wifi.proto`: the main AAP protocol (package `androidauto.wifi`, despite
   the name). Derived from aasdk's protocol definitions.
-- `Bluetooth.proto`: Bluetooth channel messages for wireless setup.
 
 Licence: LGPL-3.0-or-later (the `android-auto` crate's licence). LGPL-3.0
 material may be distributed under GPL-3.0, so it is compatible with

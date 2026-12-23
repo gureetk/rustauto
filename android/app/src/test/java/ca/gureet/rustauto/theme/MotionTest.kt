@@ -91,15 +91,6 @@ class MotionTest {
     }
 
     @Test
-    fun snapSkipsTheAnimation() {
-        val a = Appearance()
-        a.snap(true)
-        assertEquals(1f, a.value(0), 0f)
-        assertFalse(a.running(0))
-        assertTrue(a.shown)
-    }
-
-    @Test
     fun appearanceCanTakeItsOwnTime() {
         val a = Appearance()
         a.show(0, ms = Motion.ZOOM_MS)

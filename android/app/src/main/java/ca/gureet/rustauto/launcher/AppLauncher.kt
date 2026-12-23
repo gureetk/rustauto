@@ -27,13 +27,19 @@ import ca.gureet.rustauto.messages.MessageSettings
 import ca.gureet.rustauto.messages.MessagingApp
 import ca.gureet.rustauto.messages.MessagingApps
 import ca.gureet.rustauto.phone.PhoneIcon
-import ca.gureet.rustauto.theme.AppIcons
+import ca.gureet.rustauto.projection.SceneCard
+import ca.gureet.rustauto.theme.AppDetails
 import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.CardMotion
-import ca.gureet.rustauto.theme.DragScroll
+import ca.gureet.rustauto.theme.Frames
+import ca.gureet.rustauto.theme.Glyph
+import ca.gureet.rustauto.theme.IconPainter
+import ca.gureet.rustauto.theme.ListTouch
 import ca.gureet.rustauto.theme.Motion
 import ca.gureet.rustauto.theme.PressMotion
 import ca.gureet.rustauto.theme.WidgetCards
+import ca.gureet.rustauto.theme.baselineIn
+import ca.gureet.rustauto.theme.toRectF
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
@@ -56,7 +62,7 @@ import kotlin.math.roundToInt
  * reads them in the background too.
  *
  * A grid with more apps than fit scrolls, and flings, under one finger
- * ([DragScroll]).
+ * ([ListTouch]).
  *
  * Main thread only; [LauncherPainter] paints it on the GL thread.
  */
@@ -64,11 +70,11 @@ class AppLauncher(
     private val context: Context,
     private val painter: LauncherPainter,
     private val installed: InstalledApps,
+    private val apps: AppDetails,
     private val onPick: (entry: LauncherEntry, icon: PixelRect?) -> Unit,
-) {
+) : SceneCard {
     private val main = Handler(Looper.getMainLooper())
-    private val icons = AppIcons(context)
-    private val scroller = DragScroll()
+    private val touch = ListTouch<Int>(Frames.OnMain(), maxScroll = { layout?.maxScroll }, onScroll = { relayout() })
     private val hasPhone = context.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
     private var entries: List<LauncherEntry> = emptyList()
     private var carEntries: List<LauncherEntry.CarApp> = emptyList()
@@ -77,32 +83,20 @@ class AppLauncher(
     private var findingMessagingApps = false
     private var area: PixelRect? = null
     private var density = 1f
-    private var uiScale = 1f
-    private var pressed: Int? = null
+    private var scale = 1f
     private var openedAt = 0L
 
     /** The car app showing now and the media app last used: drawn with a ring. */
     private var currentCarApp: ComponentName? = null
     private var currentMedia: String? = null
 
-    /** Moves a fling on by a frame, until it stops. */
-    private val flingStep = object : Runnable {
-        override fun run() {
-            val l = layout ?: return
-            if (!isOpen) return
-            val moving = scroller.step(SystemClock.uptimeMillis(), l.maxScroll)
-            relayout()
-            if (moving) main.postDelayed(this, DragScroll.FRAME_MS)
-        }
-    }
-
     var layout: LauncherLayout? = null
         private set
 
-    var isOpen = false
+    override var isOpen = false
         private set
 
-    var theme: CarTheme = CarTheme.NIGHT
+    override var theme: CarTheme = CarTheme.NIGHT
 
     /** A call is on: the phone tile gets the ring. */
     var inCall = false
@@ -128,9 +122,8 @@ class AppLauncher(
         currentMedia = mediaApp
         takeInstalledApps()
         entries = buildEntries()
-        pressed = null
-        scroller.reset()
-        main.removeCallbacks(flingStep)
+        touch.cancel()
+        touch.reset()
         openedAt = SystemClock.uptimeMillis()
         painter.openFrom(from)
         Log.i(
@@ -160,7 +153,7 @@ class AppLauncher(
         val next = buildEntries()
         if (next == entries) return
         // Tiles move: a finger on one lets go of it.
-        pressed = null
+        touch.releasePressed()
         entries = next
         relayout()
     }
@@ -200,9 +193,7 @@ class AppLauncher(
     fun close(forApp: Boolean = false) {
         if (!isOpen) return
         isOpen = false
-        pressed = null
-        scroller.cancel()
-        main.removeCallbacks(flingStep)
+        touch.cancel()
         layout = null
         if (forApp) painter.leaveForApp()
         painter.show(null)
@@ -210,11 +201,11 @@ class AppLauncher(
     }
 
     /** Lays the grid out in [area] (everything beside the rail). */
-    fun place(area: PixelRect, density: Float, uiScale: Float) {
-        if (area == this.area && density == this.density && uiScale == this.uiScale) return
+    override fun place(area: PixelRect, density: Float, scale: Float) {
+        if (area == this.area && density == this.density && scale == this.scale) return
         this.area = area
         this.density = density
-        this.uiScale = uiScale
+        this.scale = scale
         relayout()
     }
 
@@ -222,11 +213,9 @@ class AppLauncher(
      * Whether a finger landing at ([x], [y]) is the launcher's: anywhere on
      * it while it's open. A finger landing on a moving grid only stops it.
      */
-    fun press(x: Int, y: Int, timeMs: Long): Boolean {
+    override fun press(x: Int, y: Int, timeMs: Long): Boolean {
         if (!isOpen) return false
-        val caught = scroller.press(y, timeMs)
-        main.removeCallbacks(flingStep)
-        pressed = if (caught) null else layout?.hitTest(x, y)
+        touch.press(y, timeMs, layout?.hitTest(x, y), scrolls = true)
         render()
         return true
     }
@@ -241,54 +230,41 @@ class AppLauncher(
     }
 
     /** A finger's move or release, in visible-area pixels. A tap is a release on the tile it pressed, without scrolling. */
-    fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
+    override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val current = layout ?: return
         when (action) {
             TouchMapping.ACTION_RELEASE -> {
-                val scrolled = scroller.release(timeMs, current.maxScroll, current.unit)
-                val tapped = if (scrolled) null else pressed?.takeIf { current.hitTest(x, y) == it }
-                pressed = null
+                val tapped = touch.release(timeMs, current.unit, current.hitTest(x, y))
                 render()
-                if (scroller.flinging) main.postDelayed(flingStep, DragScroll.FRAME_MS)
                 tapped?.let { index ->
                     val entry = entries.getOrNull(index) ?: return@let
                     Log.i(TAG, "launcher: picked ${describe(entry)}")
                     onPick(entry, current.tile(index)?.icon)
                 }
             }
-            TouchMapping.ACTION_DRAG -> {
-                val slop = (DragScroll.SLOP_DP * current.unit).roundToInt()
-                if (scroller.drag(y, timeMs, current.maxScroll, slop)) {
-                    pressed = null
-                    relayout()
-                } else if (pressed != null && current.hitTest(x, y) != pressed) {
-                    pressed = null
-                    render()
-                }
-            }
+            TouchMapping.ACTION_DRAG -> if (touch.drag(y, timeMs, current.unit, current.hitTest(x, y))) relayout() else render()
         }
     }
 
-    fun cancel() {
-        scroller.cancel()
-        main.removeCallbacks(flingStep)
-        if (pressed == null) return
-        pressed = null
+    override fun cancel() {
+        touch.cancel()
         render()
     }
+
+    override fun stop() = close()
 
     private fun relayout() {
         val a = area ?: return
         if (!isOpen) return
-        val next = LauncherLayout.compute(a, density, uiScale, entries.size, scroller.offset)
+        val next = LauncherLayout.compute(a, density, scale, entries.size, touch.offset)
         // The grid may have shrunk (a new area); keep the scroll inside it.
-        if (next.scroll != scroller.offset) scroller.clamp(next.maxScroll)
+        touch.clamp(next.maxScroll)
         layout = next
         render()
     }
 
     /** Hands the painter what to draw now. */
-    fun render() {
+    override fun render() {
         val l = layout ?: return
         if (!isOpen) return
         val iconSize = l.tiles.firstOrNull()?.icon?.width ?: 0
@@ -298,19 +274,19 @@ class AppLauncher(
                 is LauncherEntry.CarApp -> LauncherPainter.Tile(
                     tile,
                     entry.label,
-                    icons.circle(entry.component.packageName, iconSize),
+                    apps.circle(entry.component.packageName, iconSize),
                     current = entry.component == currentCarApp,
                 )
                 is LauncherEntry.MediaApp -> LauncherPainter.Tile(
                     tile,
                     entry.label,
-                    icons.circle(entry.packageName, iconSize),
+                    apps.circle(entry.packageName, iconSize),
                     current = entry.packageName == currentMedia,
                 )
                 is LauncherEntry.MessagingApp -> LauncherPainter.Tile(
                     tile,
                     entry.label,
-                    icons.circle(entry.packageName, iconSize),
+                    apps.circle(entry.packageName, iconSize),
                     current = false,
                     badge = unread[entry.packageName] ?: 0,
                 )
@@ -318,7 +294,7 @@ class AppLauncher(
                 is LauncherEntry.CarScreen -> LauncherPainter.Tile(tile, entry.label, null, current = false, glyph = LauncherPainter.Glyph.CAR_SCREEN)
             }
         }
-        painter.show(LauncherPainter.Frame(l, tiles, pressed, theme, openedAt, entries.size))
+        painter.show(LauncherPainter.Frame(l, tiles, touch.pressed, theme, openedAt, entries.size))
     }
 
     private companion object {
@@ -382,7 +358,7 @@ class LauncherPainter : CanvasLayer.Painter {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glyphs = IconPainter()
     private val badgePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
@@ -454,15 +430,15 @@ class LauncherPainter : CanvasLayer.Painter {
         val l = f.layout
         val theme = f.theme
         val u = l.unit
-        cards.draw(canvas, rectOf(l.area), 28f * u, theme, u)
+        cards.draw(canvas, l.area.toRectF(), 28f * u, theme, u)
 
         titlePaint.color = theme.onSurface
         titlePaint.textSize = 24f * u
         val title = l.title
-        canvas.drawText("Apps", title.left.toFloat(), centreBaseline(title, titlePaint), titlePaint)
+        canvas.drawText("Apps", title.left.toFloat(), titlePaint.baselineIn(title.top.toFloat(), title.height.toFloat()), titlePaint)
 
         canvas.save()
-        canvas.clipRect(rectOf(l.grid))
+        canvas.clipRect(l.grid.toRectF())
         labelPaint.textSize = 15f * u
         val elapsed = now - f.openedAt
         for (t in f.tiles) drawTile(canvas, f, t, cascade(t.slot.index, f, elapsed), press.value(t.slot.index, now))
@@ -488,7 +464,7 @@ class LauncherPainter : CanvasLayer.Painter {
         canvas.translate(0f, (1f - appear) * Motion.APPEAR_SLIDE_DP * u)
         if (pressed > 0f) {
             fill.color = scaleAlpha(theme.pressed, pressed * appear)
-            canvas.drawRoundRect(rectOf(s.rect), 20f * u, 20f * u, fill)
+            canvas.drawRoundRect(s.rect.toRectF(), 20f * u, 20f * u, fill)
         }
         val cx = s.icon.left + s.icon.width / 2f
         val cy = s.icon.top + s.icon.height / 2f
@@ -507,8 +483,7 @@ class LauncherPainter : CanvasLayer.Painter {
                 Glyph.PHONE -> {
                     fill.color = scaleAlpha(PhoneIcon.GREEN, appear)
                     canvas.drawCircle(cx, cy, radius, fill)
-                    glyphFill.color = scaleAlpha(Color.WHITE, appear)
-                    PhoneIcon.CALL.draw(canvas, cx, cy, radius, glyphFill)
+                    glyphs.draw(canvas, PhoneIcon.CALL, cx, cy, radius, scaleAlpha(Color.WHITE, appear))
                 }
                 Glyph.CAR_SCREEN -> {
                     fill.color = scaleAlpha(theme.surfaceTonal, appear)
@@ -535,7 +510,7 @@ class LauncherPainter : CanvasLayer.Painter {
             if (labels.size > MAX_LABELS) labels.clear()
             TextUtils.ellipsize(t.label, labelPaint, width, TextUtils.TruncateAt.END).toString()
         }
-        canvas.drawText(text, s.label.left + width / 2f, centreBaseline(s.label, labelPaint), labelPaint)
+        canvas.drawText(text, s.label.left + width / 2f, labelPaint.baselineIn(s.label.top.toFloat(), s.label.height.toFloat()), labelPaint)
         canvas.restore()
     }
 
@@ -613,10 +588,6 @@ class LauncherPainter : CanvasLayer.Painter {
         path.moveTo(x(19f), y(12f)); path.lineTo(x(9f), y(12f))
         canvas.drawPath(path, glyph)
     }
-
-    private fun centreBaseline(r: PixelRect, paint: Paint): Float = r.top + r.height / 2f - (paint.ascent() + paint.descent()) / 2f
-
-    private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
 
     /** [color] with its alpha multiplied by [by] (0 to 1). */
     private fun scaleAlpha(color: Int, by: Float): Int {

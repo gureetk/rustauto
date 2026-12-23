@@ -178,32 +178,32 @@ data class MediaLayout(
 
     /** The tappable thing under ([x], [y]), [MediaTarget.Surface] elsewhere on the screen, or null outside it. */
     fun hitTest(x: Int, y: Int): MediaTarget? {
-        if (!contains(area, x, y, 0)) return null
-        keys.firstOrNull { contains(it.rect, x, y, 0) }?.let { return MediaTarget.KeyTarget(it.key) }
-        keyboard?.let { if (contains(it, x, y, 0)) return MediaTarget.Surface }
+        if (!area.contains(x, y)) return null
+        keys.firstOrNull { it.rect.contains(x, y) }?.let { return MediaTarget.KeyTarget(it.key) }
+        keyboard?.let { if (it.contains(x, y)) return MediaTarget.Surface }
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        if (contains(header, x, y, 0)) {
-            nearest(headerButtons, x, y, slop)?.let { return it.target }
-            searchBox?.let { if (contains(it, x, y, 0)) return MediaTarget.SearchBox }
-            tabs.firstOrNull { contains(it.rect, x, y, 0) }?.let { return MediaTarget.Tab(it.index) }
+        if (header.contains(x, y)) {
+            PixelRect.nearest(headerButtons, x, y, slop) { it.rect }?.let { return it.target }
+            searchBox?.let { if (it.contains(x, y)) return MediaTarget.SearchBox }
+            tabs.firstOrNull { it.rect.contains(x, y) }?.let { return MediaTarget.Tab(it.index) }
             return MediaTarget.Surface
         }
         tabRow?.let { row ->
-            if (contains(row, x, y, 0)) {
-                return tabs.firstOrNull { contains(it.rect, x, y, 0) }?.let { MediaTarget.Tab(it.index) } ?: MediaTarget.Surface
+            if (row.contains(x, y)) {
+                return tabs.firstOrNull { it.rect.contains(x, y) }?.let { MediaTarget.Tab(it.index) } ?: MediaTarget.Surface
             }
         }
-        messageButton?.let { if (contains(it, x, y, slop)) return MediaTarget.Action }
+        messageButton?.let { if (it.contains(x, y, slop)) return MediaTarget.Action }
         playback?.let { slots ->
-            nearest(slots.controls, x, y, slop)?.let { return it.target }
+            PixelRect.nearest(slots.controls, x, y, slop) { it.rect }?.let { return it.target }
             val bar = slots.progress
-            if (contains(PixelRect(bar.left, bar.top - slop, bar.width, px(SEEK_TOUCH_DP).roundToInt()), x, y, 0)) {
+            if (PixelRect(bar.left, bar.top - slop, bar.width, px(SEEK_TOUCH_DP).roundToInt()).contains(x, y)) {
                 return MediaTarget.Seek
             }
         }
         content?.let { c ->
-            if (contains(c, x, y, 0)) {
-                return cells.firstOrNull { contains(it.rect, x, y, 0) }?.target ?: MediaTarget.Surface
+            if (c.contains(x, y)) {
+                return cells.firstOrNull { it.rect.contains(x, y) }?.target ?: MediaTarget.Surface
             }
         }
         return MediaTarget.Surface
@@ -212,7 +212,7 @@ data class MediaLayout(
     /** Whether a drag at ([x], [y]) scrolls the list. */
     fun scrollsAt(x: Int, y: Int): Boolean {
         val c = content ?: return false
-        return maxScroll > 0 && contains(c, x, y, 0)
+        return maxScroll > 0 && c.contains(x, y)
     }
 
     /** Where along the progress bar [x] is, 0 to 1. */
@@ -294,9 +294,6 @@ data class MediaLayout(
         const val CONTROL_GAP_DP = 16f
         const val NARROW_COLUMN_DP = 300f
         const val SEEK_TOUCH_DP = 28f
-
-        /** At most this many of the app's custom actions show, beside the transport buttons. */
-        const val MAX_CUSTOM = 2
 
         const val MESSAGE_MAX_DP = 520f
         const val MESSAGE_TITLE_DP = 22f
@@ -383,17 +380,6 @@ data class MediaLayout(
          */
         fun columns(width: Int, minTile: Int, gap: Int): Int =
             ((width + gap) / (minTile + gap).coerceAtLeast(1)).coerceAtLeast(1)
-
-        private fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-            x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop
-
-        private fun nearest(buttons: List<MediaButton>, x: Int, y: Int, slop: Int): MediaButton? = buttons
-            .filter { contains(it.rect, x, y, slop) }
-            .minByOrNull {
-                val dx = (x - (it.rect.left + it.rect.width / 2)).toLong()
-                val dy = (y - (it.rect.top + it.rect.height / 2)).toLong()
-                dx * dx + dy * dy
-            }
     }
 
     /** Builds one layout; kept separate so each view reads top to bottom. */

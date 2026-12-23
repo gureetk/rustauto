@@ -148,8 +148,6 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
 
     fun isStreaming(): Boolean = lock.withLock { streaming && !closed }
 
-    fun currentFps(): Int = lock.withLock { fps }
-
     fun effectiveDrawCredits(): Int = lock.withLock { effectiveDrawCreditsLocked() }
 
     fun effectiveSubmitCredits(): Int = lock.withLock { effectiveSubmitCreditsLocked() }
@@ -205,30 +203,15 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
     }
 
     /**
-     * Attempts to reserve a credit right before passing an encoded output buffer
-     * to `nativeSubmitVideo`.
+     * Reserves a credit right before passing an encoded output buffer to
+     * `nativeSubmitVideo`. Blocks until one is available, the stream
+     * pauses/closes, or [timeoutMs] elapses.
      *
      * For regular frames (`codecConfig == false`), moves one reservation from
      * [drawnNotSubmitted] to [submittedNotReflected]. For codec config buffers
      * (`codecConfig == true`), accounts for the extra credit consumed by
      * `AV_MEDIA_INDICATION` without consuming the pending draw reservation for
      * the accompanying IDR frame.
-     */
-    fun tryReserveSubmit(codecConfig: Boolean): Boolean = lock.withLock {
-        if (!streaming || closed || effectiveSubmitCreditsLocked() <= 0) {
-            return false
-        }
-        if (!codecConfig) {
-            drawnNotSubmitted = (drawnNotSubmitted - 1).coerceAtLeast(0)
-        }
-        submittedNotReflected += 1
-        changed.signalAll()
-        true
-    }
-
-    /**
-     * Blocks until a submit credit is available, the stream pauses/closes, or
-     * [timeoutMs] elapses.
      */
     fun awaitSubmitPermit(
         codecConfig: Boolean,

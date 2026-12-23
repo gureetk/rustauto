@@ -420,25 +420,15 @@ class MediaLayoutTest {
     }
 
     @Test
-    fun touchTapsOnReleaseAndScrollsOnDrag() {
+    fun onlyALongListScrolls() {
         val l = layout(model())
         val row = l.cells.first { it.kind == CellKind.ROW }
         val (x, y) = centre(row.rect)
-        val touch = MediaTouch()
-        assertTrue(touch.press(x, y, l))
-        assertEquals(MediaTarget.Item(row.item!!), touch.pressed)
-        assertEquals(MediaTarget.Item(row.item!!), touch.release(x, y, l))
-
-        // A drag past the slop scrolls and cancels the tap.
-        assertTrue(touch.press(x, y, l))
-        assertEquals(0, touch.drag(x, y - 4, l))
-        assertEquals(26, touch.drag(x, y - 30, l))
-        assertTrue(touch.scrolling)
-        assertNull(touch.pressed)
-        assertEquals(10, touch.drag(x, y - 40, l))
-        assertNull(touch.release(x, y - 40, l))
-
-        // Outside the media screen (the rail) isn't taken.
-        assertFalse(touch.press(10, 10, l))
+        assertEquals(MediaTarget.Item(row.item!!), l.hitTest(x, y))
+        assertTrue(l.scrollsAt(x, y))
+        val (hx, hy) = centre(l.header)
+        assertFalse(l.scrollsAt(hx, hy))
+        // Outside the media screen (the rail) isn't on it.
+        assertNull(l.hitTest(10, 10))
     }
 }

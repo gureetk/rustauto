@@ -60,7 +60,6 @@ class CubicBezier(private val x1: Float, private val y1: Float, private val x2: 
  */
 object Motion {
     val STANDARD = CubicBezier(0.2f, 0f, 0f, 1f)
-    val EMPHASIZED = STANDARD
     val EMPHASIZED_DECELERATE = CubicBezier(0.05f, 0.7f, 0.1f, 1f)
     val EMPHASIZED_ACCELERATE = CubicBezier(0.3f, 0f, 0.8f, 0.15f)
 
@@ -230,13 +229,6 @@ class Appearance(
 
     /** Shows or hides. */
     fun set(visible: Boolean, nowMs: Long) = if (visible) show(nowMs) else hide(nowMs)
-
-    /** In place at once, with no animation (the first frame after a restart). */
-    fun snap(visible: Boolean) {
-        from = if (visible) 1f else 0f
-        to = from
-        durationMs = 0L
-    }
 
     private fun go(target: Float, nowMs: Long, ms: Long) {
         if (to == target) return

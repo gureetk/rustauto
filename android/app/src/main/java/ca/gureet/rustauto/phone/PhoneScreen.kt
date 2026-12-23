@@ -8,9 +8,10 @@ import android.text.format.DateUtils
 import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.projection.SceneCard
 import ca.gureet.rustauto.theme.CarTheme
-import ca.gureet.rustauto.theme.DragScroll
-import kotlin.math.roundToInt
+import ca.gureet.rustauto.theme.Frames
+import ca.gureet.rustauto.theme.ListTouch
 
 /**
  * The phone on the car screen: recents, contacts and a keypad to place
@@ -21,7 +22,7 @@ import kotlin.math.roundToInt
  * was showing when the call ends, unless the driver opened it. A call that
  * can't be made from here, or that never starts, gets a message instead of
  * disappearing ([DialWatch]). Recents and
- * contacts scroll and fling under one finger ([DragScroll]).
+ * contacts scroll and fling under one finger ([ListTouch]).
  *
  * Main thread only. Never logs names or numbers.
  */
@@ -32,7 +33,7 @@ class PhoneScreen(
     private val onOpenChanged: (Boolean) -> Unit,
     /** A call started, changed or ended, open or not: the rail's call chip follows it. */
     private val onCallChanged: () -> Unit = {},
-) {
+) : SceneCard {
     private val main = Handler(Looper.getMainLooper())
     private val book = PhoneBook(context) { relayout() }
     private val watcher = CallStateWatcher(context)
@@ -41,7 +42,12 @@ class PhoneScreen(
     private var area: PixelRect? = null
     private var unit = 1f
     private var tab = PhoneTab.RECENTS
-    private val scroller = DragScroll()
+    // Only the list scrolls; elsewhere a finger sliding off a button lets it go.
+    private val touch = ListTouch<PhoneTarget>(
+        Frames.OnMain(),
+        maxScroll = { layout?.takeIf { isOpen }?.let { if (it.list != null) it.maxScroll else 0 } },
+        onScroll = { relayout() },
+    )
     private var typed = ""
     private var callKeypad = false
     private var call: CallInfo? = null
@@ -64,23 +70,10 @@ class PhoneScreen(
         relayout()
     }
 
-    private var pressed: PhoneTarget? = null
-
-    /** Moves a fling on by a frame, until it stops. */
-    private val flingStep = object : Runnable {
-        override fun run() {
-            val l = layout ?: return
-            if (!isOpen) return
-            val moving = scroller.step(SystemClock.uptimeMillis(), l.maxScroll)
-            relayout()
-            if (moving) main.postDelayed(this, DragScroll.FRAME_MS)
-        }
-    }
-
-    var theme: CarTheme = CarTheme.NIGHT
+    override var theme: CarTheme = CarTheme.NIGHT
     var layout: PhoneLayout? = null
         private set
-    var isOpen = false
+    override var isOpen = false
         private set
 
     /** A call is ringing or in progress. */
@@ -106,11 +99,11 @@ class PhoneScreen(
         onCall()
     }
 
-    fun stop() {
+    override fun stop() {
         CallCenter.removeListener(callListener)
         watcher.stop()
         book.stop()
-        main.removeCallbacks(flingStep)
+        touch.cancel()
         main.removeCallbacks(dialCheck)
         painter.show(null)
     }
@@ -133,7 +126,7 @@ class PhoneScreen(
         painter.show(null)
     }
 
-    fun place(area: PixelRect, density: Float, scale: Float) {
+    override fun place(area: PixelRect, density: Float, scale: Float) {
         this.area = area
         unit = density * scale
         relayout()
@@ -178,50 +171,28 @@ class PhoneScreen(
     }
 
     /** A finger landing at ([x], [y]): the phone screen's if it's on the card. A finger landing on a moving list only stops it. */
-    fun press(x: Int, y: Int, timeMs: Long): Boolean {
+    override fun press(x: Int, y: Int, timeMs: Long): Boolean {
         val l = layout ?: return false
-        if (!isOpen || !inside(l.area, x, y)) return false
-        main.removeCallbacks(flingStep)
-        val caught = scroller.press(y, timeMs)
-        pressed = if (caught) null else l.hit(x, y)
+        if (!isOpen || !l.area.contains(x, y)) return false
+        touch.press(y, timeMs, l.hit(x, y), scrolls = true)
         render()
         return true
     }
 
-    fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
+    override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val l = layout ?: return
         when (action) {
-            TouchMapping.ACTION_DRAG -> {
-                // Only the list scrolls; elsewhere a finger sliding off a button lets it go.
-                val max = if (l.list != null) l.maxScroll else 0
-                if (scroller.drag(y, timeMs, max, l.px(DragScroll.SLOP_DP).roundToInt())) {
-                    pressed = null
-                    relayout()
-                } else if (pressed != null && l.hit(x, y) != pressed) {
-                    pressed = null
-                    render()
-                }
-            }
-            TouchMapping.ACTION_RELEASE -> {
-                val target = pressed
-                pressed = null
-                val scrolled = scroller.release(timeMs, l.maxScroll, l.unit)
-                if (!scrolled && target != null && l.hit(x, y) == target) tap(target) else render()
-                if (scroller.flinging) main.postDelayed(flingStep, DragScroll.FRAME_MS)
-            }
+            TouchMapping.ACTION_DRAG -> if (touch.drag(y, timeMs, l.unit, l.hit(x, y))) relayout() else render()
+            TouchMapping.ACTION_RELEASE -> touch.release(timeMs, l.unit, l.hit(x, y))?.let { tap(it) } ?: render()
         }
     }
 
-    fun cancel() {
-        pressed = null
-        scroller.cancel()
-        main.removeCallbacks(flingStep)
-    }
+    override fun cancel() = touch.cancel()
 
     private fun tap(target: PhoneTarget) {
         when (target) {
             is PhoneTarget.Tab -> {
-                if (target.tab != tab) scroller.reset()
+                if (target.tab != tab) touch.reset()
                 tab = target.tab
                 if (tab != PhoneTab.KEYPAD) book.refresh()
             }
@@ -279,18 +250,18 @@ class PhoneScreen(
             PhoneTab.CONTACTS -> book.contacts.size
             PhoneTab.KEYPAD -> 0
         }
-        val next = PhoneLayout.compute(a, unit, view(), rows, scroller.offset)
+        val next = PhoneLayout.compute(a, unit, view(), rows, touch.offset)
         // Fewer rows (a refresh) or a smaller card: keep the scroll inside the list.
-        if (next.scroll != scroller.offset) scroller.clamp(next.maxScroll)
+        touch.clamp(next.maxScroll)
         layout = next
         render()
     }
 
-    fun render() {
+    override fun render() {
         if (!isOpen) return
         val l = layout ?: return
         val c = call
-        val frame = PhoneFrame(layout = l, theme = theme, pressed = pressed, typed = typed)
+        val frame = PhoneFrame(layout = l, theme = theme, pressed = touch.pressed, typed = typed)
         painter.show(
             when {
                 c != null -> {
@@ -367,8 +338,6 @@ class PhoneScreen(
 
     private fun relativeTime(timeMs: Long): String =
         DateUtils.getRelativeTimeSpanString(timeMs, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
-
-    private fun inside(r: PixelRect, x: Int, y: Int) = x >= r.left && x < r.right && y >= r.top && y < r.bottom
 
     private companion object {
         const val MAX_TYPED = 32

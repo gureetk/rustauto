@@ -18,6 +18,8 @@ import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.WidgetCards
+import ca.gureet.rustauto.theme.drawTextLine
+import ca.gureet.rustauto.theme.toRectF
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -78,9 +80,9 @@ class TurnCardPainter {
             // No shadow, and the backgrounds part transparent; the arrow and text stay solid.
             fill.color = withAlpha(theme.surface, cardAlpha)
             val c = layout.px(OverlayLayout.CORNER_DP)
-            canvas.drawRoundRect(rectOf(frame), c, c, fill)
+            canvas.drawRoundRect(frame.toRectF(), c, c, fill)
         } else {
-            cards.draw(canvas, rectOf(frame), layout.px(OverlayLayout.CORNER_DP), theme, layout.px(1f))
+            cards.draw(canvas, frame.toRectF(), layout.px(OverlayLayout.CORNER_DP), theme, layout.px(1f))
         }
         val corner = layout.px(OverlayLayout.BLOCK_CORNER_DP)
 
@@ -88,7 +90,7 @@ class TurnCardPainter {
         val card = layout.turnCard
         if (card != null && guidance != null) {
             fill.color = if (seeThrough) withAlpha(theme.turnCard, blockAlpha) else theme.turnCard
-            canvas.drawRoundRect(rectOf(card), corner, corner, fill)
+            canvas.drawRoundRect(card.toRectF(), corner, corner, fill)
             when (guidance) {
                 is Guidance.Routing -> {
                     drawRouting(canvas, guidance, card, layout, theme)
@@ -103,7 +105,7 @@ class TurnCardPainter {
         val eta = display.eta
         if (etaRect != null && eta != null) {
             fill.color = if (seeThrough) withAlpha(theme.surfaceTonal, cardAlpha) else theme.surfaceTonal
-            canvas.drawRoundRect(rectOf(etaRect), corner, corner, fill)
+            canvas.drawRoundRect(etaRect.toRectF(), corner, corner, fill)
             val end = layout.end
             val textArea = if (end != null) PixelRect(etaRect.left, etaRect.top, end.left - etaRect.left + layout.px(8f).roundToInt(), etaRect.height) else etaRect
             drawEta(canvas, eta, textArea, layout, theme)
@@ -159,7 +161,7 @@ class TurnCardPainter {
             text.typeface = bold
             text.textSize = layout.px(OverlayLayout.DISTANCE_TEXT_DP)
             text.color = color
-            drawText(canvas, distance, textLeft, textLeft + textWidth, y, distanceLine)
+            canvas.drawTextLine(text, distance, textLeft, textLeft + textWidth, y, distanceLine)
             y += distanceLine
         }
         if (road != null) {
@@ -175,7 +177,7 @@ class TurnCardPainter {
         text.textSize = layout.px(OverlayLayout.NEXT_LABEL_DP)
         text.color = theme.onSurfaceVariant
         val label = "Then"
-        drawText(canvas, label, left, strip.right.toFloat(), strip.top.toFloat(), strip.height.toFloat())
+        canvas.drawTextLine(text, label, left, strip.right.toFloat(), strip.top.toFloat(), strip.height.toFloat())
 
         val icon = layout.px(OverlayLayout.NEXT_ICON_DP)
         val iconLeft = left + text.measureText(label) + layout.px(10f)
@@ -187,7 +189,7 @@ class TurnCardPainter {
         text.typeface = medium
         text.textSize = layout.px(OverlayLayout.NEXT_TEXT_DP)
         text.color = theme.onSurface
-        drawText(canvas, value, rect.right + layout.px(10f), strip.right - layout.px(10f), strip.top.toFloat(), strip.height.toFloat())
+        canvas.drawTextLine(text, value, rect.right + layout.px(10f), strip.right - layout.px(10f), strip.top.toFloat(), strip.height.toFloat())
     }
 
     private fun drawLanes(canvas: Canvas, image: AppImage, strip: PixelRect, layout: OverlayLayout, theme: CarTheme) {
@@ -252,23 +254,13 @@ class TurnCardPainter {
         text.textSize = layout.px(OverlayLayout.ETA_TIME_TEXT_DP)
         text.color = (if (primary == eta.remainingTime) eta.timeColor else null)?.let { onBackground(it, theme.surfaceTonal, theme.accent) }
             ?: theme.accent
-        drawText(canvas, primary, left, right, top, timeLine)
+        canvas.drawTextLine(text, primary, left, right, top, timeLine)
         if (rest.isEmpty()) return
 
         text.typeface = medium
         text.textSize = layout.px(OverlayLayout.ETA_DETAIL_TEXT_DP)
         text.color = theme.onSurfaceVariant
-        drawText(canvas, rest.joinToString(" · "), left, right, top + timeLine, detailLine)
-    }
-
-    /** One line of [value] in the current [text] style, ellipsized to [left]..[right], centred in a [height] line at [top]. */
-    private fun drawText(canvas: Canvas, value: String, left: Float, right: Float, top: Float, height: Float) {
-        val width = right - left
-        if (width <= 0f || value.isEmpty()) return
-        val shown = ellipsize(value, width)
-        val metrics = text.fontMetrics
-        val baseline = top + (height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
-        canvas.drawText(shown, left, baseline, text)
+        canvas.drawTextLine(text, rest.joinToString(" · "), left, right, top + timeLine, detailLine)
     }
 
     private fun drawManeuver(canvas: Canvas, step: StepCard, area: RectF, color: Int, background: Int) {
@@ -433,11 +425,6 @@ class TurnCardPainter {
         layout.draw(canvas)
         canvas.restore()
     }
-
-    private fun ellipsize(value: String, width: Float): String =
-        TextUtils.ellipsize(value, text, width, TextUtils.TruncateAt.END).toString()
-
-    private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
 
     private companion object {
         /** The turn block stays at least this opaque however see-through the card is. */

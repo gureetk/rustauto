@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.Settings
@@ -22,12 +21,13 @@ import androidx.core.net.toUri
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
-import ca.gureet.rustauto.theme.ThemeChoice
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
 import ca.gureet.rustauto.media.MediaApps
 import ca.gureet.rustauto.messages.MessageSettings
 import ca.gureet.rustauto.phone.CallCenter
+import ca.gureet.rustauto.theme.AppDetails
+import ca.gureet.rustauto.theme.ThemeChoice
 
 /**
  * Car screen settings: which navigation app rustauto shows (or the test
@@ -212,7 +212,7 @@ class HostSettingsActivity : SettingsPage() {
         content.addView(subheading(R.string.host_settings_messages_apps))
         val muted = MessageSettings.mutedApps(this)
         val apps = MessageSettings.seenApps(this)
-            .mapNotNull { pkg -> appLabel(pkg)?.let { pkg to it } }
+            .mapNotNull { pkg -> AppDetails.label(this, pkg)?.let { pkg to it } }
             .sortedBy { it.second.lowercase() }
         if (apps.isEmpty()) content.addView(hint(R.string.host_settings_messages_no_apps))
         for ((pkg, label) in apps) {
@@ -280,13 +280,6 @@ class HostSettingsActivity : SettingsPage() {
             }
         }
         builder.show()
-    }
-
-    private fun appLabel(packageName: String): String? = try {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString()
-    } catch (e: PackageManager.NameNotFoundException) {
-        // Uninstalled since.
-        null
     }
 
     private fun selectableBackground(): Int {

@@ -121,8 +121,9 @@ to logcat as `media app check: …`.
   rail and the screen's edges (692x456 at (96, 12) on the DHU, 800x480 at
   160 dpi), with a 64 px header and 72 px rows with 56 px art.
   Lists stop at 960 dp wide on very wide screens; grids use the whole width.
-- Touch (`MediaTouch`): tap on release, drag past 8 dp to scroll, the
-  progress bar seeks when the app supports it.
+- Touch (`ListTouch`, shared with the other screens): tap on release, drag
+  past 8 dp to scroll, flick to leave the list gliding, a finger on a gliding
+  list stops it. The progress bar seeks when the app supports it.
 - Painting (`MediaPainter`) is a software canvas on the compositor's
   thread, only when something changes: once a second while music plays,
   and on taps, scrolling, new items and loaded art. Browsing is drawn in the

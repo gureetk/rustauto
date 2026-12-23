@@ -77,8 +77,9 @@ sealed interface TemplateTarget {
  *   buttons. Search screens put a search box in the header and open
  *   rustauto's keyboard ([Keyboard]) at the bottom.
  *
- * Lists scroll by dragging. Sizes are in dp scaled by the head unit's dpi and
- * the dashboard's UI scale, like the rest of the dashboard. On a small map
+ * Lists scroll by dragging and glide after a flick. Sizes are in dp scaled
+ * by the head unit's dpi and the dashboard's UI scale, like the rest of the
+ * dashboard. On a small map
  * (split screen on an 800x480 head unit) the card and its contents shrink
  * to [COMPACT_MIN] of that, and the card is only as tall as its contents,
  * so the map keeps most of its room.
@@ -138,26 +139,26 @@ data class TemplateLayout(
 
     /** The tappable thing under ([x], [y]), [TemplateTarget.Surface] for a card or panel, or null for the map. */
     fun hitTest(x: Int, y: Int): TemplateTarget? {
-        keys.firstOrNull { contains(it.rect, x, y, 0) }?.let { return TemplateTarget.KeyTarget(it.key) }
-        keyboard?.let { if (contains(it, x, y, 0)) return TemplateTarget.Surface }
+        keys.firstOrNull { it.rect.contains(x, y) }?.let { return TemplateTarget.KeyTarget(it.key) }
+        keyboard?.let { if (it.contains(x, y)) return TemplateTarget.Surface }
         val header = header
-        if (header != null && contains(header.rect, x, y, 0)) {
+        if (header != null && header.rect.contains(x, y)) {
             val buttons = listOfNotNull(header.start) + header.end
-            nearest(buttons, x, y, 0)?.let { return TemplateTarget.Button(it.action) }
-            searchBox?.let { if (contains(it, x, y, 0)) return TemplateTarget.SearchBox }
+            PixelRect.nearest(buttons, x, y, 0) { it.rect }?.let { return TemplateTarget.Button(it.action) }
+            searchBox?.let { if (it.contains(x, y)) return TemplateTarget.SearchBox }
             return TemplateTarget.Surface
         }
-        nearest(buttons, x, y, 0)?.let { return TemplateTarget.Button(it.action) }
+        PixelRect.nearest(buttons, x, y, 0) { it.rect }?.let { return TemplateTarget.Button(it.action) }
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        nearest(listOfNotNull(searchAction) + strip + mapStrip, x, y, slop)?.let { return TemplateTarget.Button(it.action) }
+        PixelRect.nearest(listOfNotNull(searchAction) + strip + mapStrip, x, y, slop) { it.rect }?.let { return TemplateTarget.Button(it.action) }
         val content = content
-        if (content != null && contains(content, x, y, 0)) {
-            rows.firstOrNull { contains(it.rect, x, y, 0) }?.let { slot ->
+        if (content != null && content.contains(x, y)) {
+            rows.firstOrNull { it.rect.contains(x, y) }?.let { slot ->
                 return if (slot.tappable) TemplateTarget.Row(slot.row) else TemplateTarget.Surface
             }
         }
         for (surface in listOfNotNull(panel, card, actionCard, mapPill, stripPill)) {
-            if (contains(surface, x, y, 0)) return TemplateTarget.Surface
+            if (surface.contains(x, y)) return TemplateTarget.Surface
         }
         return null
     }
@@ -165,7 +166,7 @@ data class TemplateLayout(
     /** Whether a drag at ([x], [y]) scrolls the list. */
     fun scrollsAt(x: Int, y: Int): Boolean {
         val content = content ?: return false
-        return maxScroll > 0 && contains(content, x, y, 0)
+        return maxScroll > 0 && content.contains(x, y)
     }
 
     /** The app's indexes of the rows on screen now, start inclusive and end exclusive, or null. */
@@ -317,17 +318,6 @@ data class TemplateLayout(
             }
             return b.build(toast)
         }
-
-        private fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-            x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop
-
-        private fun nearest(slots: List<ButtonSlot>, x: Int, y: Int, slop: Int): ButtonSlot? = slots
-            .filter { contains(it.rect, x, y, slop) }
-            .minByOrNull {
-                val dx = (x - (it.rect.left + it.rect.width / 2)).toLong()
-                val dy = (y - (it.rect.top + it.rect.height / 2)).toLong()
-                dx * dx + dy * dy
-            }
     }
 
     /** Builds one layout; kept separate so each kind of template reads top to bottom. */

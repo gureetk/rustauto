@@ -76,8 +76,6 @@ object CallCenter {
 
     val current: CallInfo? get() = service?.info() ?: fallback
 
-    val serviceBound: Boolean get() = service != null
-
     /**
      * The number rustauto last dialed and when: the telephony service never
      * gives an outgoing call's number, so the call screen uses this one.

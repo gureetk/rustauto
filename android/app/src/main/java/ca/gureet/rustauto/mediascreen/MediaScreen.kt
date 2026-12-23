@@ -11,9 +11,12 @@ import ca.gureet.rustauto.launcher.InstalledApps
 import ca.gureet.rustauto.media.MediaApp
 import ca.gureet.rustauto.media.MediaArt
 import ca.gureet.rustauto.media.MediaBrowserHost
+import ca.gureet.rustauto.projection.SceneCard
 import ca.gureet.rustauto.template.Key
 import ca.gureet.rustauto.template.Keyboard
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.Frames
+import ca.gureet.rustauto.theme.ListTouch
 
 /**
  * The full-screen media app on the car screen, like Android Auto's: rustauto
@@ -32,9 +35,9 @@ class MediaScreen(
     private val context: Context,
     private val painter: MediaPainter,
     private val installed: InstalledApps,
-) {
+) : SceneCard {
     private val art = MediaArt(context) { artVersion++; render() }
-    private val touch = MediaTouch()
+    private val touch = ListTouch<MediaTarget>(Frames.OnMain(), maxScroll = { layout?.maxScroll }, onScroll = { relayout() })
     private var apps: List<MediaApp> = emptyList()
 
     /** The screen opened before the apps were read; it picks one when they are. */
@@ -47,7 +50,6 @@ class MediaScreen(
     private var tab = 0
     private var path: List<Crumb> = emptyList()
     private var scrolls: List<Int> = emptyList()
-    private var scroll = 0
     private var query = ""
     private var keyboard = false
     private var numbers = false
@@ -66,11 +68,8 @@ class MediaScreen(
     var layout: MediaLayout? = null
         private set
 
-    var isOpen = false
+    override var isOpen = false
         private set
-
-    /** The package of the app the screen is connected to, if any. */
-    val packageName: String? get() = host?.app?.packageName
 
     /**
      * Opens the screen. [playingPackage] is the app playing on the phone, if
@@ -128,10 +127,10 @@ class MediaScreen(
     }
 
     /** Day or night colours, set by the scene before it renders. */
-    var theme: CarTheme = CarTheme.NIGHT
+    override var theme: CarTheme = CarTheme.NIGHT
 
     /** Lays the screen out in [area] (everything beside the rail). */
-    fun place(area: PixelRect, density: Float, scale: Float) {
+    override fun place(area: PixelRect, density: Float, scale: Float) {
         if (area != this.area || density != this.density || scale != this.scale) touch.cancel()
         this.area = area
         this.density = density
@@ -148,41 +147,35 @@ class MediaScreen(
     }
 
     /** A finger went down at ([x], [y]). Returns false if it's not on the screen. */
-    fun press(x: Int, y: Int): Boolean {
+    override fun press(x: Int, y: Int, timeMs: Long): Boolean {
         val current = layout ?: return false
-        val mine = touch.press(x, y, current)
-        if (mine) render()
-        return mine
+        val target = current.hitTest(x, y) ?: return false
+        touch.press(y, timeMs, target.takeIf { it != MediaTarget.Surface }, scrolls = current.scrollsAt(x, y))
+        render()
+        return true
     }
 
     /** The finger that [press] took moved or came up. */
-    fun onTouch(action: Int, x: Int, y: Int) {
+    override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val current = layout ?: return
         when (action) {
-            TouchMapping.ACTION_DRAG -> {
-                val dy = touch.drag(x, y, current)
-                if (dy != 0) {
-                    scroll = (current.scroll + dy).coerceIn(0, current.maxScroll)
-                    relayout()
-                } else {
-                    render()
-                }
-            }
+            TouchMapping.ACTION_DRAG -> if (touch.drag(y, timeMs, current.px(1f), current.hitTest(x, y))) relayout() else render()
             TouchMapping.ACTION_RELEASE -> {
-                val tapped = touch.release(x, y, current)
+                val tapped = touch.release(timeMs, current.px(1f), current.hitTest(x, y))
                 render()
                 tapped?.let { tap(it, x) }
             }
         }
     }
 
-    fun cancel() {
+    override fun cancel() {
         touch.cancel()
         render()
     }
 
-    fun stop() {
+    override fun stop() {
         isOpen = false
+        touch.cancel()
         host?.release()
         host = null
         art.stop()
@@ -199,7 +192,7 @@ class MediaScreen(
         tab = 0
         path = emptyList()
         scrolls = emptyList()
-        scroll = 0
+        touch.reset()
         query = ""
         keyboard = false
         view = MediaView.BROWSE
@@ -223,7 +216,7 @@ class MediaScreen(
     private fun showApps() {
         if (view != MediaView.APPS) previousView = view
         view = MediaView.APPS
-        scroll = 0
+        touch.reset()
         keyboard = false
     }
 
@@ -238,29 +231,29 @@ class MediaScreen(
                 keyboard = true
                 numbers = false
                 query = ""
-                scroll = 0
+                touch.reset()
                 h?.clearSearch()
             }
             MediaTarget.NowPlaying -> view = MediaView.PLAYBACK
             MediaTarget.Browse -> {
                 view = MediaView.BROWSE
-                scroll = 0
+                touch.reset()
             }
             MediaTarget.Queue -> {
                 h?.restoreQueueArt()
                 view = MediaView.QUEUE
-                scroll = 0
+                touch.reset()
                 relayout()
                 val active = h?.playback?.activeQueueId
                 val index = h?.queue?.indexOfFirst { it.id == active } ?: -1
-                if (index > 0) scroll = layout?.queueScrollTo(index) ?: 0
+                if (index > 0) touch.reset(layout?.queueScrollTo(index) ?: 0)
             }
             MediaTarget.SearchBox -> keyboard = true
             is MediaTarget.Tab -> if (target.index != tab) {
                 tab = target.index
                 path = emptyList()
                 scrolls = emptyList()
-                scroll = 0
+                touch.reset()
             }
             is MediaTarget.Item -> openItem(target.item)
             is MediaTarget.QueueItem -> {
@@ -292,7 +285,7 @@ class MediaScreen(
             MediaView.BROWSE -> if (path.isNotEmpty()) {
                 path.lastOrNull()?.let { host?.unload(it.id) }
                 path = path.dropLast(1)
-                scroll = scrolls.lastOrNull() ?: 0
+                touch.reset(scrolls.lastOrNull() ?: 0)
                 scrolls = scrolls.dropLast(1)
             }
             MediaView.SEARCH -> if (keyboard && host?.searchResults != null) {
@@ -301,7 +294,7 @@ class MediaScreen(
                 host?.clearSearch()
                 keyboard = false
                 view = MediaView.BROWSE
-                scroll = 0
+                touch.reset()
             }
             MediaView.QUEUE -> view = MediaView.PLAYBACK
             MediaView.APPS -> view = if (previousView == MediaView.APPS) MediaView.BROWSE else previousView
@@ -312,9 +305,9 @@ class MediaScreen(
     private fun openItem(item: BrowseItem) {
         val h = host ?: return
         if (item.browsable) {
-            scrolls = scrolls + (layout?.scroll ?: scroll)
+            scrolls = scrolls + touch.offset
             path = path + Crumb(item.id, item.title, item.childStyle)
-            scroll = 0
+            touch.reset()
             if (view == MediaView.SEARCH) {
                 view = MediaView.BROWSE
                 keyboard = false
@@ -335,7 +328,7 @@ class MediaScreen(
                 // The query stays out of the log.
                 Log.i(TAG, "media screen: search for ${query.length} characters")
                 keyboard = false
-                scroll = 0
+                touch.reset()
                 if (query.isNotBlank()) host?.search(query.trim())
             }
             else -> query = Keyboard.type(query, key)
@@ -384,7 +377,7 @@ class MediaScreen(
         val entries = apps.map { MediaAppEntry(it.packageName, it.label, MediaArt.appIcon(it.packageName)) }
         val app = h?.app?.let { a -> entries.firstOrNull { it.packageName == a.packageName } ?: MediaAppEntry(a.packageName, a.label, null) }
         if (h == null) {
-            return MediaModel(view = MediaView.APPS, apps = entries, appsLoading = !installed.loaded, scroll = scroll)
+            return MediaModel(view = MediaView.APPS, apps = entries, appsLoading = !installed.loaded, scroll = touch.offset)
         }
         val tabs = tabs(h)
         if (tab > tabs.lastIndex) tab = 0
@@ -408,7 +401,7 @@ class MediaScreen(
             playback = h.playback,
             queue = h.queue,
             queueTitle = h.queueTitle,
-            scroll = scroll,
+            scroll = touch.offset,
         )
     }
 
@@ -423,7 +416,7 @@ class MediaScreen(
         if (host == null) view = MediaView.APPS
         val next = MediaLayout.compute(m, a, density, scale, painter.measure)
         layout = next
-        scroll = next.scroll
+        touch.clamp(next.maxScroll)
         val wanted = next.visibleArt() + next.tabs.mapNotNull { m.tabs.getOrNull(it.index)?.icon } +
             listOfNotNull(m.playback?.art.takeIf { m.view == MediaView.PLAYBACK }) +
             m.playback?.custom.orEmpty().mapNotNull { it.icon }
@@ -432,7 +425,7 @@ class MediaScreen(
     }
 
     /** Hands the painter what to draw now. */
-    fun render() {
+    override fun render() {
         if (!isOpen) return
         val current = layout ?: return
         show(model(), current)

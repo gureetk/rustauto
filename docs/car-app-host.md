@@ -167,7 +167,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     player, as on landscape.
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
-    launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
+    launcher icons from `PackageManager`, cut to circles by `AppDetails`), and
     Restart picture (a setting, see Video below), the split/full
     toggle and the apps button at the far end. Every button is 56 dp with
     8 dp between them, or down to 6 if that makes room for all of them; the
@@ -189,7 +189,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     (`MessagingApps`, read on a background thread), less the ones turned
     off in the settings. The car apps and media apps are read in the
     background when the session starts, and again when an app is installed,
-    updated or removed (`InstalledApps`). More tiles than fit scroll and fling (`DragScroll`).
+    updated or removed (`InstalledApps`). More tiles than fit scroll and fling (`ListTouch`).
   - Motion (`theme/Motion.kt`, `theme/CardMotion.kt`): the launcher grows
     out of the apps button with its tiles coming in one after another, and a
     pressed tile dims and shrinks. A media app, the phone or a messaging
@@ -351,8 +351,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays
   (progress bar), once a minute for the clock, and on taps, track changes
-  and navigation updates. It logs `dashboard: first paint … ms` and then
-  `dashboard: 60 paints, average … ms, slowest … ms`.
+  and navigation updates.
 - Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
   800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 
@@ -442,7 +441,8 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
 - Touch: `CarAppScene` gives each finger to what it lands on first:
   rustauto's rail, player and cards, then the app's screen
   (`TemplateController`), then the map. On the app's screen a press
-  highlights a button or row, a drag beyond 8 dp scrolls the list instead,
+  highlights a button or row, a drag beyond 8 dp scrolls the list instead
+  (and a flick leaves it gliding until it slows or a finger stops it),
   and a release on the same target is a tap:
   - a button or row: `OnClickDelegate.sendClick()`;
   - a toggle row: `OnCheckedChangeDelegate.sendCheckedChange(!checked)`;
@@ -614,8 +614,6 @@ per video frame and only while something moves (`theme/Motion.kt`).
   of the buffer from the last frame), instead of the whole screen. A press
   or a new message that lands between choosing the line and painting it
   waits for the next frame, which is painted whole.
-- Logs: `messages banner: …` and `messages panel: … paints, average … ms,
-  slowest … ms`, like the dashboard's.
 - Play/Pause and Previous/Next shrink to 94% under the finger, with the
   tone over them.
 - Not animated yet: the split/full switch (the player and map snap to the
