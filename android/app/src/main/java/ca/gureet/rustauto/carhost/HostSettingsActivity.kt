@@ -1,5 +1,7 @@
 package ca.gureet.rustauto.carhost
 
+import android.Manifest
+import android.app.AppOpsManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -32,6 +34,7 @@ import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
 import ca.gureet.rustauto.media.MediaApps
 import ca.gureet.rustauto.messages.MessageSettings
+import ca.gureet.rustauto.phone.CallCenter
 
 /**
  * Car screen settings: which navigation app rustauto shows (or the test
@@ -44,6 +47,7 @@ import ca.gureet.rustauto.messages.MessageSettings
 class HostSettingsActivity : AppCompatActivity() {
     private var pad = 0
     private lateinit var mediaStatus: TextView
+    private lateinit var phoneStatus: TextView
     private var appCheck: MediaAppCheck? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,6 +81,7 @@ class HostSettingsActivity : AppCompatActivity() {
         addPlayerSection(content)
         addPortraitPlayerSection(content)
         addMessagesSection(content)
+        addPhoneSection(content)
         addMediaSection(content)
         addMediaAppsSection(content)
 
@@ -94,6 +99,8 @@ class HostSettingsActivity : AppCompatActivity() {
         mediaStatus.setText(
             if (MediaAccess.granted(this)) R.string.host_settings_media_granted else R.string.host_settings_media_missing,
         )
+        // Back from the permission dialog.
+        refreshPhoneStatus()
     }
 
     private fun addNavigationSection(content: LinearLayout) {
@@ -291,6 +298,42 @@ class HostSettingsActivity : AppCompatActivity() {
         return value.resourceId
     }
 
+    private fun addPhoneSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_phone_heading))
+        content.addView(hint(R.string.host_settings_phone_hint))
+        phoneStatus = TextView(this).apply {
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, pad / 4, 0, pad / 4)
+        }
+        content.addView(phoneStatus)
+        content.addView(Button(this).apply {
+            setText(R.string.host_settings_phone_button)
+            setOnClickListener {
+                val missing = PHONE_PERMISSIONS.keys.filter { !CallCenter.granted(this@HostSettingsActivity, it) }
+                if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), PHONE_REQUEST)
+            }
+        })
+    }
+
+    private fun refreshPhoneStatus() {
+        val missing = PHONE_PERMISSIONS.filterKeys { !CallCenter.granted(this, it) }.values
+        val access = if (missing.isEmpty()) {
+            getString(R.string.host_settings_phone_granted)
+        } else {
+            getString(R.string.host_settings_phone_missing, missing.joinToString(", "))
+        }
+        val full = getString(if (ongoingCallsAllowed()) R.string.host_settings_phone_full_on else R.string.host_settings_phone_full_off)
+        phoneStatus.text = "$access\n$full"
+    }
+
+    /** Whether the user allowed MANAGE_ONGOING_CALLS over adb, so Android binds the in-call service. */
+    private fun ongoingCallsAllowed(): Boolean = try {
+        getSystemService(AppOpsManager::class.java)
+            ?.unsafeCheckOpNoThrow("android:manage_ongoing_calls", applicationInfo.uid, packageName) == AppOpsManager.MODE_ALLOWED
+    } catch (e: RuntimeException) {
+        false
+    }
+
     private fun addMediaSection(content: LinearLayout) {
         content.addView(heading(R.string.host_settings_media_heading))
         content.addView(hint(R.string.host_settings_media_hint))
@@ -441,6 +484,17 @@ class HostSettingsActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val PHONE_REQUEST = 41
+
+        /** The phone screen's runtime permissions, with the names Android's settings use for them. */
+        val PHONE_PERMISSIONS = mapOf(
+            Manifest.permission.READ_PHONE_STATE to "Phone",
+            Manifest.permission.ANSWER_PHONE_CALLS to "Phone (answer calls)",
+            Manifest.permission.CALL_PHONE to "Phone (make calls)",
+            Manifest.permission.READ_CALL_LOG to "Call logs",
+            Manifest.permission.READ_CONTACTS to "Contacts",
+        )
+
         /** Quick replies are short; this keeps one to a line or two on the car screen. */
         const val MAX_REPLY_LENGTH = 80
         const val OPACITY_STEP = 5

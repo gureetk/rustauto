@@ -1,0 +1,264 @@
+package ca.gureet.rustauto.phone
+
+import android.content.Context
+import android.os.SystemClock
+import android.text.format.DateUtils
+import android.util.Log
+import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.theme.CarTheme
+import kotlin.math.abs
+
+/**
+ * The phone on the car screen: recents, contacts and a keypad to place
+ * calls, and the call itself (answer, decline, hang up, mute, touch tones).
+ * Drawn in the same place as the media screen, which it replaces while open.
+ *
+ * It opens by itself when a call rings or starts, and goes back to whatever
+ * was showing when the call ends, unless the driver opened it.
+ *
+ * Main thread only. Never logs names or numbers.
+ */
+class PhoneScreen(
+    private val context: Context,
+    private val painter: PhonePainter,
+    /** The screen opened or closed by itself (a call started or ended); the scene shows or hides its layer. */
+    private val onOpenChanged: (Boolean) -> Unit,
+) {
+    private val book = PhoneBook(context) { relayout() }
+    private val watcher = CallStateWatcher(context)
+    private val callListener: () -> Unit = { onCall() }
+
+    private var area: PixelRect? = null
+    private var unit = 1f
+    private var tab = PhoneTab.RECENTS
+    private var scroll = 0
+    private var typed = ""
+    private var callKeypad = false
+    private var call: CallInfo? = null
+    /** Opened for a call rather than by the driver: closes again when the call ends. */
+    private var openedForCall = false
+
+    private var pressed: PhoneTarget? = null
+    private var pressY = 0
+    private var lastY = 0
+    private var dragging = false
+
+    var theme: CarTheme = CarTheme.NIGHT
+    var layout: PhoneLayout? = null
+        private set
+    var isOpen = false
+        private set
+
+    /** A call is ringing or in progress. */
+    val inCall: Boolean get() = call != null
+
+    fun start() {
+        CallCenter.addListener(callListener)
+        watcher.start()
+        onCall()
+    }
+
+    fun stop() {
+        CallCenter.removeListener(callListener)
+        watcher.stop()
+        book.stop()
+        painter.show(null)
+    }
+
+    fun open() {
+        if (isOpen) return
+        isOpen = true
+        openedForCall = false
+        book.refresh()
+        relayout()
+    }
+
+    fun close() {
+        if (!isOpen) return
+        isOpen = false
+        cancel()
+        painter.show(null)
+    }
+
+    fun place(area: PixelRect, density: Float, scale: Float) {
+        this.area = area
+        unit = density * scale
+        relayout()
+    }
+
+    /** Once a second: the call's timer. */
+    fun tick() {
+        if (isOpen && call?.connectedAt != null) render()
+    }
+
+    private fun onCall() {
+        val previous = call
+        call = CallCenter.current
+        val now = call
+        if (now != null && previous == null) {
+            callKeypad = false
+            Log.i(TAG, "phone: call ${now.state.name.lowercase()}, ${if (now.fullControl) "full control" else "answer and hang up only"}")
+            if (!isOpen) {
+                isOpen = true
+                openedForCall = true
+                book.refresh()
+                onOpenChanged(true)
+            }
+        } else if (now == null && previous != null) {
+            Log.i(TAG, "phone: call ended")
+            book.refresh()
+            if (openedForCall && isOpen) {
+                close()
+                onOpenChanged(false)
+            }
+        }
+        relayout()
+    }
+
+    fun press(x: Int, y: Int): Boolean {
+        val l = layout ?: return false
+        if (!isOpen || !inside(l.area, x, y)) return false
+        pressed = l.hit(x, y)
+        pressY = y
+        lastY = y
+        dragging = false
+        render()
+        return true
+    }
+
+    fun onTouch(action: Int, x: Int, y: Int) {
+        val l = layout ?: return
+        when (action) {
+            TouchMapping.ACTION_DRAG -> {
+                if (l.list == null) return
+                if (!dragging && abs(y - pressY) > l.px(SLOP_DP)) {
+                    dragging = true
+                    pressed = null
+                }
+                if (dragging) {
+                    scroll = (scroll - (y - lastY)).coerceIn(0, l.maxScroll)
+                    lastY = y
+                    relayout()
+                }
+            }
+            TouchMapping.ACTION_RELEASE -> {
+                val target = pressed
+                pressed = null
+                if (!dragging && target != null && l.hit(x, y) == target) tap(target) else render()
+                dragging = false
+            }
+        }
+    }
+
+    fun cancel() {
+        pressed = null
+        dragging = false
+    }
+
+    private fun tap(target: PhoneTarget) {
+        when (target) {
+            is PhoneTarget.Tab -> {
+                if (target.tab != tab) scroll = 0
+                tab = target.tab
+                if (tab != PhoneTab.KEYPAD) book.refresh()
+            }
+            is PhoneTarget.Row -> rowNumber(target.index)?.let { CallCenter.call(context, it) }
+            is PhoneTarget.Digit -> if (call != null) {
+                CallCenter.tone(target.char)
+            } else if (typed.length < MAX_TYPED) {
+                typed += target.char
+            }
+            PhoneTarget.Backspace -> typed = typed.dropLast(1)
+            PhoneTarget.Dial -> if (CallCenter.call(context, typed)) typed = ""
+            PhoneTarget.Answer -> CallCenter.answer(context)
+            PhoneTarget.Decline, PhoneTarget.HangUp -> CallCenter.hangUp(context)
+            PhoneTarget.Mute -> call?.let { CallCenter.setMuted(!it.muted) }
+            PhoneTarget.CallKeypad -> callKeypad = !callKeypad
+        }
+        relayout()
+    }
+
+    private fun rowNumber(index: Int): String? = when (tab) {
+        PhoneTab.RECENTS -> book.recents.getOrNull(index)?.number
+        PhoneTab.CONTACTS -> book.contacts.getOrNull(index)?.number
+        PhoneTab.KEYPAD -> null
+    }
+
+    private fun view(): PhoneView {
+        val c = call ?: return PhoneView.Browse(tab)
+        return PhoneView.InCall(ringing = c.state == CallState.RINGING, fullControl = c.fullControl, keypad = callKeypad)
+    }
+
+    private fun relayout() {
+        val a = area
+        if (!isOpen || a == null) return
+        val rows = when (tab) {
+            PhoneTab.RECENTS -> book.recents.size
+            PhoneTab.CONTACTS -> book.contacts.size
+            PhoneTab.KEYPAD -> 0
+        }
+        val next = PhoneLayout.compute(a, unit, view(), rows, scroll)
+        scroll = next.scroll
+        layout = next
+        render()
+    }
+
+    fun render() {
+        if (!isOpen) return
+        val l = layout ?: return
+        val c = call
+        val frame = PhoneFrame(layout = l, theme = theme, pressed = pressed, typed = typed)
+        painter.show(
+            when {
+                c != null -> {
+                    val name = c.name ?: book.nameFor(c.number)
+                    frame.copy(
+                        callTitle = name ?: c.number ?: "Unknown caller",
+                        callSubtitle = callStatus(c, showNumber = name != null),
+                        muted = c.muted,
+                    )
+                }
+                tab == PhoneTab.RECENTS -> frame.copy(
+                    rows = book.recents.map { r ->
+                        val who = r.name ?: book.nameFor(r.number) ?: r.number
+                        PhoneRow(
+                            title = if (r.count > 1) "$who (${r.count})" else who,
+                            subtitle = "${KIND_LABELS.getValue(r.kind)} · ${relativeTime(r.timeMs)}",
+                            missed = r.kind == CallKind.MISSED,
+                        )
+                    },
+                    empty = if (book.canReadCallLog) "No recent calls" else "Allow call log access in rustauto's car screen settings",
+                )
+                tab == PhoneTab.CONTACTS -> frame.copy(
+                    rows = book.contacts.map { PhoneRow(if (it.starred) "★ ${it.name}" else it.name, it.number) },
+                    empty = if (book.canReadContacts) "No contacts with a phone number" else "Allow contacts access in rustauto's car screen settings",
+                )
+                else -> frame
+            },
+        )
+    }
+
+    private fun callStatus(c: CallInfo, showNumber: Boolean): String {
+        val state = when (c.state) {
+            CallState.RINGING -> "Incoming call"
+            CallState.DIALING -> "Calling…"
+            CallState.ON_HOLD -> "On hold"
+            CallState.ACTIVE -> c.connectedAt?.let { DateUtils.formatElapsedTime((SystemClock.elapsedRealtime() - it) / 1000) } ?: "In call"
+        }
+        val muted = if (c.muted) " · Muted" else ""
+        return if (showNumber && c.number != null) "${c.number} · $state$muted" else "$state$muted"
+    }
+
+    private fun relativeTime(timeMs: Long): String =
+        DateUtils.getRelativeTimeSpanString(timeMs, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS, DateUtils.FORMAT_ABBREV_RELATIVE).toString()
+
+    private fun inside(r: PixelRect, x: Int, y: Int) = x >= r.left && x < r.right && y >= r.top && y < r.bottom
+
+    private companion object {
+        const val TAG = "rustauto"
+        const val SLOP_DP = 8f
+        const val MAX_TYPED = 32
+        val KIND_LABELS = mapOf(CallKind.INCOMING to "Incoming", CallKind.OUTGOING to "Outgoing", CallKind.MISSED to "Missed")
+    }
+}
