@@ -44,6 +44,12 @@
     <string name="cert_expiry_soon_hint">Import a new certificate before then.</string>
     <string name="cert_expired_hint">Import a new certificate. Cars may refuse an expired one.</string>
     <string name="cert_expiry_unknown">Expiry date unknown</string>
+    <string name="cert_read_failed">Couldn\'t read the certificate file: %1$s</string>
+    <string name="key_read_failed">Couldn\'t read the private key file: %1$s</string>
+    <string name="cert_lost">Android closed rustauto while you chose the key, and the certificate you chose was lost. Tap Import certificate to choose both again.</string>
+    <string name="cert_import_failed">Couldn\'t import the certificate: %1$s</string>
+    <string name="cert_save_failed">Couldn\'t save the certificate: %1$s</string>
+    <string name="cert_load_failed">Couldn\'t read the saved certificate: %1$s</string>
     <string name="pick_cert_prompt">Step 1/2: select certificate PEM file</string>
     <string name="pick_key_prompt">Step 2/2: select matching private key PEM file</string>
     <string name="notification_channel_name">rustauto projection</string>

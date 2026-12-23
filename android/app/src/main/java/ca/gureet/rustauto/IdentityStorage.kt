@@ -10,17 +10,15 @@ import java.io.IOException
 import java.time.Instant
 
 /**
- * Stores the user-imported certificate and private key PEM files in app-private
- * `filesDir` and imports them into Rust via [RustAuto.nativeImportIdentity].
+ * Stores the user-imported certificate and private key PEM in app-private
+ * `filesDir` ([IdentityFile]) and imports them into Rust via
+ * [RustAuto.nativeImportIdentity].
  *
  * Private key contents are NEVER logged.
  */
 object IdentityStorage {
     private const val TAG = "rustauto"
     private const val DIR_NAME = "identities"
-    private const val CERT_FILE = "phone_cert.pem"
-    private const val KEY_FILE = "phone_key.pem"
-    private const val LABEL_FILE = "phone_label.txt"
     private const val NATIVE_LABEL = "phone"
     private const val MAX_PEM_BYTES = 1024 * 1024 // 1 MiB safety cap
 
@@ -90,94 +88,47 @@ object IdentityStorage {
         keyBytes: ByteArray,
         displayName: String,
     ): ImportResult {
-        val error = try {
-            RustAuto.nativeImportIdentity(certBytes, keyBytes, NATIVE_LABEL)
-        } catch (err: Throwable) {
-            Log.e(TAG, "nativeImportIdentity threw", err)
-            return ImportResult.Failure("Native import failed: ${err.message}")
-        }
-        if (error != null) {
-            Log.w(TAG, "Certificate import rejected: $error")
-            return ImportResult.Failure(error)
-        }
-
+        importIntoNative(context, certBytes, keyBytes)?.let { return ImportResult.Failure(it) }
         return try {
-            val dir = File(context.filesDir, DIR_NAME)
-            if (!dir.exists() && !dir.mkdirs()) {
-                return ImportResult.Failure("Could not create private identity directory")
-            }
-            writePrivateAtomically(dir, CERT_FILE, certBytes)
-            writePrivateAtomically(dir, KEY_FILE, keyBytes)
-            writePrivateAtomically(dir, LABEL_FILE, displayName.toByteArray(Charsets.UTF_8))
-            val notAfter = expiryOf(certBytes)
+            identityFile(context).save(SavedIdentity(displayName, certBytes, keyBytes))
+            val notAfter = expiry()
             Log.i(TAG, "Imported and saved identity '$displayName', expires ${notAfter ?: "(unknown)"}")
             ImportResult.Success(displayName, notAfter)
         } catch (err: IOException) {
-            Log.e(TAG, "Failed to persist imported certificate files", err)
-            ImportResult.Failure("Failed to save certificate files: ${err.message}")
+            Log.e(TAG, "Failed to save the imported certificate", err)
+            ImportResult.Failure(context.getString(R.string.cert_save_failed, reason(err)))
         }
     }
 
     /**
-     * Reloads previously saved PEM bytes from `filesDir` into Rust. Safe to call
+     * Reloads the saved identity from `filesDir` into Rust. Safe to call
      * on every Activity and Service start.
      */
     fun loadSavedIntoNative(context: Context): LoadResult {
-        val dir = File(context.filesDir, DIR_NAME)
-        val certFile = File(dir, CERT_FILE)
-        val keyFile = File(dir, KEY_FILE)
-        if (!certFile.isFile || !keyFile.isFile) {
-            return LoadResult.Missing
-        }
-
-        val certBytes: ByteArray
-        val keyBytes: ByteArray
-        val displayName: String
-        try {
-            certBytes = certFile.readBytes()
-            keyBytes = keyFile.readBytes()
-            val labelFile = File(dir, LABEL_FILE)
-            displayName = if (labelFile.isFile) {
-                labelFile.readText(Charsets.UTF_8).trim().ifEmpty { CERT_FILE }
-            } else {
-                CERT_FILE
-            }
+        val saved = try {
+            identityFile(context).load() ?: return LoadResult.Missing
         } catch (err: IOException) {
-            Log.e(TAG, "Failed to read saved identity files", err)
-            return LoadResult.Failure("Failed to read saved certificate: ${err.message}")
+            Log.e(TAG, "Failed to read the saved certificate", err)
+            return LoadResult.Failure(context.getString(R.string.cert_load_failed, reason(err)))
         }
-
-        val error = try {
-            RustAuto.nativeImportIdentity(certBytes, keyBytes, NATIVE_LABEL)
-        } catch (err: Throwable) {
-            Log.e(TAG, "nativeImportIdentity threw while reloading saved identity", err)
-            return LoadResult.Failure("Native import failed: ${err.message}")
-        }
-        if (error != null) {
-            Log.w(TAG, "Saved identity failed validation: $error")
-            return LoadResult.Failure(error)
-        }
-        return LoadResult.Loaded(displayName, expiryOf(certBytes))
+        importIntoNative(context, saved.cert, saved.key)?.let { return LoadResult.Failure(it) }
+        return LoadResult.Loaded(saved.name, expiry())
     }
 
-    private fun expiryOf(certBytes: ByteArray): Instant? =
-        CertificateExpiry.notAfter(certBytes).also {
-            if (it == null) Log.w(TAG, "Couldn't read the certificate's expiry date")
-        }
+    /** What went wrong, in a few words, for a message. */
+    fun reason(err: Throwable): String = err.message ?: err.javaClass.simpleName
 
-    private fun writePrivateAtomically(dir: File, filename: String, bytes: ByteArray) {
-        val tmp = File(dir, "$filename.tmp")
-        val target = File(dir, filename)
-        tmp.writeBytes(bytes)
-        tmp.setReadable(false, false)
-        tmp.setReadable(true, true)
-        tmp.setWritable(false, false)
-        tmp.setWritable(true, true)
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(bytes)
-            target.setReadable(false, false)
-            target.setReadable(true, true)
-            tmp.delete()
-        }
+    private fun identityFile(context: Context) = IdentityFile(File(context.filesDir, DIR_NAME))
+
+    /** Returns null once Rust has accepted the pair, or what's wrong with it. */
+    private fun importIntoNative(context: Context, certBytes: ByteArray, keyBytes: ByteArray): String? = try {
+        RustAuto.nativeImportIdentity(certBytes, keyBytes, NATIVE_LABEL)
+            ?.also { Log.w(TAG, "Certificate rejected: $it") }
+    } catch (err: Throwable) {
+        Log.e(TAG, "nativeImportIdentity threw", err)
+        context.getString(R.string.cert_import_failed, reason(err))
     }
+
+    private fun expiry(): Instant? =
+        RustAuto.nativeCertificateNotAfter(NATIVE_LABEL).takeIf { it != Long.MIN_VALUE }?.let(Instant::ofEpochSecond)
 }
