@@ -7,10 +7,10 @@ seconds counter, and frame number) to Google's Desktop Head Unit (DHU) over
 
 ## Prerequisites
 
-- Rust stable toolchain with the Android target(s) installed:
+- [rustup](https://rustup.rs). It installs the Rust version and Android target
+  named in [`rust-toolchain.toml`](../rust-toolchain.toml) by itself. For x86_64
+  Android emulators, also run this inside the repository:
   ```sh
-  rustup target add aarch64-linux-android
-  # Optional, for x86_64 Android emulators:
   rustup target add x86_64-linux-android
   ```
 - [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk):

@@ -23,10 +23,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+      - name: Install the Rust version from rust-toolchain.toml
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
@@ -41,7 +39,7 @@ jobs:
           tool: cargo-audit
       # Checks both lockfiles against the RustSec advisory database, which
       # lists known vulnerabilities and crates pulled from crates.io for
-      # malicious code. Accepted advisories are listed in .cargo/audit.toml.
+      # malicious code. To accept one, list it in .cargo/audit.toml.
       # The binary is called directly so rustup does not install the toolchain
       # from rust-toolchain.toml first; the audit only reads the lockfiles.
       - name: Audit Cargo.lock
@@ -53,10 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
-        with:
-          toolchain: stable
-          targets: aarch64-linux-android
+      - name: Install the Rust version from rust-toolchain.toml
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
@@ -73,10 +69,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
-        with:
-          toolchain: stable
-          targets: aarch64-linux-android
+      - name: Install the Rust version from rust-toolchain.toml
+        run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
@@ -107,6 +101,6 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
         with:
           tool: cargo-fuzz@0.13.2
-      # rust-toolchain.toml pins stable, so ask for nightly explicitly. The
+      # rust-toolchain.toml pins a stable release, so ask for nightly explicitly. The
       # prebuilt cargo-fuzz is a musl binary and would default to a musl target.
       - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu

@@ -1,4 +1,6 @@
 [toolchain]
-channel = "stable"
+# One exact release, so a new Rust version cannot change or break CI by itself.
+# CI and local builds both install the version named here.
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 targets = ["aarch64-linux-android"]
