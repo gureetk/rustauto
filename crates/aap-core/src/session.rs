@@ -68,7 +68,8 @@ pub struct SessionConfig {
     /// Zero-based index into the [`TlsBackend`]'s imported phone identities.
     pub identity_index: usize,
     /// Zero-based index into the video channel's advertised `video_configs`
-    /// sent in `START_INDICATION`.
+    /// sent in `START_INDICATION`. If rustauto doesn't know that one's size or
+    /// frame rate, it takes the first one it does know.
     pub video_config_index: usize,
     /// Interval between phone-initiated `PING_REQUEST` messages while `Ready`.
     pub ping_interval: Duration,
@@ -205,6 +206,12 @@ pub enum CloseCause {
         /// Number of video configs advertised by the head unit.
         available: usize,
     },
+    /// Every video config the head unit advertised has a size rustauto doesn't
+    /// know.
+    VideoSizesUnknown {
+        /// Raw `video_resolution` of each config, in order.
+        resolutions: Vec<i32>,
+    },
     /// Head unit rejected video channel setup (`AVChannelSetupResponse`).
     VideoSetupFailed {
         /// Video channel id.
@@ -298,6 +305,10 @@ impl fmt::Display for CloseCause {
             } => write!(
                 f,
                 "video channel {channel} has no config at index {requested_index} (advertised {available})"
+            ),
+            Self::VideoSizesUnknown { resolutions } => write!(
+                f,
+                "head unit only offers video sizes rustauto doesn't know (resolution numbers {resolutions:?})"
             ),
             Self::VideoSetupFailed { channel, status } => {
                 write!(f, "video channel {channel} setup failed (status={status})")
@@ -1577,19 +1588,24 @@ impl Session {
                             .and_then(|hu| hu.channels.iter().find(|c| c.id == msg.channel))
                             .map_or(&[][..], |c| c.video_configs.as_slice());
                         let requested_index = self.config.video_config_index;
-                        let chosen = configs
-                            .get(requested_index)
-                            .cloned()
-                            .zip(u32::try_from(requested_index).ok());
-                        let Some((chosen_config, config_index_u32)) = chosen else {
-                            self.close_with_goodbye(
+                        let Some((config_index_u32, chosen_config)) =
+                            choose_video_config(configs, requested_index)
+                        else {
+                            let cause = if requested_index < configs.len() {
+                                CloseCause::VideoSizesUnknown {
+                                    resolutions: configs
+                                        .iter()
+                                        .map(|config| config.resolution.to_wire())
+                                        .collect(),
+                                }
+                            } else {
                                 CloseCause::VideoConfigUnavailable {
                                     channel: msg.channel,
                                     requested_index,
                                     available: configs.len(),
-                                },
-                                &mut outputs,
-                            );
+                                }
+                            };
+                            self.close_with_goodbye(cause, &mut outputs);
                             return Ok(outputs);
                         };
                         let (video, setup_outputs) =
@@ -2096,6 +2112,34 @@ enum HandshakeStepError {
     Tls(TlsError),
 }
 
+/// The video config to use, with its index: the one at `requested` if both its
+/// size and frame rate are known, otherwise the first one like that. An unknown
+/// frame rate is still better than no picture, an unknown size isn't: the head
+/// unit would get a stream of another size than it set up for.
+fn choose_video_config(
+    configs: &[VideoConfigInfo],
+    requested: usize,
+) -> Option<(u32, VideoConfigInfo)> {
+    configs.get(requested)?;
+    let size_known = |config: &VideoConfigInfo| config.resolution.dimensions().is_some();
+    let all_known = |config: &VideoConfigInfo| size_known(config) && config.fps.as_u32().is_some();
+    // The requested one first, then the rest in the head unit's order.
+    let find = |known: &dyn Fn(&VideoConfigInfo) -> bool| {
+        std::iter::once(requested)
+            .chain(0..configs.len())
+            .find_map(|index| Some((index, configs.get(index).filter(|c| known(c))?)))
+    };
+    let (index, config) = find(&all_known).or_else(|| find(&size_known))?;
+    if index != requested {
+        tracing::warn!(
+            requested,
+            chosen = index,
+            "rustauto doesn't know video config {requested}'s size or frame rate; using config {index}"
+        );
+    }
+    Some((u32::try_from(index).ok()?, config.clone()))
+}
+
 fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
     // Channel 0 control messages use control=false (MESSAGE_TYPE_SPECIFIC),
     // while CHANNEL_OPEN_REQUEST on non-zero channels sets control=true.
@@ -2472,6 +2516,45 @@ mod tests {
         ];
         for (cause, end) in ends {
             assert_eq!(cause.end(), end, "{cause}");
+        }
+    }
+
+    #[test]
+    fn a_video_config_with_unknown_numbers_is_passed_over() {
+        let configs = |wire: &[(i32, i32)]| -> Vec<VideoConfigInfo> {
+            wire.iter()
+                .map(|&(resolution, fps)| VideoConfigInfo {
+                    resolution: VideoResolution::from_wire(resolution),
+                    fps: VideoFps::from_wire(fps),
+                    margin_width: 0,
+                    margin_height: 0,
+                    dpi: 160,
+                    additional_depth: None,
+                })
+                .collect()
+        };
+        // (resolution, fps) of each config, the requested index, the chosen one.
+        type Case<'a> = (&'a [(i32, i32)], usize, Option<u32>);
+        let cases: [Case; 9] = [
+            (&[(1, 2), (2, 2)], 0, Some(0)),
+            (&[(1, 2), (2, 2)], 1, Some(1)),
+            (&[(77, 2), (2, 2)], 0, Some(1)),
+            (&[(1, 9), (77, 2), (2, 1)], 0, Some(2)),
+            (&[(1, 2), (77, 2)], 1, Some(0)),
+            // An unknown frame rate only when there's nothing better.
+            (&[(77, 2), (2, 9)], 0, Some(1)),
+            (&[(77, 2), (0, 1)], 0, None),
+            (&[(1, 2)], 1, None),
+            (&[], 0, None),
+        ];
+        for (wire, requested, expected) in cases {
+            let configs = configs(wire);
+            let chosen = choose_video_config(&configs, requested);
+            assert_eq!(chosen.as_ref().map(|c| c.0), expected, "{wire:?}");
+            if let Some((index, config)) = chosen {
+                let index = usize::try_from(index).expect("small");
+                assert_eq!(Some(&config), configs.get(index));
+            }
         }
     }
 
