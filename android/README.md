@@ -1,9 +1,11 @@
 # Android app (`ca.gureet.rustauto`)
 
-Thin Kotlin shell over `crates/aap-jni` (`librustauto.so`). Streams an
-on-device `MediaCodec` H.264 Baseline test pattern (colour bars, elapsed
-seconds counter, and frame number) to Google's Desktop Head Unit (DHU) over
-`adb forward`, and uses the same session path for a USB accessory fd in a car.
+The Android app, in Kotlin, over `crates/aap-jni` (`librustauto.so`). It draws
+the car screen (a navigation app's map and screens, music, messages, calls and
+an app launcher), encodes it with `MediaCodec` as H.264 Baseline video, and
+streams it to a car over USB or to Google's Desktop Head Unit (DHU) over `adb
+forward`. Rust speaks the protocol. Without a navigation app it shows a test
+pattern.
 
 ## Prerequisites
 
@@ -40,9 +42,9 @@ Useful Gradle flags:
   ```sh
   ./gradlew assembleDebug -PrustTargets=arm64-v8a,x86_64
   ```
-- Run the pure-Kotlin JVM unit tests (`VideoPacerTest`, no NDK required):
+- Run the unit tests, which need neither a phone nor the NDK:
   ```sh
-  ./gradlew testDebugUnitTest
+  ./gradlew testDebugUnitTest -PskipRustBuild=true
   ```
 - Run Android's own checker, as CI does (no NDK required):
   ```sh
@@ -160,8 +162,8 @@ details. To test the Android app against the DHU on your PC:
    ```
 4. Watch **Session state** progress to `Ready`, **Head unit** populate,
    **Video** show the negotiated resolution and frame rate, and **Frames sent**
-   climb while the colour-bar test pattern with seconds counter and frame
-   number plays in the DHU window.
+   climb while the DHU window shows the car screen, or the colour-bar test
+   pattern if no navigation app is installed.
 5. To inspect Rust and Kotlin logs live:
    ```sh
    adb logcat -s rustauto
@@ -205,8 +207,6 @@ cards leave clear. Background in
 1. Set up as in Milestone 2 above, with Vela Maps chosen, and start desk mode
    and the DHU.
 2. On the phone, start navigating in Vela to somewhere a few streets away.
-   Touch on the car screen isn't passed through yet, so the phone is where
-   you pick the destination and start.
 3. The DHU should show the cards in a column on the left, with Vela's map and
    vehicle marker in the clear area on the right. Turn cards hide again when
    navigation ends.
@@ -402,8 +402,8 @@ Background in
 
 1. In rustauto, tap **Car screen settings** and set **Car screen theme** to
    Automatic (follows the car, then the phone's dark theme), Light or Dark.
-   **See-through turn card** under it lets the map show through the turn
-   card's background (off by default). The rail shows the phone's battery
+   The sliders under it let the map show through the turn card and the
+   split-screen music player (solid by default). The rail shows the phone's battery
    and Wi-Fi or mobile signal under the clock.
 2. Play music on the phone, start desk mode and the DHU as above, once with
    no config (800x480), once with [`dhu/portrait.ini`](dhu/portrait.ini) and
