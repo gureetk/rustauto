@@ -793,11 +793,11 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
             .expect("spawn");
     assert!(matches!(
         expect_single_closed(&rx),
-        CloseReason::Tls(TlsError::Rustls(_))
+        CloseReason::Tls(err) if matches!(*err, TlsError::Rustls(_))
     ));
     assert!(matches!(
         handle.join().expect("join"),
-        CloseReason::Tls(TlsError::Rustls(_))
+        CloseReason::Tls(err) if matches!(*err, TlsError::Rustls(_))
     ));
 
     // 5. Encrypted frame received while TLS handshake is still in progress.
@@ -818,11 +818,11 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
     .expect("spawn");
     assert!(matches!(
         expect_single_closed(&rx),
-        CloseReason::Tls(TlsError::HandshakeNotComplete)
+        CloseReason::Tls(err) if matches!(*err, TlsError::HandshakeNotComplete)
     ));
     assert!(matches!(
         handle.join().expect("join"),
-        CloseReason::Tls(TlsError::HandshakeNotComplete)
+        CloseReason::Tls(err) if matches!(*err, TlsError::HandshakeNotComplete)
     ));
 
     // 6. Poisoned SharedTls lock on reader returns CloseReason::LockPoisoned.

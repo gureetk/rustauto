@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::framing::MessageFlags;
-use aap_core::session::SessionEnd;
+use aap_core::session::{SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use aap_proto::wifi;
 use bytes::Bytes;
@@ -26,8 +26,8 @@ use prost::Message as _;
 #[cfg(unix)]
 use rustauto::host::UsbLink;
 use rustauto::host::{
-    HostConfig, HostError, HostEvents, SessionHost, TouchAction, TouchInput, TouchPointer,
-    VideoStart, import_identity_pem,
+    HostError, HostEvents, SessionHost, TouchAction, TouchInput, TouchPointer, VideoStart,
+    import_identity_pem,
 };
 
 use common::{
@@ -142,8 +142,8 @@ fn drain_remaining_events(rx: &mpsc::Receiver<RecordedEvent>, seen: &mut Vec<Rec
     }
 }
 
-fn test_host_config() -> HostConfig {
-    HostConfig {
+fn test_host_config() -> SessionConfig {
+    SessionConfig {
         device_name: "rustauto-jni-test".to_owned(),
         device_brand: "rustauto".to_owned(),
         identity_index: 0,

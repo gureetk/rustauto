@@ -81,7 +81,7 @@ impl Default for TransportConfig {
 }
 
 /// Reason a [`Transport`] stopped.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum CloseReason {
     /// The peer cleanly closed the stream (EOF on read).
     Eof,
@@ -97,7 +97,7 @@ pub enum CloseReason {
     /// The peer sent malformed, oversized, or out-of-order AAP frames.
     Framing(FramingError),
     /// TLS decryption failed on an incoming encrypted frame.
-    Tls(TlsError),
+    Tls(Arc<TlsError>),
     /// An incoming encrypted frame arrived before a TLS session was installed.
     NoTlsSession,
     /// A shared transport mutex (such as [`SharedTls`]) was poisoned.
@@ -110,26 +110,6 @@ pub enum CloseReason {
     /// has given up on this session. Only from a [`UsbLink`], which keeps
     /// that request for the next session.
     StartedOver,
-}
-
-impl Clone for CloseReason {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Eof => Self::Eof,
-            Self::Disconnected => Self::Disconnected,
-            Self::Io { kind, message } => Self::Io {
-                kind: *kind,
-                message: message.clone(),
-            },
-            Self::Framing(err) => Self::Framing(err.clone()),
-            Self::Tls(err) => Self::Tls(clone_tls_error(err)),
-            Self::NoTlsSession => Self::NoTlsSession,
-            Self::LockPoisoned => Self::LockPoisoned,
-            Self::WriterFailed(err) => Self::WriterFailed(Arc::clone(err)),
-            Self::ReceiverDropped => Self::ReceiverDropped,
-            Self::StartedOver => Self::StartedOver,
-        }
-    }
 }
 
 impl fmt::Display for CloseReason {
@@ -547,9 +527,11 @@ fn decrypt_payload(tls: &SharedTls, ciphertext: &[u8]) -> Result<Bytes, CloseRea
         return Err(CloseReason::NoTlsSession);
     };
     if session.is_handshaking() {
-        return Err(CloseReason::Tls(TlsError::HandshakeNotComplete));
+        return Err(CloseReason::Tls(Arc::new(TlsError::HandshakeNotComplete)));
     }
-    session.decrypt(ciphertext).map_err(CloseReason::Tls)
+    session
+        .decrypt(ciphertext)
+        .map_err(|err| CloseReason::Tls(Arc::new(err)))
 }
 
 fn send_message_to_hub(hub: &Arc<Mutex<EventHub>>, msg: Message) -> Result<bool, CloseReason> {
@@ -606,29 +588,5 @@ fn is_enodev(err: &io::Error) -> bool {
     {
         let _ = err;
         false
-    }
-}
-
-fn clone_tls_error(err: &TlsError) -> TlsError {
-    match err {
-        TlsError::NoCertificate => TlsError::NoCertificate,
-        TlsError::NoPrivateKey => TlsError::NoPrivateKey,
-        TlsError::PrivateKeyParse(msg) => TlsError::PrivateKeyParse(msg.clone()),
-        TlsError::PublicKeyUnavailable => TlsError::PublicKeyUnavailable,
-        TlsError::KeyMismatch => TlsError::KeyMismatch,
-        TlsError::CertParse(msg) => TlsError::CertParse(msg.clone()),
-        TlsError::NoIdentities => TlsError::NoIdentities,
-        TlsError::InvalidIdentityIndex { index, count } => TlsError::InvalidIdentityIndex {
-            index: *index,
-            count: *count,
-        },
-        TlsError::HandshakeNotComplete => TlsError::HandshakeNotComplete,
-        TlsError::HandshakeAlreadyComplete => TlsError::HandshakeAlreadyComplete,
-        TlsError::Alert { description } => TlsError::Alert {
-            description: description.clone(),
-        },
-        TlsError::CloseNotify => TlsError::CloseNotify,
-        TlsError::Rustls(inner) => TlsError::Rustls(inner.clone()),
-        TlsError::Io(msg) => TlsError::Io(msg.clone()),
     }
 }
