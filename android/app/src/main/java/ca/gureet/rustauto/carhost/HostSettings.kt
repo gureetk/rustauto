@@ -37,11 +37,8 @@ object HostSettings {
     private const val KEY_PORTRAIT_PLAYER = "portrait_player_size"
     private const val KEY_MEDIA_APP = "media_app"
     private const val KEY_THEME = "car_theme"
-    private const val KEY_SEE_THROUGH = "see_through_turn_card"
     private const val KEY_TURN_OPACITY = "turn_card_opacity"
     private const val KEY_PLAYER_OPACITY = "player_opacity"
-    /** What the old see-through switch meant: about 55% opaque. */
-    private const val LEGACY_SEE_THROUGH_PERCENT = 55
     const val MIN_OPACITY_PERCENT = 30
     const val MAX_OPACITY_PERCENT = 100
     private const val KEY_VOICE = "voice_button"
@@ -106,15 +103,9 @@ object HostSettings {
         prefs(context).edit().putString(KEY_THEME, choice.name).apply()
     }
 
-    /**
-     * How opaque the turn card's background is, in percent (100: solid, the
-     * map doesn't show through). Carries over the old see-through switch.
-     */
-    fun turnCardOpacity(context: Context): Int {
-        val prefs = prefs(context)
-        val legacy = if (prefs.getBoolean(KEY_SEE_THROUGH, false)) LEGACY_SEE_THROUGH_PERCENT else MAX_OPACITY_PERCENT
-        return clampOpacity(prefs.getInt(KEY_TURN_OPACITY, legacy))
-    }
+    /** How opaque the turn card's background is, in percent (100: solid, the map doesn't show through). */
+    fun turnCardOpacity(context: Context): Int =
+        clampOpacity(prefs(context).getInt(KEY_TURN_OPACITY, MAX_OPACITY_PERCENT))
 
     fun saveTurnCardOpacity(context: Context, percent: Int) {
         prefs(context).edit().putInt(KEY_TURN_OPACITY, clampOpacity(percent)).apply()

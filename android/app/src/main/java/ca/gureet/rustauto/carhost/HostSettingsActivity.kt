@@ -10,27 +10,18 @@ import android.os.Bundle
 import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
-import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.net.toUri
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.PortraitPlayerSize
-import ca.gureet.rustauto.dashboard.TouchMode
 import ca.gureet.rustauto.theme.ThemeChoice
 import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaAppCheck
@@ -44,41 +35,17 @@ import ca.gureet.rustauto.phone.CallCenter
  * (banners, reading aloud, which apps, quick replies), the notification
  * access the player and messages need, and a check of which media apps let
  * rustauto browse them. Choices apply from the next session, except the
- * message settings, returning after a call, the frame rate and skipping, and
- * how touches are read, which apply at once.
+ * message settings and returning after a call, which apply at once. The
+ * settings for test drives are in [DebugSettingsActivity].
  */
-class HostSettingsActivity : AppCompatActivity() {
-    private var pad = 0
+class HostSettingsActivity : SettingsPage() {
     private lateinit var mediaStatus: TextView
     private lateinit var phoneStatus: TextView
     private var appCheck: MediaAppCheck? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        pad = (16 * resources.displayMetrics.density).toInt()
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-        }
-        val root = ScrollView(this).apply {
-            isFillViewport = true
-            addView(content)
-        }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
-            )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-
-        content.addView(TextView(this).apply {
-            setText(R.string.host_settings_title)
-            textSize = 24f
-            setTypeface(typeface, Typeface.BOLD)
-        })
-        content.addView(hint(R.string.host_settings_hint))
-
+        val content = showPage(R.string.host_settings_title, R.string.host_settings_hint)
         addNavigationSection(content)
         addThemeSection(content)
         addVoiceSection(content)
@@ -89,10 +56,7 @@ class HostSettingsActivity : AppCompatActivity() {
         addPhoneSection(content)
         addMediaSection(content)
         addMediaAppsSection(content)
-        addVideoDebugSection(content)
-        addTouchDebugSection(content)
-
-        setContentView(root)
+        addRestartSection(content)
     }
 
     override fun onDestroy() {
@@ -187,52 +151,10 @@ class HostSettingsActivity : AppCompatActivity() {
         })
     }
 
-    /** Debugging a car whose picture falls behind or freezes. */
-    private fun addVideoDebugSection(content: LinearLayout) {
-        content.addView(heading(R.string.host_settings_video_heading))
-        content.addView(hint(R.string.host_settings_video_hint))
-        content.addView(subheading(R.string.host_settings_video_rate))
-        val group = RadioGroup(this)
-        content.addView(group)
-        val current = HostSettings.videoTuning(this)
-        val choices = listOf(
-            FrameRateLimit.FPS_24 to R.string.host_settings_video_24,
-            FrameRateLimit.FPS_30 to R.string.host_settings_video_30,
-            FrameRateLimit.FPS_60 to R.string.host_settings_video_60,
-        )
-        for ((limit, label) in choices) {
-            group.addView(option(getString(label), checked = limit == current.limit, enabled = true) {
-                HostSettings.saveFrameRateLimit(this, limit)
-            })
-        }
-        content.addView(switch(R.string.host_settings_video_skip, current.skipUnchanged) {
-            HostSettings.saveSkipUnchanged(this, it)
-        })
+    private fun addRestartSection(content: LinearLayout) {
+        content.addView(heading(R.string.restart_picture))
         content.addView(switch(R.string.host_settings_video_restart_button, HostSettings.restartButton(this)) {
             HostSettings.saveRestartButton(this, it)
-        })
-    }
-
-    /** Debugging a car whose taps land in the wrong place. */
-    private fun addTouchDebugSection(content: LinearLayout) {
-        content.addView(heading(R.string.host_settings_touch_heading))
-        content.addView(hint(R.string.host_settings_touch_hint))
-        val group = RadioGroup(this)
-        content.addView(group)
-        val current = HostSettings.touchMode(this)
-        val choices = listOf(
-            TouchMode.AUTO to R.string.host_settings_touch_auto,
-            TouchMode.SHOWN to R.string.host_settings_touch_shown,
-            TouchMode.FRAME to R.string.host_settings_touch_frame,
-            TouchMode.PIXELS to R.string.host_settings_touch_pixels,
-        )
-        for ((mode, label) in choices) {
-            group.addView(option(getString(label), checked = mode == current, enabled = true) {
-                HostSettings.saveTouchMode(this, mode)
-            })
-        }
-        content.addView(switch(R.string.host_settings_show_touches, HostSettings.showTouches(this)) {
-            HostSettings.saveShowTouches(this, it)
         })
     }
 
@@ -487,16 +409,6 @@ class HostSettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun option(label: String, checked: Boolean, enabled: Boolean, onChosen: () -> Unit): RadioButton =
-        RadioButton(this).apply {
-            id = View.generateViewId()
-            text = label
-            isEnabled = enabled
-            isChecked = checked
-            setPadding(pad / 2, pad / 2, 0, pad / 2)
-            setOnCheckedChangeListener { _, nowChecked -> if (nowChecked) onChosen() }
-        }
-
     /** A label with the percentage, over a slider in steps of five from the lowest opacity to solid. */
     private fun opacitySlider(res: Int, percent: Int, onChanged: (Int) -> Unit): LinearLayout {
         val min = HostSettings.MIN_OPACITY_PERCENT
@@ -526,37 +438,6 @@ class HostSettingsActivity : AppCompatActivity() {
             addView(label)
             addView(bar)
         }
-    }
-
-    private fun switch(res: Int, checked: Boolean, onChanged: (Boolean) -> Unit): SwitchCompat =
-        switch(getString(res), checked, onChanged)
-
-    private fun switch(label: String, checked: Boolean, onChanged: (Boolean) -> Unit): SwitchCompat =
-        SwitchCompat(this).apply {
-            text = label
-            isChecked = checked
-            textSize = 16f
-            setPadding(pad / 2, pad / 2, 0, pad / 2)
-            setOnCheckedChangeListener { _, on -> onChanged(on) }
-        }
-
-    private fun subheading(res: Int): TextView = TextView(this).apply {
-        setText(res)
-        textSize = 16f
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, pad, 0, 0)
-    }
-
-    private fun heading(res: Int): TextView = TextView(this).apply {
-        setText(res)
-        textSize = 18f
-        setTypeface(typeface, Typeface.BOLD)
-        setPadding(0, pad * 3 / 2, 0, 0)
-    }
-
-    private fun hint(res: Int): TextView = TextView(this).apply {
-        setText(res)
-        setPadding(0, pad / 4, 0, pad / 4)
     }
 
     private companion object {
