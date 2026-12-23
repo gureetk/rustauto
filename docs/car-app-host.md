@@ -542,7 +542,8 @@ listener in `media/MediaWatcher.kt`.
   own speech channel to the head unit, but rustauto doesn't open audio
   channels yet, and Bluetooth needs none. A conversation read to the end is
   marked read (as on Android Auto). A call or another voice taking audio
-  focus stops it.
+  focus stops it. Nothing is read during a call or when Android refuses the
+  audio focus, and the conversation stays unread.
 - Settings (phone, under **Messages on the car screen**): banners on or off,
   the message text in banners on or off, reading new messages aloud as they
   come (off by default), apps on or off (listed once each has posted a
