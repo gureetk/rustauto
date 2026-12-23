@@ -60,20 +60,21 @@ pub mod keycode {
     pub const VOICE_ASSIST: u32 = 231;
 }
 
-/// The steering wheel keys rustauto handles: media, call and voice. Not the
-/// rotary knob or the D-pad, which need something to move on screen.
-pub const WHEEL_KEYCODES: [u32; 11] = [
+/// The steering wheel keys rustauto handles: media and call. Not the voice
+/// key ([`keycode::SEARCH`] or [`keycode::VOICE_ASSIST`]), which stays with
+/// the car: Android doesn't let rustauto open the phone's assistant from the
+/// background. Nor the rotary knob or the D-pad, which need something to move
+/// on screen.
+pub const WHEEL_KEYCODES: [u32; 9] = [
     keycode::CALL,
     keycode::ENDCALL,
     keycode::HEADSETHOOK,
-    keycode::SEARCH,
     keycode::MEDIA_PLAY_PAUSE,
     keycode::MEDIA_STOP,
     keycode::MEDIA_NEXT,
     keycode::MEDIA_PREVIOUS,
     keycode::MEDIA_PLAY,
     keycode::MEDIA_PAUSE,
-    keycode::VOICE_ASSIST,
 ];
 
 /// The keys to bind: the [`wanted`](WHEEL_KEYCODES) ones the head unit
@@ -351,11 +352,14 @@ mod tests {
     #[test]
     fn binds_only_wanted_keys_the_head_unit_has() {
         // A typical head unit: home, back, call, end call, the D-pad, search,
-        // media keys, and the rotary knob (65536).
-        let supported = [3, 4, 5, 6, 19, 20, 21, 22, 23, 84, 85, 87, 88, 65536, 85];
+        // media keys, voice assist, and the rotary knob (65536). The voice
+        // keys (84 and 231) stay with the car.
+        let supported = [
+            3, 4, 5, 6, 19, 20, 21, 22, 23, 84, 85, 87, 88, 231, 65536, 85,
+        ];
         assert_eq!(
             keys_to_bind(&supported, &WHEEL_KEYCODES),
-            vec![5, 6, 84, 85, 87, 88]
+            vec![5, 6, 85, 87, 88]
         );
         assert!(keys_to_bind(&[], &WHEEL_KEYCODES).is_empty());
         assert!(keys_to_bind(&supported, &[]).is_empty());

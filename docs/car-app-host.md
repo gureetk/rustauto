@@ -80,7 +80,13 @@ GL map (confirmed on the DHU, 2026-12-16; `adb logcat -s VelaCar` shows
   handed to the app before the encoder's GL thread exists, and it survives
   encoder restarts on focus changes.
 - A status card layer sits on top until the app's first frame, and comes
-  back with the reason if the app refuses rustauto, stops or crashes.
+  back with the reason if the app refuses rustauto, stops or crashes, or if
+  it hasn't sent its first template 20 seconds after binding (it may hang
+  without crashing). An app that answers later than that carries on.
+- With no navigation app installed, the card stays and says to install one;
+  the rail, music, messages, phone and launcher work as usual, and an app
+  installed since can be opened from the launcher. The colour-bar test
+  pattern only shows in a debug build with it picked in the settings.
 - If the app's process dies, Android restarts it (the binding uses
   `BIND_AUTO_CREATE`) and the bridge runs the handshake again with the same
   surface.
@@ -128,8 +134,8 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
   `onStableAreaChanged`), after every surface handoff and whenever it
   changes. On the DHU at 800x480 and 160 dpi that's `Rect(304, 0, 800, 480)`
   while the cards show. With no cards it's the whole surface.
-- Logs (`rustauto-carhost`): `turn card: …` when the maneuver or text
-  changes, and `visible area …, stable area …` when the areas change.
+- Logs (`rustauto-carhost`): `guidance: …` when a card appears or goes
+  (not the turns, which would say where you went), and `visible area …, stable area …` when the areas change.
 
 Not drawn yet: the app's action strip and map buttons (they need touch),
 junction images, and other templates such as route previews and lists.
@@ -162,7 +168,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
     launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
-    Restart picture (a debugging setting, see Video below), the split/full
+    Restart picture (a setting, see Video below), the split/full
     toggle and the apps button at the far end. Every button is 56 dp with
     8 dp between them, or down to 6 if that makes room for all of them; the
     lit one gets a round tonal highlight, and unread conversations a badge.
@@ -181,7 +187,9 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     `automotive_app_desc` has `<uses name="notification"/>` (Signal, Molly,
     WhatsApp, Google Messages) plus any app rustauto has seen post a message
     (`MessagingApps`, read on a background thread), less the ones turned
-    off in the settings. More tiles than fit scroll and fling (`DragScroll`).
+    off in the settings. The car apps and media apps are read in the
+    background when the session starts, and again when an app is installed,
+    updated or removed (`InstalledApps`). More tiles than fit scroll and fling (`DragScroll`).
   - Motion (`theme/Motion.kt`, `theme/CardMotion.kt`): the launcher grows
     out of the apps button with its tiles coming in one after another, and a
     pressed tile dims and shrinks. A media app, the phone or a messaging
@@ -236,8 +244,8 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   30 fps it asked for, and little while the picture stands still, gives it
   time to catch up. Once nothing has changed for 100 ms the same picture goes
   out 6 more times, because an encoder or a decoder can hold frames back
-  until more arrive, and after that once every half second. The phone's
-  settings have a Video debugging section with the limit (24, 30 or 60 fps,
+  until more arrive, and after that once every half second. **Test
+  drive settings** in the phone app has the limit (24, 30 or 60 fps,
   never more than the head unit asked for) and a switch for skipping
   unchanged frames. Both apply from the next frame, and the log has them when
   a stream starts, when they change, and in every `video out` line.
@@ -253,7 +261,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   discovery) to the visible area, or, when the touch screen is exactly the
   video frame's size, shifts them by the margins. A head unit can list more
   than one touch screen; the first one not marked secondary is used, and
-  each is logged. The phone's settings have a Touch debugging section that
+  each is logged. **Test drive settings** in the phone app
   forces a reading (Shown area, Full video resolution, or Car's own pixels,
   which uses the car's coordinates unscaled for a car that reports a bigger
   touch screen than it sends) from the next touch, and can mark each touch on the car
@@ -265,15 +273,16 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - Steering wheel buttons: with the setting on (the default), the session
   binds the wheel keys the head unit lists in its input channel's
   `supported_keycodes` (`input::WHEEL_KEYCODES`: call, end call, headset
-  hook, search, voice assist and the media keys; never the rotary knob or
-  the D-pad). The head unit then sends their presses over USB instead of
+  hook and the media keys; never the voice key, the rotary knob or the
+  D-pad). The head unit then sends their presses over USB instead of
   handling them itself: `SessionEvent::Keys`, `RustAutoCallback.onKey()`,
   `Scene.onKey()`. `WheelKeys` turns each press into one action, on the way
   down: the media keys drive the music app playing (`MediaWatcher`), Call
-  answers a ringing call or opens the phone screen, End call hangs up or
-  declines, and Search or Voice assist opens the phone's assistant
-  (`VoiceAssistant`). Log: `head unit keys: [...]` at discovery, `binding the
-  car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
+  answers a ringing call or opens the phone screen, and End call hangs up or
+  declines. The voice key (Search or Voice assist) stays with the car,
+  because Android blocks rustauto from opening the phone's assistant while
+  the phone is locked or another app is in front. Log:
+  `head unit keys: [...]` at discovery, `binding the car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
   With the setting off, no keys are bound and they stay with the car (media
   keys over Bluetooth).
 - Day and night: when the head unit's sensor channel advertises `NIGHT_DATA`,
@@ -314,6 +323,12 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   ends it, and the next one answers. After three sessions in a row that each
   lasted less than 10 seconds rustauto stops waiting (`WaitForCar`).
 
+  A head unit that goes quiet while connecting, up to and including its
+  answer to the video setup, ends the session 15 seconds after its
+  `VERSION_REQUEST`, and rustauto waits for the next one. Waiting for that
+  request has no limit. Neither has the request for the car's screen, because
+  the driver may have chosen the car's own: that's only logged.
+
   Reconnect to the car, in the phone app and its notification, does the same
   by hand: it says goodbye if a session is running, then waits. Use it when
   the car's screen is stuck and asking for it back doesn't help. It also
@@ -322,9 +337,16 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   A head unit that resets the USB connection instead is a new connection, and
   Android starts rustauto as it does when the phone is plugged in.
 
+  Unplugging, switching the car off and either side saying goodbye are normal
+  endings (`SessionEnd`): they are logged, but don't become the **Last error**
+  in the phone app.
+
   Log: `USB connection 1: opened`, `USB link: waiting for the head unit to
   start over`, `USB link: the head unit started over; ending its last
-  session` and `USB link: skipped 480 bytes left over from the last session`.
+  session`, `USB link: skipped 480 bytes left over from the last session`,
+  `head unit stopped answering while connecting (no service list within 15 s)`
+  and `the head unit hasn't answered the request for its screen for 5 s; still
+  waiting`.
 - Drawing cost: the dashboard is painted on the phone (the head unit only
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays
@@ -394,6 +416,10 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     Settings, map only) are one pill in the top-right corner. Vela drops
     Search's title on a small map, so an untitled button is also taken for
     Search when its icon resource's name says so (`AppImage.name`).
+  - The Car App Library doesn't say which button is Search or End, so
+    rustauto recognises them by how they look, with rules kept per app in
+    `ButtonRules`. Only Vela has any; another app's Search and End are drawn
+    as ordinary buttons with the rest.
   - Lists without a search box, message or keyboard (Vela's Saved and
     Settings) are drawn as that card beside the map rather than full screen.
   - Full screen (search, messages, panes, grids): a panel card over
@@ -542,7 +568,8 @@ listener in `media/MediaWatcher.kt`.
   own speech channel to the head unit, but rustauto doesn't open audio
   channels yet, and Bluetooth needs none. A conversation read to the end is
   marked read (as on Android Auto). A call or another voice taking audio
-  focus stops it.
+  focus stops it. Nothing is read during a call or when Android refuses the
+  audio focus, and the conversation stays unread.
 - Settings (phone, under **Messages on the car screen**): banners on or off,
   the message text in banners on or off, reading new messages aloud as they
   come (off by default), apps on or off (listed once each has posted a

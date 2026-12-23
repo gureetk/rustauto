@@ -33,6 +33,7 @@ import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaWatcher
 import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.launcher.AppLauncher
+import ca.gureet.rustauto.launcher.InstalledApps
 import ca.gureet.rustauto.launcher.LauncherEntry
 import ca.gureet.rustauto.launcher.LauncherPainter
 import ca.gureet.rustauto.mediascreen.MediaPainter
@@ -44,6 +45,7 @@ import ca.gureet.rustauto.overlay.OverlayParts
 import ca.gureet.rustauto.phone.CallCenter
 import ca.gureet.rustauto.phone.PhonePainter
 import ca.gureet.rustauto.phone.PhoneScreen
+import ca.gureet.rustauto.template.ButtonRules
 import ca.gureet.rustauto.template.CarScreen
 import ca.gureet.rustauto.template.Finger
 import ca.gureet.rustauto.template.MapGesture
@@ -101,6 +103,8 @@ interface Scene {
             onRestartPicture: () -> Unit,
         ): Scene = when (choice) {
             VideoSourceChoice.TestPattern -> TestPatternScene(layers)
+            VideoSourceChoice.NoMapApp ->
+                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture)
             is VideoSourceChoice.CarApp ->
                 SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture)
         }
@@ -141,7 +145,8 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * The Milestone 4 dashboard: a car app's surface (Vela Maps' map) filling the
  * visible area, with rustauto's rail, music player and navigation card drawn
  * over it ([DashboardLayout]), and a status card over the map until the app
- * draws its first frame, and again if it stops.
+ * draws its first frame, and again if it stops. With no navigation app
+ * installed the card stays, saying so, and everything else works.
  *
  * The app's surface always covers the whole visible area, so switching
  * between split and full screen never resizes it. Instead the app is told
@@ -179,7 +184,8 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  */
 class CarAppScene(
     private val context: Context,
-    private val app: VideoSourceChoice.CarApp,
+    /** The car app drawing the map; null when no navigation app is installed. */
+    private val app: VideoSourceChoice.CarApp?,
     private val layers: LayerStack,
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
@@ -196,12 +202,14 @@ class CarAppScene(
         painter = templatePainter,
         perform = { tap -> bridge?.perform(tap) },
         onScreenChanged = { relayout() },
-        appName = app.label,
+        appName = app?.label,
+        rules = ButtonRules.of(app?.component?.packageName),
     )
+    private val installedApps = InstalledApps(context) { onAppsChanged() }
     private val mediaPainter = MediaPainter()
-    private val mediaScreen = MediaScreen(context, mediaPainter)
+    private val mediaScreen = MediaScreen(context, mediaPainter, installedApps)
     private val launcherPainter = LauncherPainter()
-    private val launcher = AppLauncher(context, launcherPainter) { entry, icon -> main.post { if (!stopped) launch(entry, icon) } }
+    private val launcher = AppLauncher(context, launcherPainter, installedApps) { entry, icon -> main.post { if (!stopped) launch(entry, icon) } }
     private val phonePainter = PhonePainter()
     private val phoneScreen = PhoneScreen(
         context,
@@ -293,11 +301,11 @@ class CarAppScene(
     private val bridgeListener = object : CarAppBridge.Listener {
         override fun onStatus(message: String, problem: Boolean) {
             if (stopped) return
-            statusPainter.show(app.label, message, problem)
+            statusPainter.show(app?.label.orEmpty(), message, problem)
             statusLayer?.visible = true
             statusShowing = true
             render()
-            onCarAppStatus("${app.label}: $message")
+            onCarAppStatus("${app?.label}: $message")
         }
 
         override fun onSurfaceSent() {
@@ -309,7 +317,7 @@ class CarAppScene(
                         statusLayer?.visible = false
                         statusShowing = false
                         render()
-                        onCarAppStatus("${app.label}: running")
+                        onCarAppStatus("${app?.label}: running")
                     }
                 }
             }
@@ -407,11 +415,13 @@ class CarAppScene(
                 touchMarkerLayer = markerLayer
                 layers.add(markerLayer, LayerStack.Z_DEBUG)
             }
-            val newBridge = CarAppBridge(context, app.component, bridgeListener)
+            val newBridge = app?.let { CarAppBridge(context, it.component, bridgeListener) }
             bridge = newBridge
+            if (newBridge == null) statusPainter.show(NO_MAP_APP_TITLE, NO_MAP_APP_HINT)
             startMedia()
             messages.start()
             phoneScreen.start()
+            installedApps.start()
             relayout()
             Log.i(
                 TAG,
@@ -421,9 +431,9 @@ class CarAppScene(
             logTouchMapping(geometry)
             main.post(ticker)
             // The app needs the screen size and day or night in onAppCreate, so set them first.
-            newBridge.setNight(theme.night)
-            newBridge.setSurface(created.surface, geometry)
-            newBridge.start()
+            newBridge?.setNight(theme.night)
+            newBridge?.setSurface(created.surface, geometry)
+            newBridge?.start()
         } else if (geometry != previous) {
             surfaceLayer.resize(content.width, content.height, content)
             statusLayer?.resize(content.width, content.height, content)
@@ -441,9 +451,9 @@ class CarAppScene(
     }
 
     /**
-     * The steering wheel's media, call and voice keys ([WheelKeys]), bound
-     * when the setting is on: the music app playing, the phone's call or the
-     * phone screen, and the voice assistant.
+     * The steering wheel's media and call keys ([WheelKeys]), bound when the
+     * setting is on: the music app playing, and the phone's call or the
+     * phone screen.
      */
     override fun onKey(code: Int, down: Boolean, longPress: Boolean) {
         if (stopped) return
@@ -459,7 +469,6 @@ class CarAppScene(
             WheelAction.HANG_UP -> CallCenter.hangUp(context)
             // During a call it shows the call; otherwise it opens and closes the phone screen.
             WheelAction.PHONE -> if (phoneScreen.inCall) openPhoneScreen() else togglePhoneScreen()
-            WheelAction.VOICE -> VoiceAssistant.launch(context)
         }
     }
 
@@ -577,7 +586,13 @@ class CarAppScene(
                 touch.mapY(rawY, current.height),
                 timeMs,
             )
-            TouchOwner.CLOCK -> if (action == TouchMapping.ACTION_RELEASE) togglePhoneScreen()
+            // Lifting anywhere else does nothing, as with the rail's buttons.
+            TouchOwner.CLOCK -> if (
+                action == TouchMapping.ACTION_RELEASE &&
+                inside(current.clock, touch.mapX(rawX, current.width), touch.mapY(rawY, current.height))
+            ) {
+                togglePhoneScreen()
+            }
             TouchOwner.MESSAGES -> messages.onTouch(
                 action,
                 touch.mapX(rawX, current.width),
@@ -719,7 +734,7 @@ class CarAppScene(
         launcher.inCall = phoneScreen.inCall
         launcher.unread = messages.unreadByApp
         val button = layout?.railButtons?.firstOrNull { it.control == Control.APPS }?.rect
-        launcher.open(app.component, nowPlaying?.packageName ?: HostSettings.mediaApp(context), from = button)
+        launcher.open(app?.component, nowPlaying?.packageName ?: HostSettings.mediaApp(context), from = button)
         launcherLayer?.visible = true
         relayout()
     }
@@ -737,7 +752,7 @@ class CarAppScene(
         when (entry) {
             is LauncherEntry.CarApp -> {
                 closeLauncher()
-                if (entry.component == app.component) return
+                if (entry.component == app?.component) return
                 val choice = VideoSourceChoice.CarApp(entry.component, entry.label)
                 // Kept for the next connection too, as if picked in the phone's settings.
                 HostSettings.save(context, choice)
@@ -826,6 +841,12 @@ class CarAppScene(
     private fun startMedia() {
         val watcher = media ?: MediaWatcher(context) { playing -> onNowPlaying(playing) }.also { media = it }
         mediaAccess = watcher.start()
+    }
+
+    private fun onAppsChanged() {
+        if (stopped) return
+        launcher.onAppsChanged()
+        mediaScreen.onAppsChanged()
     }
 
     private fun onNowPlaying(playing: NowPlaying?) {
@@ -955,7 +976,7 @@ class CarAppScene(
     private fun railIcons(l: DashboardLayout): RailIcons {
         val size = l.px(RAIL_ICON_DP).roundToInt()
         return RailIcons(
-            maps = appIcons.circle(app.component.packageName, size),
+            maps = appIcons.circle(app?.component?.packageName, size),
             music = appIcons.circle(nowPlaying?.packageName ?: HostSettings.mediaApp(context), size),
             messages = appIcons.circle(messages.railApp, size),
         )
@@ -1005,6 +1026,7 @@ class CarAppScene(
         main.removeCallbacks(settlePanel)
         mapGestures.cancel()
         templates.stop()
+        installedApps.stop()
         mediaScreen.stop()
         launcher.close()
         phoneScreen.stop()
@@ -1062,5 +1084,7 @@ class CarAppScene(
         /** How often the phone's battery and signal are read, in ticks. */
         const val STATUS_TICKS = 10
         const val RAIL_ICON_DP = 40f
+        const val NO_MAP_APP_TITLE = "Choose a navigation app"
+        const val NO_MAP_APP_HINT = "Install one on your phone, then open it here from the apps button."
     }
 }

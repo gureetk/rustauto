@@ -58,9 +58,10 @@ data class ContentStyle(val browsable: ItemStyle, val playable: ItemStyle) {
  * An image the media screen draws: album art, a tab's icon, an app icon or a
  * custom action's icon. The loader on the phone side turns it into a bitmap
  * ([value] is a URI, or a key for an image the app sent inline); the layout
- * only needs to know there is one.
+ * only needs to know there is one. [app] is the media app that gave a URI,
+ * which decides whether a web address may be loaded.
  */
-data class ArtKey(val value: String)
+data class ArtKey(val value: String, val app: String? = null)
 
 /** One item in a media app's browse tree (`MediaBrowser.MediaItem`), ready to draw. */
 data class BrowseItem(
@@ -177,6 +178,8 @@ enum class MediaView {
 data class MediaModel(
     val view: MediaView,
     val apps: List<MediaAppEntry> = emptyList(),
+    /** The phone's media apps are still being read, so [apps] is empty for now. */
+    val appsLoading: Boolean = false,
     val app: MediaAppEntry? = null,
     val connection: Connection = Connection.NONE,
     val tabs: List<MediaTab> = emptyList(),

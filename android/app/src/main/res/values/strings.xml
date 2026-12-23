@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">rustauto</string>
-    <string name="desk_hint">Desk test: run "adb forward tcp:5277 tcp:5277" on your PC, tap Start desk mode, then start the DHU.</string>
+    <string name="desk_hint">Desk test: run "adb forward tcp:5277 localabstract:rustauto" on your PC, tap Start desk mode, then start the DHU.</string>
     <string name="btn_import_cert">Import certificate</string>
     <string name="btn_start_desk">Start desk mode</string>
+    <string name="desk_starting">Starting desk mode</string>
+    <string name="desk_waiting">Desk mode: waiting for the Desktop Head Unit</string>
+    <string name="desk_failed">Desk mode couldn\'t start. If it was just stopped, wait a few seconds and try again. The exported log says why.</string>
     <string name="btn_stop">Stop</string>
     <string name="restart_picture">Restart picture</string>
     <string name="show_on_car">Show rustauto on the car</string>
@@ -11,6 +14,11 @@
     <string name="car_own_screen_help">If \"%1$s\" doesn\'t bring it back, tap \"%2$s\" and open Android Auto on the car\'s screen.</string>
     <string name="reconnect">Reconnect to the car</string>
     <string name="reconnect_not_plugged_in">Not connected to a car. Unplug the phone and plug it back in.</string>
+    <string name="usb_none">This phone has no USB</string>
+    <string name="usb_not_plugged_in">The phone isn\'t plugged into the car</string>
+    <string name="usb_open_failed">Couldn\'t open the USB connection: %1$s</string>
+    <string name="usb_open_refused">Android didn\'t open the USB connection. Permission was refused, or it\'s still in use.</string>
+    <string name="usb_service_failed">Couldn\'t start on the USB connection: %1$s</string>
     <string name="waiting_for_car">Waiting for the car</string>
     <string name="waiting_for_car_hint">Open Android Auto on the car\'s screen to start again</string>
     <string name="restart_restarting">Restarting the picture</string>
@@ -29,6 +37,22 @@
     <string name="label_frames_sent">Frames sent</string>
     <string name="label_last_error">Last error</string>
     <string name="status_none">—</string>
+    <string name="status_unknown">Unknown</string>
+    <string name="status_no_map_app">No navigation app installed</string>
+    <string name="status_app_waiting">%1$s: waiting for the car</string>
+    <string name="status_reconnecting">Reconnecting…</string>
+    <string name="status_stopping">Stopping…</string>
+    <!-- dpi and fps are units, which are written the same for any number. -->
+    <string name="status_video" tools:ignore="PluralsCandidate">%1$dx%2$d, %3$d fps, %4$d dpi, shows %5$dx%6$d, up to %7$d unconfirmed</string>
+    <string name="status_video_paused">%1$s (paused)</string>
+    <string name="usb_starting">Starting a session over USB…</string>
+    <string name="usb_connecting">Plugged in, waiting for the car</string>
+    <string name="usb_start_failed">Couldn\'t start over USB. Check that the certificate is imported.</string>
+    <string name="usb_closed_early">The USB connection closed before the session started</string>
+    <string name="cert_missing">No certificate imported. Tap \"%1$s\" first.</string>
+    <string name="native_library_failed">rustauto\'s native library failed to load: %1$s</string>
+    <string name="notification_state">Session state: %1$s</string>
+    <string name="notification_streaming">Streaming %1$dx%2$d at %3$d fps</string>
     <string name="frames_zero">0</string>
     <string name="cert_not_imported">Not imported</string>
     <plurals name="cert_expires_in">
@@ -44,6 +68,12 @@
     <string name="cert_expiry_soon_hint">Import a new certificate before then.</string>
     <string name="cert_expired_hint">Import a new certificate. Cars may refuse an expired one.</string>
     <string name="cert_expiry_unknown">Expiry date unknown</string>
+    <string name="cert_read_failed">Couldn\'t read the certificate file: %1$s</string>
+    <string name="key_read_failed">Couldn\'t read the private key file: %1$s</string>
+    <string name="cert_lost">Android closed rustauto while you chose the key, and the certificate you chose was lost. Tap Import certificate to choose both again.</string>
+    <string name="cert_import_failed">Couldn\'t import the certificate: %1$s</string>
+    <string name="cert_save_failed">Couldn\'t save the certificate: %1$s</string>
+    <string name="cert_load_failed">Couldn\'t read the saved certificate: %1$s</string>
     <string name="pick_cert_prompt">Step 1/2: select certificate PEM file</string>
     <string name="pick_key_prompt">Step 2/2: select matching private key PEM file</string>
     <string name="notification_channel_name">rustauto projection</string>
@@ -67,9 +97,11 @@
     <string name="host_settings_voice_unavailable">No voice assistant is installed on this phone, so the button is unavailable.</string>
     <string name="host_settings_voice_button">Voice assistant button</string>
     <string name="host_settings_wheel_heading">Steering wheel buttons</string>
-    <string name="host_settings_wheel_hint">Play/pause, next and previous control the music app that\'s playing. Call answers a ringing call or opens the phone screen, End call hangs up, and the voice button opens this phone\'s assistant. Turn this off to leave the buttons to the car (media buttons then go over Bluetooth). Takes effect the next time the car connects.</string>
+    <string name="host_settings_wheel_hint">Play/pause, next and previous control the music app that\'s playing. Call answers a ringing call or opens the phone screen, and End call hangs up. The voice button stays with the car\'s own assistant. Turn this off to leave the other buttons to the car too (media buttons then go over Bluetooth). Takes effect the next time the car connects.</string>
     <string name="host_settings_wheel_keys">Steering wheel buttons control rustauto</string>
-    <string name="host_settings_video_heading">Video debugging</string>
+    <string name="debug_settings_title">Test drive settings</string>
+    <string name="debug_settings_hint">For comparing drives. Leave these alone unless something is wrong on the car screen.</string>
+    <string name="host_settings_video_heading">Video</string>
     <string name="host_settings_video_hint">For a car screen that lags or freezes. Sending fewer pictures gives the car time to catch up. The frame rate and skipping apply at once, without reconnecting, and the log records which ones are on and when you change them.</string>
     <string name="host_settings_video_rate">Frame rate</string>
     <string name="host_settings_video_24">24 fps\nThe default: a little below what cars ask for, so one that falls behind can catch up</string>
@@ -77,7 +109,7 @@
     <string name="host_settings_video_60">60 fps\nOnly for a car that asks for 60; any other still gets the rate it asked for</string>
     <string name="host_settings_video_skip">Skip unchanged pictures\nWhile nothing on the car screen changes, send only two pictures a second</string>
     <string name="host_settings_video_restart_button">Restart picture button on the car screen\nA round arrow on the rail. It restarts only the video: the picture blinks, but the phone stays connected and the route keeps running. It\'s also in this app and its notification, where it asks the car to show rustauto again if the car switched to its own screen. Takes effect the next time the car connects.</string>
-    <string name="host_settings_touch_heading">Touch debugging</string>
+    <string name="host_settings_touch_heading">Touch</string>
     <string name="host_settings_touch_hint">For a car whose taps land in the wrong place. The car sends a video size (for example 1280x720) but may show only part of it, and its touch coordinates can cover either. Changes apply from the next touch, without reconnecting.</string>
     <string name="host_settings_touch_auto">Automatic\nThe whole video only when the car\'s touch screen is exactly the video\'s size</string>
     <string name="host_settings_touch_shown">Shown area\nTouches cover only the part of the video the car shows</string>
@@ -135,6 +167,7 @@
     <string name="host_settings_apps_no_answer">Didn\'t answer. Open the app once on the phone and try again.</string>
     <string name="host_settings_not_navigation">%1$s · not a navigation app, no map to show yet</string>
     <string name="host_settings_no_apps">No navigation apps with Android Auto support are installed. Install one, such as Vela Maps, and open it once.</string>
+    <string name="no_map_app">None installed</string>
     <string name="host_settings_test_pattern">Test pattern</string>
     <string name="host_settings_test_pattern_hint">Colour bars and a clock, no app</string>
 </resources>

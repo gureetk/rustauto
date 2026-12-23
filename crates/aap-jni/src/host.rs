@@ -6,33 +6,40 @@
 
 use std::fmt;
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::net::Shutdown;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::error::{TlsError, TransportError};
-use aap_core::framing;
+use aap_core::events::{EventReceiver, EventSender, event_channel};
 pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
-use aap_core::runner::{
-    CommandSender, SessionObserver, command_channel, run_session_with_observer_and_commands,
-};
+use aap_core::runner::run_session;
 use aap_core::session::{
-    CloseCause, Session, SessionConfig, SessionEvent, SessionInput, SessionState, VideoFps,
-    VideoResolution,
+    CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
+    VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
-use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
+use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
 #[cfg(unix)]
 pub use aap_core::transport::UsbLink;
 use aap_core::transport::{CloseReason, Transport, TransportConfig, new_shared_tls};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use aap_core::transport::{SharedTls, TransportHandle};
+use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use thiserror::Error;
 
-/// Poll interval for non-blocking `accept()` in TCP desk mode so [`SessionHost::stop`]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::desk::DeskListener;
+
+/// Poll interval for non-blocking `accept()` in desk mode so [`SessionHost::stop`]
 /// interrupts listening promptly.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Local shutdown timeout matching `rustauto-desk` so stopping always finishes
@@ -46,10 +53,6 @@ pub const DEFAULT_VIDEO_DIMENSIONS: (u32, u32) = (800, 480);
 /// Default fallback frame rate when a head unit advertises an unrecognized
 /// [`VideoFps`].
 pub const DEFAULT_VIDEO_FPS: u32 = 30;
-
-/// Status code reported by head units (including Google's DHU) when rejecting
-/// the phone certificate in `AUTH_COMPLETE`.
-const AUTH_STATUS_CERT_REJECTED: i32 = -3;
 
 /// Errors returned by [`IdentityStore`] and [`SessionHost`].
 #[derive(Debug, Error)]
@@ -72,16 +75,6 @@ pub enum HostError {
     #[error(transparent)]
     Tls(#[from] TlsError),
 
-    /// Failed to bind the localhost TCP listener for desk mode.
-    #[error("failed to bind TCP listener on {addr}: {source}")]
-    Bind {
-        /// Listen address that could not be bound.
-        addr: SocketAddr,
-        /// Underlying OS I/O error.
-        #[source]
-        source: io::Error,
-    },
-
     /// Failed to start the blocking transport threads.
     #[error("failed to start transport: {0}")]
     Transport(#[from] TransportError),
@@ -90,7 +83,7 @@ pub enum HostError {
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 
-    /// Attempted to submit video after the session closed (or before a TCP peer connected).
+    /// Attempted to submit video after the session closed.
     #[error("session is closed")]
     SessionClosed,
 }
@@ -224,6 +217,16 @@ impl IdentityStore {
         &self.identities
     }
 
+    /// When the leaf certificate imported as `label` expires, in seconds since
+    /// the Unix epoch, or `None` if there's no such identity.
+    #[must_use]
+    pub fn not_after(&self, label: &str) -> Option<i64> {
+        self.identities
+            .iter()
+            .find(|identity| identity.label() == label)
+            .map(|identity| identity.cert_info().validity.not_after)
+    }
+
     /// Clears all imported identities and resets the rotation cursor.
     pub fn clear(&mut self) {
         self.identities.clear();
@@ -243,20 +246,7 @@ impl IdentityStore {
     /// Advances the rotation cursor after a head unit rejects `failed_index`
     /// with a TLS alert or `AUTH_COMPLETE` failure.
     pub fn rotate_after_auth_rejection(&mut self, failed_index: usize) {
-        if self.identities.len() > 1 {
-            let next = (failed_index.saturating_add(1)) % self.identities.len();
-            self.next_index = next;
-            let next_label = self
-                .identities
-                .get(next)
-                .map_or("<unknown>", PhoneIdentity::label);
-            tracing::warn!(
-                previous_identity = failed_index,
-                next_identity = next,
-                next_label = %next_label,
-                "certificate rejected by head unit; next session will try identity #{next} ('{next_label}')"
-            );
-        }
+        self.next_index = next_identity(&self.identities, failed_index);
     }
 }
 
@@ -306,68 +296,27 @@ pub trait HostEvents: Send + 'static {
     /// Available video credit window (`max_unacked - in_flight`) changed.
     fn on_video_window(&mut self, available: u32);
     /// A submitted video frame was rejected without closing the session.
-    fn on_frame_rejected(&mut self, reason: &str);
+    /// The head unit taking its screen back does that to the last frames; a
+    /// full window ([`VideoRejectReason::WindowFull`]) shouldn't happen.
+    fn on_frame_rejected(&mut self, reason: &VideoRejectReason);
     /// A touch on the head unit's screen, in its touch screen's coordinates.
     fn on_touch(&mut self, touch: &TouchInput);
-    /// A bound hardware key ([`HostConfig::keycodes`]) went down or up.
+    /// A bound hardware key ([`SessionConfig::keycodes`]) went down or up.
     fn on_key(&mut self, _key: &KeyPress) {}
     /// The car switched between day (`false`) and night (`true`), or
     /// reported it for the first time.
     fn on_night_mode(&mut self, night: bool);
-    /// Session ended permanently with a human-readable cause.
-    fn on_closed(&mut self, cause: &str);
+    /// Session ended permanently: what kind of ending it was, and the cause in
+    /// words for display and logs.
+    fn on_closed(&mut self, end: SessionEnd, cause: &str);
 }
 
-/// Runtime configuration for a [`SessionHost`] session.
-#[derive(Debug, Clone)]
-pub struct HostConfig {
-    /// Device name sent in `SERVICE_DISCOVERY_REQUEST`.
-    pub device_name: String,
-    /// Device brand sent in `SERVICE_DISCOVERY_REQUEST`.
-    pub device_brand: String,
-    /// Zero-based index into the supplied identities to present during TLS.
-    pub identity_index: usize,
-    /// Zero-based index into the head unit's advertised `video_configs` sent in
-    /// `START_INDICATION`.
-    pub video_config_index: usize,
-    /// Keepalive ping interval passed to [`SessionConfig`].
-    pub ping_interval: Duration,
-    /// Keepalive ping timeout passed to [`SessionConfig`].
-    pub ping_timeout: Duration,
-    /// Local shutdown timeout passed to [`SessionConfig`].
-    pub shutdown_timeout: Duration,
-    /// Hardware keys to bind, passed to [`SessionConfig`].
-    pub keycodes: Vec<u32>,
-}
-
-impl Default for HostConfig {
-    fn default() -> Self {
-        let defaults = SessionConfig::default();
-        Self {
-            device_name: defaults.device_name,
-            device_brand: defaults.device_brand,
-            identity_index: 0,
-            video_config_index: defaults.video_config_index,
-            ping_interval: defaults.ping_interval,
-            ping_timeout: defaults.ping_timeout,
-            shutdown_timeout: HOST_SHUTDOWN_TIMEOUT,
-            keycodes: defaults.keycodes,
-        }
-    }
-}
-
-impl HostConfig {
-    fn to_session_config(&self) -> SessionConfig {
-        SessionConfig {
-            device_name: self.device_name.clone(),
-            device_brand: self.device_brand.clone(),
-            identity_index: self.identity_index,
-            video_config_index: self.video_config_index,
-            ping_interval: self.ping_interval,
-            ping_timeout: self.ping_timeout,
-            shutdown_timeout: self.shutdown_timeout,
-            keycodes: self.keycodes.clone(),
-        }
+/// The [`SessionConfig`] to start from for a [`SessionHost`].
+#[must_use]
+pub fn host_config() -> SessionConfig {
+    SessionConfig {
+        shutdown_timeout: HOST_SHUTDOWN_TIMEOUT,
+        ..SessionConfig::default()
     }
 }
 
@@ -380,8 +329,7 @@ pub type AuthRejectionHook = Box<dyn FnOnce(usize) + Send>;
 ///
 /// # Threading
 ///
-/// - [`SessionHost::submit_video`], [`SessionHost::submit_video_bytes`], and
-///   [`SessionHost::stop`] are thread-safe (`Send + Sync`) and non-blocking.
+/// - [`SessionHost::submit_video`] and [`SessionHost::stop`] are thread-safe (`Send + Sync`) and non-blocking.
 /// - All [`HostEvents`] callbacks run sequentially on one dedicated
 ///   `"rustauto-events"` thread.
 /// - Dropping a [`SessionHost`] signals graceful local shutdown without blocking
@@ -389,8 +337,7 @@ pub type AuthRejectionHook = Box<dyn FnOnce(usize) + Send>;
 ///   blocking callers can call [`SessionHost::join`] to wait for full teardown.
 pub struct SessionHost {
     stop: Arc<AtomicBool>,
-    cmd_tx: Arc<Mutex<Option<CommandSender>>>,
-    local_addr: Option<SocketAddr>,
+    events: EventSender,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -398,72 +345,51 @@ impl fmt::Debug for SessionHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionHost")
             .field("stopped", &self.stop.load(Ordering::Acquire))
-            .field("local_addr", &self.local_addr)
             .field("has_worker", &self.worker.is_some())
             .finish()
     }
 }
 
 impl SessionHost {
-    /// Binds `127.0.0.1:port`, accepts one TCP head-unit connection, and runs
-    /// an AAP session over [`Transport::spawn_tcp`].
-    ///
-    /// Pass `port == 0` in tests to bind an ephemeral localhost port and inspect
-    /// it via [`Self::local_addr`].
-    pub fn start_tcp<E: HostEvents>(
-        port: u16,
+    /// Waits for one head unit on `listener` and runs an AAP session with it.
+    /// `on_auth_rejected` is called if the head unit rejects the presented
+    /// certificate.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn start_desk<E: HostEvents>(
+        listener: DeskListener,
         identities: Vec<PhoneIdentity>,
-        config: HostConfig,
-        events: E,
-    ) -> Result<Self, HostError> {
-        Self::start_tcp_with_hook(port, identities, config, events, None)
-    }
-
-    /// Same as [`Self::start_tcp`], with an optional [`AuthRejectionHook`] fired
-    /// if the head unit rejects the presented certificate.
-    pub fn start_tcp_with_hook<E: HostEvents>(
-        port: u16,
-        identities: Vec<PhoneIdentity>,
-        config: HostConfig,
+        config: SessionConfig,
         events: E,
         on_auth_rejected: Option<AuthRejectionHook>,
     ) -> Result<Self, HostError> {
         let backend = build_backend(identities, config.identity_index)?;
-        let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let listener = TcpListener::bind(bind_addr).map_err(|source| HostError::Bind {
-            addr: bind_addr,
-            source,
-        })?;
-        let local_addr = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let cmd_slot: Arc<Mutex<Option<CommandSender>>> = Arc::new(Mutex::new(None));
+        let (event_tx, event_rx) = event_channel();
         let (app_tx, app_rx) = mpsc::channel();
         let event_thread = spawn_event_thread(app_rx, events)?;
 
         let worker_stop = Arc::clone(&stop);
-        let worker_cmd_slot = Arc::clone(&cmd_slot);
+        let worker_event_tx = event_tx.clone();
         let worker = thread::Builder::new()
             .name("rustauto-session".to_owned())
             .spawn(move || {
-                run_tcp_worker(
+                run_desk_worker(
                     listener,
-                    local_addr,
                     backend,
                     config,
                     app_tx,
                     event_thread,
                     worker_stop,
-                    worker_cmd_slot,
+                    worker_event_tx,
+                    event_rx,
                     on_auth_rejected,
                 );
             })?;
 
         Ok(Self {
             stop,
-            cmd_tx: cmd_slot,
-            local_addr: Some(local_addr),
+            events: event_tx,
             worker: Some(worker),
         })
     }
@@ -472,34 +398,27 @@ impl SessionHost {
     /// outlives it: once it's over, or while it's finishing, another session
     /// can be started on the same `link`. That one waits for the head unit to
     /// start over ([`UsbLink`]), and says so with state `"TlsHandshake"`.
+    /// `on_auth_rejected` is called if the head unit rejects the presented
+    /// certificate.
     #[cfg(unix)]
     pub fn start_usb<E: HostEvents>(
         link: &UsbLink,
         identities: Vec<PhoneIdentity>,
-        config: HostConfig,
-        events: E,
-    ) -> Result<Self, HostError> {
-        Self::start_usb_with_hook(link, identities, config, events, None)
-    }
-
-    /// Same as [`Self::start_usb`], with an optional [`AuthRejectionHook`]
-    /// fired if the head unit rejects the presented certificate.
-    #[cfg(unix)]
-    pub fn start_usb_with_hook<E: HostEvents>(
-        link: &UsbLink,
-        identities: Vec<PhoneIdentity>,
-        config: HostConfig,
+        config: SessionConfig,
         events: E,
         on_auth_rejected: Option<AuthRejectionHook>,
     ) -> Result<Self, HostError> {
         let backend = build_backend(identities, config.identity_index)?;
         let tls = new_shared_tls();
-        let (handle, transport_rx) =
-            Transport::spawn_on_link(link, Arc::clone(&tls), TransportConfig::default())?;
+        let (event_tx, event_rx) = event_channel();
+        let handle = Transport::spawn_on_link(
+            link,
+            Arc::clone(&tls),
+            TransportConfig::default(),
+            event_tx.clone(),
+        )?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let (cmd_tx, cmd_rx) = command_channel();
-        let cmd_slot = Arc::new(Mutex::new(Some(cmd_tx)));
         let (app_tx, app_rx) = mpsc::channel();
 
         let event_thread = match spawn_event_thread(app_rx, events) {
@@ -512,7 +431,6 @@ impl SessionHost {
         };
 
         let worker_stop = Arc::clone(&stop);
-        let worker_cmd_slot = Arc::clone(&cmd_slot);
         let mut handle_guard = ShutdownOnDrop(Some(handle));
         let worker = thread::Builder::new()
             .name("rustauto-session".to_owned())
@@ -522,15 +440,13 @@ impl SessionHost {
                 };
                 run_active_session(
                     handle,
-                    transport_rx,
+                    event_rx,
                     tls,
                     backend,
                     config,
                     app_tx,
                     event_thread,
                     worker_stop,
-                    worker_cmd_slot,
-                    cmd_rx,
                     on_auth_rejected,
                 );
             })
@@ -538,32 +454,14 @@ impl SessionHost {
 
         Ok(Self {
             stop,
-            cmd_tx: cmd_slot,
-            local_addr: None,
+            events: event_tx,
             worker: Some(worker),
         })
     }
 
-    /// Bound TCP listener address for sessions started with [`Self::start_tcp`].
-    #[must_use]
-    pub const fn local_addr(&self) -> Option<SocketAddr> {
-        self.local_addr
-    }
-
-    /// Copies `data` once into [`Bytes`] and submits [`SessionInput::VideoFrame`]
-    /// through the session's [`CommandSender`]. Never drops a frame on purpose.
+    /// Submits an H.264 access unit or codec config as
+    /// [`SessionInput::VideoFrame`], without copying it. Non-blocking.
     pub fn submit_video(
-        &self,
-        data: &[u8],
-        timestamp_us: u64,
-        codec_config: bool,
-    ) -> Result<(), HostError> {
-        self.submit_video_bytes(Bytes::copy_from_slice(data), timestamp_us, codec_config)
-    }
-
-    /// Submits already-owned [`Bytes`] as [`SessionInput::VideoFrame`] through
-    /// the session's [`CommandSender`] with zero additional copies.
-    pub fn submit_video_bytes(
         &self,
         data: Bytes,
         timestamp_us: u64,
@@ -599,29 +497,17 @@ impl SessionHost {
         self.send(SessionInput::RestartVideo)
     }
 
-    /// Hands `input` to the session through its [`CommandSender`].
     fn send(&self, input: SessionInput) -> Result<(), HostError> {
-        let sender = {
-            let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
-        let Some(sender) = sender else {
-            return Err(HostError::SessionClosed);
-        };
-        sender.send(input).map_err(|_| HostError::SessionClosed)
+        self.events
+            .command(input)
+            .map_err(|_| HostError::SessionClosed)
     }
 
     /// Requests a graceful local shutdown (identical to `rustauto-desk`'s
-    /// `Ctrl+C` path). Non-blocking and idempotent.
+    /// `Ctrl+C` path). Non-blocking and idempotent; the session notices within
+    /// [`DEFAULT_TICK_INTERVAL`](aap_core::runner::DEFAULT_TICK_INTERVAL).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
-        let sender = {
-            let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
-        if let Some(sender) = sender {
-            let _ = sender.send(SessionInput::Shutdown);
-        }
     }
 
     /// Blocks until the session worker thread and event thread have finished.
@@ -684,7 +570,7 @@ fn spawn_event_thread<E: HostEvents>(
                 dispatch_session_event(&mut events, event, &mut closed_sent);
             }
             if !closed_sent {
-                events.on_closed("session ended");
+                events.on_closed(SessionEnd::Failed, "session ended");
             }
         })
         .map_err(HostError::Io)
@@ -709,14 +595,12 @@ fn dispatch_session_event<E: HostEvents>(
             );
         }
         SessionEvent::HeadUnit(info) => {
+            // Not its name, model or maker: the logs get shared, and they say
+            // what the driver's car is. The app shows them on the phone.
             tracing::info!(
-                name = %info.name,
-                model = %info.model,
-                manufacturer = %info.manufacturer,
                 channels = info.channels.len(),
-                "head unit discovered: '{}' ({})",
-                info.name,
-                info.model
+                "head unit discovered: {} channels",
+                info.channels.len()
             );
             let touch = info.touch_screen();
             match touch {
@@ -748,14 +632,20 @@ fn dispatch_session_event<E: HostEvents>(
             let keycodes = info.keycodes();
             tracing::info!(?keycodes, "head unit keys: {keycodes:?}");
             for (index, cfg) in info.video_configs().iter().enumerate() {
-                let (width, height) = resolution_dimensions(cfg.resolution);
+                let size = cfg.resolution.dimensions().map_or_else(
+                    || "unknown size".to_owned(),
+                    |(width, height)| format!("{width}x{height}"),
+                );
+                let fps = cfg
+                    .fps
+                    .as_u32()
+                    .map_or_else(|| "unknown".to_owned(), |fps| fps.to_string());
                 tracing::info!(
                     index,
                     resolution_wire = cfg.resolution.to_wire(),
                     fps_wire = cfg.fps.to_wire(),
-                    "head unit video config {index}: {width}x{height} @ {} fps \
+                    "head unit video config {index}: {size} @ {fps} fps \
                      (wire resolution {}, fps {}), margins {}x{}, {} dpi",
-                    resolve_fps(cfg.fps),
                     cfg.resolution.to_wire(),
                     cfg.fps.to_wire(),
                     cfg.margin_width,
@@ -821,9 +711,8 @@ fn dispatch_session_event<E: HostEvents>(
             events.on_video_window(available);
         }
         SessionEvent::VideoFrameRejected { reason } => {
-            let text = reason.to_string();
-            tracing::warn!(reason = %text, "video frame rejected: {text}");
-            events.on_frame_rejected(&text);
+            tracing::warn!(reason = %reason, "video frame rejected: {reason}");
+            events.on_frame_rejected(&reason);
         }
         SessionEvent::Touch(touch) => {
             tracing::debug!(
@@ -855,29 +744,52 @@ fn dispatch_session_event<E: HostEvents>(
                 *closed_sent = true;
                 let text = cause.to_string();
                 tracing::info!(cause = %text, "session closed: {text}");
-                events.on_closed(&text);
+                events.on_closed(cause.end(), &text);
             }
         }
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn spawn_desk_transport(
+    stream: UnixStream,
+    tls: SharedTls,
+    events: EventSender,
+) -> Result<TransportHandle, TransportError> {
+    let reader = stream.try_clone()?;
+    let closing = stream.try_clone()?;
+    let closer = Box::new(move || {
+        if let Err(err) = closing.shutdown(Shutdown::Both) {
+            tracing::debug!(error = %err, "desk mode: closing the socket failed");
+        }
+    });
+    Transport::spawn_with_closer(
+        reader,
+        stream,
+        tls,
+        TransportConfig::default(),
+        closer,
+        events,
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::too_many_arguments)]
-fn run_tcp_worker(
-    listener: TcpListener,
-    local_addr: SocketAddr,
+fn run_desk_worker(
+    listener: DeskListener,
     backend: Arc<RustlsBackend>,
-    config: HostConfig,
+    config: SessionConfig,
     app_tx: mpsc::Sender<SessionEvent>,
     event_thread: JoinHandle<()>,
     stop: Arc<AtomicBool>,
-    cmd_slot: Arc<Mutex<Option<CommandSender>>>,
+    event_tx: EventSender,
+    event_rx: EventReceiver,
     on_auth_rejected: Option<AuthRejectionHook>,
 ) {
     tracing::info!(
-        listen = %local_addr,
         identity_index = config.identity_index,
         identities = backend.identities().len(),
-        "listening for head unit TCP connection on {local_addr}"
+        "desk mode: waiting for a head unit over adb"
     );
 
     let stream = loop {
@@ -891,8 +803,8 @@ fn run_tcp_worker(
         }
 
         match listener.accept() {
-            Ok((stream, peer_addr)) => {
-                tracing::info!(peer = %peer_addr, "accepted TCP head unit connection");
+            Ok(stream) => {
+                tracing::info!("desk mode: a head unit connected over adb");
                 break stream;
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -900,7 +812,7 @@ fn run_tcp_worker(
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => {
-                tracing::error!(error = %err, "TCP accept failed");
+                tracing::error!(error = %err, "desk mode: accept failed");
                 let cause = CloseCause::Transport(CloseReason::Io {
                     kind: err.kind(),
                     message: err.to_string(),
@@ -918,51 +830,29 @@ fn run_tcp_worker(
     // second connection cannot queue up while this session runs.
     drop(listener);
 
-    if let Err(err) = stream.set_nonblocking(false) {
-        tracing::error!(error = %err, "failed to configure accepted TCP stream as blocking");
-        let cause = CloseCause::Transport(CloseReason::Io {
-            kind: err.kind(),
-            message: err.to_string(),
-        });
-        let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
-        let _ = app_tx.send(SessionEvent::Closed(cause));
-        drop(app_tx);
-        let _ = event_thread.join();
-        return;
-    }
-
     let tls = new_shared_tls();
-    let (handle, transport_rx) =
-        match Transport::spawn_tcp(stream, Arc::clone(&tls), TransportConfig::default()) {
-            Ok(pair) => pair,
-            Err(err) => {
-                tracing::error!(error = %err, "failed to spawn TCP transport");
-                let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
-                let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
-                let _ = app_tx.send(SessionEvent::Closed(cause));
-                drop(app_tx);
-                let _ = event_thread.join();
-                return;
-            }
-        };
-
-    let (cmd_tx, cmd_rx) = command_channel();
-    {
-        let mut guard = cmd_slot.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(cmd_tx);
-    }
+    let handle = match spawn_desk_transport(stream, Arc::clone(&tls), event_tx) {
+        Ok(handle) => handle,
+        Err(err) => {
+            tracing::error!(error = %err, "desk mode: failed to start the transport");
+            let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
+            let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
+            let _ = app_tx.send(SessionEvent::Closed(cause));
+            drop(app_tx);
+            let _ = event_thread.join();
+            return;
+        }
+    };
 
     run_active_session(
         handle,
-        transport_rx,
+        event_rx,
         tls,
         backend,
         config,
         app_tx,
         event_thread,
         stop,
-        cmd_slot,
-        cmd_rx,
         on_auth_rejected,
     );
 }
@@ -970,45 +860,21 @@ fn run_tcp_worker(
 #[allow(clippy::too_many_arguments)]
 fn run_active_session(
     handle: aap_core::transport::TransportHandle,
-    transport_rx: mpsc::Receiver<aap_core::transport::TransportEvent>,
+    event_rx: EventReceiver,
     tls: aap_core::transport::SharedTls,
     backend: Arc<RustlsBackend>,
-    config: HostConfig,
+    config: SessionConfig,
     app_tx: mpsc::Sender<SessionEvent>,
     event_thread: JoinHandle<()>,
     stop: Arc<AtomicBool>,
-    cmd_slot: Arc<Mutex<Option<CommandSender>>>,
-    cmd_rx: aap_core::runner::CommandReceiver,
     on_auth_rejected: Option<AuthRejectionHook>,
 ) {
     let identity_index = config.identity_index;
-    let session = Session::new(
-        config.to_session_config(),
-        Arc::clone(&backend) as Arc<dyn TlsBackend>,
-        tls,
-    );
+    let session = Session::new(config, Arc::clone(&backend) as Arc<dyn TlsBackend>, tls);
 
-    let mut observer = HostObserver;
-    let cause = run_session_with_observer_and_commands(
-        handle,
-        transport_rx,
-        session,
-        app_tx,
-        Some(&stop),
-        Some(cmd_rx),
-        &mut observer,
-    );
+    let cause = run_session(handle, event_rx, session, app_tx, &stop, &mut ());
 
-    // Clear the command sender immediately so further video submissions fail fast.
-    {
-        let mut guard = cmd_slot.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = None;
-    }
-
-    if matches!(
-        cause,
-        CloseCause::TlsAlert { .. } | CloseCause::AuthFailed { .. }
-    ) {
+    if cause.certificate_rejected() {
         if let Some(hook) = on_auth_rejected {
             hook(identity_index);
         }
@@ -1016,40 +882,6 @@ fn run_active_session(
 
     if event_thread.join().is_err() {
         tracing::warn!("rustauto event dispatch thread panicked during teardown");
-    }
-}
-
-struct HostObserver;
-
-impl SessionObserver for HostObserver {
-    fn on_incoming(&mut self, msg: &framing::Message, _now: Instant) {
-        if msg.channel != CONTROL_CHANNEL_ID || msg.flags.control {
-            return;
-        }
-        if let Ok(decoded) = control::decode(&msg.payload) {
-            match decoded {
-                ControlMessage::VersionRequest { major, minor } => {
-                    tracing::info!(major, minor, "head unit VERSION_REQUEST {major}.{minor}");
-                }
-                ControlMessage::AuthComplete(ind) => {
-                    if ind.status == AUTH_STATUS_CERT_REJECTED {
-                        tracing::warn!(
-                            status = ind.status,
-                            "AUTH_COMPLETE: head unit rejected phone certificate (status -3)"
-                        );
-                    } else if ind.status != 0 {
-                        tracing::warn!(
-                            status = ind.status,
-                            "AUTH_COMPLETE failed (status {})",
-                            ind.status
-                        );
-                    } else {
-                        tracing::info!("AUTH_COMPLETE: OK");
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 }
 
@@ -1061,6 +893,10 @@ mod tests {
     const RSA_V1_KEY: &[u8] = include_bytes!("../../aap-core/tests/fixtures/rsa_v1_key.pem");
     const ECDSA_V1_CERT: &[u8] = include_bytes!("../../aap-core/tests/fixtures/ecdsa_v1_cert.pem");
     const ECDSA_V1_KEY: &[u8] = include_bytes!("../../aap-core/tests/fixtures/ecdsa_v1_key.pem");
+    const EXPIRED_V1_CERT: &[u8] =
+        include_bytes!("../../aap-core/tests/fixtures/expired_v1_cert.pem");
+    const EXPIRED_V1_KEY: &[u8] =
+        include_bytes!("../../aap-core/tests/fixtures/expired_v1_key.pem");
     const MISMATCHED_KEY: &[u8] =
         include_bytes!("../../aap-core/tests/fixtures/mismatched_key.pem");
 
@@ -1112,6 +948,25 @@ mod tests {
         assert_eq!(resolve_fps(VideoFps::Fps60), 60);
         assert_eq!(resolve_fps(VideoFps::Unknown(0)), DEFAULT_VIDEO_FPS);
         assert_eq!(resolve_fps(VideoFps::Unknown(99)), DEFAULT_VIDEO_FPS);
+    }
+
+    #[test]
+    fn not_after_is_the_expiry_of_the_certificate_with_that_label() {
+        let mut store = IdentityStore::new();
+        assert_eq!(store.not_after("phone"), None);
+
+        store
+            .import_pem(EXPIRED_V1_CERT, EXPIRED_V1_KEY, "phone".to_owned())
+            .expect("import");
+        // 2021-01-01T00:00:00Z, as `openssl x509 -enddate` gives it.
+        assert_eq!(store.not_after("phone"), Some(1_609_459_200));
+        assert_eq!(store.not_after("other"), None);
+
+        // The next import under the same label takes its place.
+        store
+            .import_pem(RSA_V1_CERT, RSA_V1_KEY, "phone".to_owned())
+            .expect("import");
+        assert!(store.not_after("phone") > Some(1_609_459_200));
     }
 
     #[test]

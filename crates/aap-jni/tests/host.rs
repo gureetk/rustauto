@@ -7,25 +7,36 @@ mod common;
 use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::fs::File;
-use std::net::TcpStream;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::io::Read;
+#[cfg(target_os = "android")]
+use std::os::android::net::SocketAddrExt;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(target_os = "linux")]
+use std::os::linux::net::SocketAddrExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixDatagram, UnixStream};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::{fs::MetadataExt, net::SocketAddr};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::framing::MessageFlags;
+use aap_core::session::{SessionConfig, SessionEnd};
+use aap_core::video::VideoRejectReason;
 use aap_proto::wifi;
 use bytes::Bytes;
 use prost::Message as _;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use rustauto::desk::DeskListener;
 #[cfg(unix)]
 use rustauto::host::UsbLink;
 use rustauto::host::{
-    HostConfig, HostError, HostEvents, SessionHost, TouchAction, TouchInput, TouchPointer,
-    VideoStart, import_identity_pem,
+    HostError, HostEvents, SessionHost, TouchAction, TouchInput, TouchPointer, VideoStart,
+    import_identity_pem,
 };
 
 use common::{
@@ -52,7 +63,7 @@ enum RecordedEvent {
     },
     VideoWindow(u32),
     FrameRejected(String),
-    Closed(String),
+    Closed(SessionEnd, String),
 }
 
 struct ChannelEvents {
@@ -100,14 +111,14 @@ impl HostEvents for ChannelEvents {
         let _ = self.tx.send(RecordedEvent::VideoWindow(available));
     }
 
-    fn on_frame_rejected(&mut self, reason: &str) {
+    fn on_frame_rejected(&mut self, reason: &VideoRejectReason) {
         let _ = self
             .tx
-            .send(RecordedEvent::FrameRejected(reason.to_owned()));
+            .send(RecordedEvent::FrameRejected(reason.to_string()));
     }
 
-    fn on_closed(&mut self, cause: &str) {
-        let _ = self.tx.send(RecordedEvent::Closed(cause.to_owned()));
+    fn on_closed(&mut self, end: SessionEnd, cause: &str) {
+        let _ = self.tx.send(RecordedEvent::Closed(end, cause.to_owned()));
     }
 }
 
@@ -140,8 +151,28 @@ fn drain_remaining_events(rx: &mpsc::Receiver<RecordedEvent>, seen: &mut Vec<Rec
     }
 }
 
-fn test_host_config() -> HostConfig {
-    HostConfig {
+/// Listens under a name no other test uses, and returns that too.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn desk_listener(test: &str, allowed_uids: &[u32]) -> (DeskListener, String) {
+    let name = format!("rustauto-test-{}-{test}", std::process::id());
+    let listener = DeskListener::bind(&name, allowed_uids).expect("bind the desk socket");
+    (listener, name)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn connect(name: &str) -> UnixStream {
+    let addr = SocketAddr::from_abstract_name(name).expect("abstract name");
+    UnixStream::connect_addr(&addr).expect("connect to the desk socket")
+}
+
+/// The user these tests run as.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn own_uid() -> u32 {
+    std::fs::metadata("/proc/self").expect("/proc/self").uid()
+}
+
+fn test_host_config() -> SessionConfig {
+    SessionConfig {
         device_name: "rustauto-jni-test".to_owned(),
         device_brand: "rustauto".to_owned(),
         identity_index: 0,
@@ -153,23 +184,30 @@ fn test_host_config() -> HostConfig {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_events() {
+fn desk_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_events() {
     let identity =
         import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
     let cfg = test_host_config();
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
-        .expect("start_tcp on ephemeral port");
-    let addr = host.local_addr().expect("TCP listener address");
+    let (listener, name) = desk_listener("ready", &[own_uid()]);
+    let host = SessionHost::start_desk(
+        listener,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+        None,
+    )
+    .expect("start_desk");
 
-    let stream = TcpStream::connect(addr).expect("connect to SessionHost");
+    let stream = connect(&name);
     let client = make_tls12_client(
         TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
         "dhu.android-shell.test",
     );
-    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+    let mut hu = FakeHeadUnit::from_unix(stream, client);
 
     hu.perform_version_and_tls(1, 7);
     let opened = hu.perform_auth_and_discovery(
@@ -307,7 +345,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, // SPS
         0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80, // PPS
     ];
-    host.submit_video(codec_config, 0, true)
+    host.submit_video(Bytes::copy_from_slice(codec_config), 0, true)
         .expect("submit codec config");
 
     let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
@@ -334,7 +372,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         (&[0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x38, 0x04], 101_000),
     ];
     for &(payload, ts) in frames.get(..3).expect("first 3 frames") {
-        host.submit_video(payload, ts, false)
+        host.submit_video(Bytes::copy_from_slice(payload), ts, false)
             .expect("submit video frame");
     }
     wait_for_event(&ev_rx, &mut seen, |ev| {
@@ -342,8 +380,12 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     });
 
     // Window is 0: submitting while unacked fires FrameRejected without closing.
-    host.submit_video(b"\x00\x00\x00\x01\x41\xff", 99_999, false)
-        .expect("submit over-window frame");
+    host.submit_video(
+        Bytes::from_static(b"\x00\x00\x00\x01\x41\xff"),
+        99_999,
+        false,
+    )
+    .expect("submit over-window frame");
     wait_for_event(
         &ev_rx,
         &mut seen,
@@ -363,7 +405,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         matches!(ev, RecordedEvent::VideoWindow(1))
     });
 
-    host.submit_video(frames[3].0, frames[3].1, false)
+    host.submit_video(Bytes::copy_from_slice(frames[3].0), frames[3].1, false)
         .expect("submit 4th video frame");
 
     for &(expected_payload, expected_ts) in frames.get(1..).expect("remaining 3 frames") {
@@ -419,7 +461,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
                     | RecordedEvent::VideoStarted(_)
                     | RecordedEvent::KeyframeNeeded
                     | RecordedEvent::FrameRejected(_)
-                    | RecordedEvent::Closed(_)
+                    | RecordedEvent::Closed(..)
             )
         })
         .collect();
@@ -434,7 +476,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         ),
         "seen={seen:?}"
     );
-    host.submit_video(codec_config, 0, true)
+    host.submit_video(Bytes::copy_from_slice(codec_config), 0, true)
         .expect("codec config of the new stream");
     let (msg, _) = hu.recv_video_media(CH_VIDEO, restarted.session);
     assert!(matches!(msg, AvMessage::MediaIndication { .. }));
@@ -484,11 +526,12 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
 
     // Wait for Closed event before joining.
     let closed_ev = wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::Closed(_))
+        matches!(ev, RecordedEvent::Closed(..))
     });
-    let RecordedEvent::Closed(cause_text) = closed_ev else {
+    let RecordedEvent::Closed(end, cause_text) = closed_ev else {
         unreachable!();
     };
+    assert_eq!(end, SessionEnd::CarStopped);
     assert!(
         cause_text.contains("shutdown"),
         "expected peer shutdown cause, got: {cause_text}"
@@ -496,7 +539,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
 
     // Submitting after close must report SessionClosed without panicking.
     assert!(matches!(
-        host.submit_video(b"late", 200_000, false),
+        host.submit_video(Bytes::from_static(b"late"), 200_000, false),
         Err(HostError::SessionClosed)
     ));
 
@@ -504,28 +547,35 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     drain_remaining_events(&ev_rx, &mut seen);
     let closed_count = seen
         .iter()
-        .filter(|ev| matches!(ev, RecordedEvent::Closed(_)))
+        .filter(|ev| matches!(ev, RecordedEvent::Closed(..)))
         .count();
     assert_eq!(closed_count, 1, "on_closed must fire exactly once");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
+fn desk_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
     let identity =
         import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
     let cfg = test_host_config();
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
-        .expect("start_tcp");
-    let addr = host.local_addr().expect("addr");
+    let (listener, name) = desk_listener("silent-peer", &[own_uid()]);
+    let host = SessionHost::start_desk(
+        listener,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+        None,
+    )
+    .expect("start_desk");
 
-    let stream = TcpStream::connect(addr).expect("connect");
+    let stream = connect(&name);
     let client = make_tls12_client(
         TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
         "stop-silent-peer.test",
     );
-    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+    let mut hu = FakeHeadUnit::from_unix(stream, client);
 
     hu.perform_version_and_tls(1, 7);
     let opened = hu.perform_auth_and_discovery(
@@ -555,31 +605,37 @@ fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
     let started_stop = Instant::now();
     host.stop();
     let closed = wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::Closed(_))
+        matches!(ev, RecordedEvent::Closed(..))
     });
     assert!(
         started_stop.elapsed() < Duration::from_secs(3),
         "local stop took too long: {:?}",
         started_stop.elapsed()
     );
-    assert!(matches!(closed, RecordedEvent::Closed(_)));
+    assert!(matches!(
+        closed,
+        RecordedEvent::Closed(SessionEnd::PhoneStopped, _)
+    ));
 
     host.join();
     drop(hu);
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn tcp_session_stop_before_connect_exits_and_emits_closed() {
+fn desk_session_stop_before_connect_exits_and_emits_closed() {
     let identity =
         import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(
-        0,
+    let (listener, _) = desk_listener("stop-before-connect", &[own_uid()]);
+    let host = SessionHost::start_desk(
+        listener,
         vec![identity],
         test_host_config(),
         ChannelEvents { tx: ev_tx },
+        None,
     )
-    .expect("start_tcp");
+    .expect("start_desk");
 
     let start = Instant::now();
     host.stop();
@@ -593,9 +649,41 @@ fn tcp_session_stop_before_connect_exits_and_emits_closed() {
     let mut seen = Vec::new();
     drain_remaining_events(&ev_rx, &mut seen);
     assert!(
-        seen.iter().any(|ev| matches!(ev, RecordedEvent::Closed(_))),
+        seen.iter()
+            .any(|ev| matches!(ev, RecordedEvent::Closed(..))),
         "expected Closed event when stopped before connect; seen={seen:?}"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn desk_mode_only_accepts_the_users_it_is_told_to() {
+    let identity =
+        import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let (listener, name) = desk_listener("wrong-user", &[own_uid().wrapping_add(1)]);
+    let host = SessionHost::start_desk(
+        listener,
+        vec![identity],
+        test_host_config(),
+        ChannelEvents { tx: ev_tx },
+        None,
+    )
+    .expect("start_desk");
+
+    // Turned away without a byte, and desk mode keeps waiting for the right one.
+    for _ in 0..2 {
+        let mut stream = connect(&name);
+        stream
+            .set_read_timeout(Some(TEST_TIMEOUT))
+            .expect("set read timeout");
+        let mut buf = [0u8; 1];
+        assert_eq!(stream.read(&mut buf).expect("closed by the phone"), 0);
+    }
+    assert!(ev_rx.try_recv().is_err(), "no session may have started");
+
+    host.stop();
+    host.join();
 }
 
 #[cfg(unix)]
@@ -615,9 +703,9 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
         vec![identity],
         cfg.clone(),
         ChannelEvents { tx: ev_tx },
+        None,
     )
     .expect("start_usb");
-    assert!(host.local_addr().is_none());
 
     let client = make_tls12_client(
         TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
@@ -652,8 +740,9 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
 
     let cc = b"\x00\x00\x00\x01\x67\x42\x00\x1f";
     let frame = b"\x00\x00\x00\x01\x65\x88\x84";
-    host.submit_video(cc, 0, true).expect("submit cc");
-    host.submit_video(frame, 42_000, false)
+    host.submit_video(Bytes::copy_from_slice(cc), 0, true)
+        .expect("submit cc");
+    host.submit_video(Bytes::copy_from_slice(frame), 42_000, false)
         .expect("submit frame");
 
     let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
@@ -675,7 +764,7 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
     // Peer closes stream (simulating cable unplug / EOF).
     drop(hu);
     wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::Closed(_))
+        matches!(ev, RecordedEvent::Closed(..))
     });
     host.join();
 }
@@ -701,6 +790,7 @@ impl UsbSession {
             vec![identity],
             test_host_config(),
             ChannelEvents { tx },
+            None,
         )
         .expect("start_usb");
         let client = make_tls12_client(
@@ -742,7 +832,9 @@ impl UsbSession {
             matches!(ev, RecordedEvent::VideoWindow(2))
         });
         let frame = b"\x00\x00\x00\x01\x65\x88\x84";
-        self.host.submit_video(frame, 42, false).expect("submit");
+        self.host
+            .submit_video(Bytes::copy_from_slice(frame), 42, false)
+            .expect("submit");
         let (msg, _) = self.head_unit.recv_video_media(CH_VIDEO, video);
         assert_eq!(
             msg,
@@ -767,7 +859,7 @@ impl UsbSession {
     /// is still connected, so this must not wait for it to leave.
     fn join(mut self) -> String {
         let closed = wait_for_event(&self.events, &mut self.seen, |ev| {
-            matches!(ev, RecordedEvent::Closed(_))
+            matches!(ev, RecordedEvent::Closed(..))
         });
         let started = Instant::now();
         self.host.join();
@@ -776,7 +868,7 @@ impl UsbSession {
             "the session waited for the head unit to leave"
         );
         match closed {
-            RecordedEvent::Closed(cause) => cause,
+            RecordedEvent::Closed(_, cause) => cause,
             other => panic!("expected Closed, got {other:?}"),
         }
     }

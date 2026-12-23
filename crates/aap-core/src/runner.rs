@@ -7,19 +7,18 @@
 //! [`WriterHandle`], forwards [`SessionEvent`]s to the application, and shuts
 //! down and joins the transport before returning the [`CloseCause`].
 //!
-//! Producers on other threads can inject [`SessionInput`] commands (such as
-//! [`SessionInput::VideoFrame`]) promptly via [`command_channel`] and
-//! [`run_session_with_commands`] / [`run_session_with_observer_and_commands`],
-//! which merge transport events and producer commands onto a single blocking
-//! channel with no busy loop and no added command latency.
+//! Incoming messages and the app's commands (such as
+//! [`SessionInput::VideoFrame`]) arrive on one [`event_channel`].
+//!
+//! [`event_channel`]: crate::events::event_channel
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SendError, Sender};
-use std::thread;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use crate::error::{SessionError, TransportError};
+use crate::events::{Event, EventReceiver};
 use crate::framing;
 use crate::session::{
     CloseCause, Session, SessionConfig, SessionEvent, SessionInput, SessionOutput,
@@ -43,8 +42,8 @@ const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 /// queue, so codec config frames (`AV_MEDIA_INDICATION`) never hit `QueueFull`.
 const VIDEO_QUEUE_HEADROOM: usize = 16;
 
-/// Optional hooks for observing wire-level messages flowing through a running
-/// session without altering protocol state.
+/// Optional hooks for observing the messages and events of a running session
+/// without altering protocol state. They run on the session's own thread.
 pub trait SessionObserver {
     /// Called for every incoming [`framing::Message`] right before it is passed
     /// to [`Session::handle`].
@@ -53,236 +52,41 @@ pub trait SessionObserver {
     /// Called for every outgoing [`OutgoingMessage`] right before it is
     /// enqueued onto the single writer.
     fn on_outgoing(&mut self, _msg: &OutgoingMessage, _now: Instant) {}
+
+    /// Called for every [`SessionEvent`] right before it is sent to the app.
+    fn on_event(&mut self, _event: &SessionEvent, _now: Instant) {}
 }
 
-struct NoopObserver;
+impl SessionObserver for () {}
 
-impl SessionObserver for NoopObserver {}
-
-#[derive(Debug)]
-enum RunnerEvent {
-    Transport(TransportEvent),
-    Command(SessionInput),
-    TransportDisconnected,
-}
-
-/// Cloneable sender for injecting [`SessionInput`] commands into a running
-/// session loop from another thread without waiting for the tick interval.
+/// Runs a [`Session`] to completion on the transport behind `handle`, which
+/// sends what it receives to `events`.
 ///
-/// Created via [`command_channel`]. Commands are sent directly onto the
-/// runner's unified blocking channel with zero intermediate thread hops.
-#[derive(Debug, Clone)]
-pub struct CommandSender {
-    tx: Sender<RunnerEvent>,
-}
-
-impl CommandSender {
-    /// Submits `input` to the running session loop immediately.
-    ///
-    /// Returns `Err(SendError(input))` if the session loop has already exited.
-    pub fn send(&self, input: SessionInput) -> Result<(), SendError<SessionInput>> {
-        self.tx
-            .send(RunnerEvent::Command(input))
-            .map_err(|err| match err.0 {
-                RunnerEvent::Command(orig) => SendError(orig),
-                RunnerEvent::Transport(_) | RunnerEvent::TransportDisconnected => {
-                    SendError(SessionInput::Tick)
-                }
-            })
-    }
-}
-
-/// Receiver end of [`command_channel`], consumed by
-/// [`run_session_with_commands`] or [`run_session_with_observer_and_commands`].
-#[derive(Debug)]
-pub struct CommandReceiver {
-    merged_tx: Sender<RunnerEvent>,
-    merged_rx: Receiver<RunnerEvent>,
-}
-
-/// Creates a `(CommandSender, CommandReceiver)` pair for submitting
-/// [`SessionInput`] commands into a running session loop from another thread.
-#[must_use]
-pub fn command_channel() -> (CommandSender, CommandReceiver) {
-    let (tx, rx) = mpsc::channel();
-    (
-        CommandSender { tx: tx.clone() },
-        CommandReceiver {
-            merged_tx: tx,
-            merged_rx: rx,
-        },
-    )
-}
-
-/// Runs a [`Session`] to completion against a live [`TransportHandle`] and its
-/// incoming [`TransportEvent`] stream.
-///
-/// - Uses `events.recv_timeout(...)` with a short tick interval (at most
-///   [`DEFAULT_TICK_INTERVAL`], 100 ms) to drive [`SessionInput::Tick`] using
-///   `Instant::now()`.
+/// - Drives [`SessionInput::Tick`] with `Instant::now()` at least every
+///   [`DEFAULT_TICK_INTERVAL`].
 /// - Forwards every [`SessionOutput::Send`] to `handle.writer()` and every
 ///   [`SessionOutput::Event`] to `app_tx`.
+/// - Says goodbye to the head unit ([`SessionInput::Shutdown`]) within a tick
+///   of `stop` being set, which a signal handler may do too.
+/// - A rejected [`SessionInput::VideoFrame`] is delivered as
+///   [`SessionEvent::VideoFrameRejected`] without closing the session.
 /// - On [`SessionOutput::Close`], a [`crate::error::SessionError`], a writer
 ///   enqueue failure, or [`TransportEvent::Closed`], flushes any final outgoing
 ///   reply, calls [`TransportHandle::shutdown`] and [`TransportHandle::join`],
 ///   and returns the [`CloseCause`].
-pub fn run_session(
+pub fn run_session<O: SessionObserver>(
     handle: TransportHandle,
-    events: Receiver<TransportEvent>,
-    session: Session,
-    app_tx: Sender<SessionEvent>,
-) -> CloseCause {
-    run_session_with_observer_and_commands(
-        handle,
-        events,
-        session,
-        app_tx,
-        None,
-        None,
-        &mut NoopObserver,
-    )
-}
-
-/// Runs a [`Session`] like [`run_session`], additionally polling `shutdown`
-/// each tick so the caller can trigger a graceful local shutdown
-/// ([`SessionInput::Shutdown`]) from another thread or signal handler.
-pub fn run_session_with_shutdown(
-    handle: TransportHandle,
-    events: Receiver<TransportEvent>,
-    session: Session,
-    app_tx: Sender<SessionEvent>,
-    shutdown: &AtomicBool,
-) -> CloseCause {
-    run_session_with_observer_and_commands(
-        handle,
-        events,
-        session,
-        app_tx,
-        Some(shutdown),
-        None,
-        &mut NoopObserver,
-    )
-}
-
-/// Runs a [`Session`] with a [`CommandReceiver`] (created via
-/// [`command_channel`]) so other threads can submit [`SessionInput`] commands
-/// such as [`SessionInput::VideoFrame`] immediately without waiting for the
-/// runner's tick interval.
-///
-/// Transport events and commands are merged onto one blocking channel. Errors
-/// from a [`SessionInput::VideoFrame`] command are delivered as
-/// [`SessionEvent::VideoFrameRejected`] without closing the session.
-pub fn run_session_with_commands(
-    handle: TransportHandle,
-    events: Receiver<TransportEvent>,
-    session: Session,
-    app_tx: Sender<SessionEvent>,
-    commands: CommandReceiver,
-) -> CloseCause {
-    run_session_with_observer_and_commands(
-        handle,
-        events,
-        session,
-        app_tx,
-        None,
-        Some(commands),
-        &mut NoopObserver,
-    )
-}
-
-/// Runs a [`Session`] with an optional local `shutdown` flag and a
-/// [`SessionObserver`] that receives callbacks for every incoming and outgoing
-/// message.
-pub fn run_session_with_observer<O: SessionObserver>(
-    handle: TransportHandle,
-    events: Receiver<TransportEvent>,
-    session: Session,
-    app_tx: Sender<SessionEvent>,
-    shutdown: Option<&AtomicBool>,
-    observer: &mut O,
-) -> CloseCause {
-    run_session_with_observer_and_commands(
-        handle, events, session, app_tx, shutdown, None, observer,
-    )
-}
-
-/// Runs a [`Session`] with an optional local `shutdown` flag, optional
-/// cross-thread [`CommandReceiver`], and a [`SessionObserver`].
-pub fn run_session_with_observer_and_commands<O: SessionObserver>(
-    handle: TransportHandle,
-    events: Receiver<TransportEvent>,
+    events: EventReceiver,
     mut session: Session,
     app_tx: Sender<SessionEvent>,
-    shutdown: Option<&AtomicBool>,
-    commands: Option<CommandReceiver>,
+    stop: &AtomicBool,
     observer: &mut O,
 ) -> CloseCause {
     let writer = handle.writer();
-    let tick_interval = effective_tick_interval(session.config());
-    let mut last_tick = Instant::now();
-    let mut shutdown_sent = false;
+    let (cause, flush_writer) = run_loop(&events, &mut session, &writer, &app_tx, stop, observer);
 
-    let (cause, flush_writer, bridge_thread) = match commands {
-        None => {
-            let (cause, flush) = run_loop_transport_only(
-                &events,
-                &mut session,
-                &writer,
-                &app_tx,
-                shutdown,
-                observer,
-                tick_interval,
-                &mut last_tick,
-                &mut shutdown_sent,
-            );
-            (cause, flush, None)
-        }
-        Some(CommandReceiver {
-            merged_tx,
-            merged_rx,
-        }) => {
-            let bridge = match thread::Builder::new()
-                .name("aap-runner-bridge".to_owned())
-                .spawn(move || {
-                    while let Ok(ev) = events.recv() {
-                        let is_closed = matches!(ev, TransportEvent::Closed(_));
-                        if merged_tx.send(RunnerEvent::Transport(ev)).is_err() || is_closed {
-                            return;
-                        }
-                    }
-                    let _ = merged_tx.send(RunnerEvent::TransportDisconnected);
-                }) {
-                Ok(join) => join,
-                Err(err) => {
-                    let cause = CloseCause::Transport(CloseReason::Io {
-                        kind: err.kind(),
-                        message: format!("failed to spawn runner bridge thread: {err}"),
-                    });
-                    let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
-                    handle.shutdown();
-                    let _ = handle.join();
-                    return cause;
-                }
-            };
-
-            let (cause, flush) = run_loop_merged(
-                &merged_rx,
-                &mut session,
-                &writer,
-                &app_tx,
-                shutdown,
-                observer,
-                tick_interval,
-                &mut last_tick,
-                &mut shutdown_sent,
-            );
-            // Drop the merged receiver before tearing down transport so any
-            // subsequent producer commands fail promptly and the bridge exits
-            // as soon as transport closes `events`.
-            drop(merged_rx);
-            (cause, flush, Some(bridge))
-        }
-    };
+    // Commands fail from here on, and a reader waiting for room stops.
+    drop(events);
 
     if flush_writer && !writer.flush(FINAL_FLUSH_TIMEOUT) {
         tracing::warn!(
@@ -296,231 +100,83 @@ pub fn run_session_with_observer_and_commands<O: SessionObserver>(
         tracing::warn!(error = %err, "transport join failed during session teardown");
     }
 
-    if let Some(bridge) = bridge_thread {
-        if bridge.join().is_err() {
-            tracing::warn!("runner transport bridge thread panicked during teardown");
-        }
-    }
-
     cause
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_loop_transport_only<O: SessionObserver>(
-    events: &Receiver<TransportEvent>,
+/// Returns why the session ended, and whether its last messages still have to
+/// be written.
+fn run_loop<O: SessionObserver>(
+    events: &EventReceiver,
     session: &mut Session,
     writer: &WriterHandle,
     app_tx: &Sender<SessionEvent>,
-    shutdown: Option<&AtomicBool>,
+    stop: &AtomicBool,
     observer: &mut O,
-    tick_interval: Duration,
-    last_tick: &mut Instant,
-    shutdown_sent: &mut bool,
 ) -> (CloseCause, bool) {
+    let tick_interval = effective_tick_interval(session.config());
+    let mut last_tick = Instant::now();
+    let mut stopping = false;
+
     loop {
-        if let Some(stop) =
-            check_shutdown_flag(shutdown, shutdown_sent, session, writer, app_tx, observer)
-        {
-            return stop;
-        }
+        let input = if !stopping && stop.load(Ordering::Acquire) {
+            stopping = true;
+            Some(SessionInput::Shutdown)
+        } else {
+            match events.recv_timeout(tick_interval.saturating_sub(last_tick.elapsed())) {
+                Ok(Event::Transport(TransportEvent::Message(msg))) => {
+                    observer.on_incoming(&msg, Instant::now());
+                    Some(SessionInput::Message(msg))
+                }
+                Ok(Event::Command(input)) => Some(input),
+                Err(RecvTimeoutError::Timeout) => None,
+                Ok(Event::Transport(TransportEvent::Closed(reason))) => {
+                    return closed(app_tx, observer, CloseCause::Transport(reason));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return closed(app_tx, observer, CloseCause::Transport(CloseReason::Eof));
+                }
+            }
+        };
 
-        let wait = tick_interval.saturating_sub(last_tick.elapsed());
-        match events.recv_timeout(wait) {
-            Ok(TransportEvent::Message(msg)) => {
-                let now = Instant::now();
-                observer.on_incoming(&msg, now);
-                if let StepOutcome::Stop(cause, flush) = drive_session(
-                    session,
-                    SessionInput::Message(msg),
-                    now,
-                    writer,
-                    app_tx,
-                    observer,
-                ) {
-                    return (cause, flush);
-                }
-
-                if let Some(stop) = maybe_drive_tick(
-                    now,
-                    tick_interval,
-                    last_tick,
-                    session,
-                    writer,
-                    app_tx,
-                    observer,
-                ) {
-                    return stop;
-                }
-            }
-            Ok(TransportEvent::Closed(reason)) => {
-                let cause = CloseCause::Transport(reason);
-                let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
-                return (cause, false);
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                let now = Instant::now();
-                *last_tick = now;
-                if let Some(stop) =
-                    check_shutdown_flag(shutdown, shutdown_sent, session, writer, app_tx, observer)
-                {
-                    return stop;
-                }
-                if let StepOutcome::Stop(cause, flush) =
-                    drive_session(session, SessionInput::Tick, now, writer, app_tx, observer)
-                {
-                    return (cause, flush);
-                }
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                let cause = CloseCause::Transport(CloseReason::Eof);
-                let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
-                return (cause, false);
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_loop_merged<O: SessionObserver>(
-    merged_rx: &Receiver<RunnerEvent>,
-    session: &mut Session,
-    writer: &WriterHandle,
-    app_tx: &Sender<SessionEvent>,
-    shutdown: Option<&AtomicBool>,
-    observer: &mut O,
-    tick_interval: Duration,
-    last_tick: &mut Instant,
-    shutdown_sent: &mut bool,
-) -> (CloseCause, bool) {
-    loop {
-        if let Some(stop) =
-            check_shutdown_flag(shutdown, shutdown_sent, session, writer, app_tx, observer)
-        {
-            return stop;
-        }
-
-        let wait = tick_interval.saturating_sub(last_tick.elapsed());
-        match merged_rx.recv_timeout(wait) {
-            Ok(RunnerEvent::Transport(TransportEvent::Message(msg))) => {
-                let now = Instant::now();
-                observer.on_incoming(&msg, now);
-                if let StepOutcome::Stop(cause, flush) = drive_session(
-                    session,
-                    SessionInput::Message(msg),
-                    now,
-                    writer,
-                    app_tx,
-                    observer,
-                ) {
-                    return (cause, flush);
-                }
-
-                if let Some(stop) = maybe_drive_tick(
-                    now,
-                    tick_interval,
-                    last_tick,
-                    session,
-                    writer,
-                    app_tx,
-                    observer,
-                ) {
-                    return stop;
-                }
-            }
-            Ok(RunnerEvent::Transport(TransportEvent::Closed(reason))) => {
-                let cause = CloseCause::Transport(reason);
-                let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
-                return (cause, false);
-            }
-            Ok(RunnerEvent::Command(cmd)) => {
-                let now = Instant::now();
-                if let SessionInput::Message(ref msg) = cmd {
-                    observer.on_incoming(msg, now);
-                }
-                if let StepOutcome::Stop(cause, flush) =
-                    drive_session(session, cmd, now, writer, app_tx, observer)
-                {
-                    return (cause, flush);
-                }
-
-                if let Some(stop) = maybe_drive_tick(
-                    now,
-                    tick_interval,
-                    last_tick,
-                    session,
-                    writer,
-                    app_tx,
-                    observer,
-                ) {
-                    return stop;
-                }
-            }
-            Ok(RunnerEvent::TransportDisconnected) | Err(RecvTimeoutError::Disconnected) => {
-                let cause = CloseCause::Transport(CloseReason::Eof);
-                let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
-                return (cause, false);
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                let now = Instant::now();
-                *last_tick = now;
-                if let Some(stop) =
-                    check_shutdown_flag(shutdown, shutdown_sent, session, writer, app_tx, observer)
-                {
-                    return stop;
-                }
-                if let StepOutcome::Stop(cause, flush) =
-                    drive_session(session, SessionInput::Tick, now, writer, app_tx, observer)
-                {
-                    return (cause, flush);
-                }
-            }
-        }
-    }
-}
-
-fn check_shutdown_flag<O: SessionObserver>(
-    shutdown: Option<&AtomicBool>,
-    shutdown_sent: &mut bool,
-    session: &mut Session,
-    writer: &WriterHandle,
-    app_tx: &Sender<SessionEvent>,
-    observer: &mut O,
-) -> Option<(CloseCause, bool)> {
-    if !*shutdown_sent && shutdown.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-        *shutdown_sent = true;
         let now = Instant::now();
-        if let StepOutcome::Stop(cause, flush) = drive_session(
-            session,
-            SessionInput::Shutdown,
-            now,
-            writer,
-            app_tx,
-            observer,
-        ) {
-            return Some((cause, flush));
+        let tick_due = now.saturating_duration_since(last_tick) >= tick_interval;
+        if tick_due {
+            last_tick = now;
+        }
+        for input in input
+            .into_iter()
+            .chain(tick_due.then_some(SessionInput::Tick))
+        {
+            if let StepOutcome::Stop(cause, flush) =
+                drive_session(session, input, now, writer, app_tx, observer)
+            {
+                return (cause, flush);
+            }
         }
     }
-    None
 }
 
-fn maybe_drive_tick<O: SessionObserver>(
-    now: Instant,
-    tick_interval: Duration,
-    last_tick: &mut Instant,
-    session: &mut Session,
-    writer: &WriterHandle,
+/// The connection ended, so there's nothing left to write.
+fn closed<O: SessionObserver>(
     app_tx: &Sender<SessionEvent>,
     observer: &mut O,
-) -> Option<(CloseCause, bool)> {
-    if now.saturating_duration_since(*last_tick) >= tick_interval {
-        *last_tick = now;
-        if let StepOutcome::Stop(cause, flush) =
-            drive_session(session, SessionInput::Tick, now, writer, app_tx, observer)
-        {
-            return Some((cause, flush));
-        }
-    }
-    None
+    cause: CloseCause,
+) -> (CloseCause, bool) {
+    let event = SessionEvent::Closed(cause.clone());
+    emit(app_tx, observer, event, Instant::now());
+    (cause, false)
+}
+
+/// Shows `event` to the observer and sends it to the app, which may have
+/// stopped listening.
+fn emit<O: SessionObserver>(
+    app_tx: &Sender<SessionEvent>,
+    observer: &mut O,
+    event: SessionEvent,
+    now: Instant,
+) {
+    observer.on_event(&event, now);
+    let _ = app_tx.send(event);
 }
 
 enum StepOutcome {
@@ -540,21 +196,23 @@ fn drive_session<O: SessionObserver>(
     let outputs = match session.handle(input, now) {
         Ok(outputs) => outputs,
         Err(SessionError::VideoNotReady) if is_video_frame => {
-            let _ = app_tx.send(SessionEvent::VideoFrameRejected {
+            let event = SessionEvent::VideoFrameRejected {
                 reason: VideoRejectReason::NotReady,
-            });
+            };
+            emit(app_tx, observer, event, now);
             return StepOutcome::Continue;
         }
         Err(SessionError::VideoWindowFull {
             in_flight,
             max_unacked,
         }) if is_video_frame => {
-            let _ = app_tx.send(SessionEvent::VideoFrameRejected {
+            let event = SessionEvent::VideoFrameRejected {
                 reason: VideoRejectReason::WindowFull {
                     in_flight,
                     max_unacked,
                 },
-            });
+            };
+            emit(app_tx, observer, event, now);
             return StepOutcome::Continue;
         }
         Err(err) => {
@@ -567,7 +225,7 @@ fn drive_session<O: SessionObserver>(
                 said_goodbye = writer.send(msg).is_ok();
             }
             let cause = CloseCause::ProtocolError(Arc::new(err));
-            let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
+            emit(app_tx, observer, SessionEvent::Closed(cause.clone()), now);
             return StepOutcome::Stop(cause, said_goodbye);
         }
     };
@@ -594,7 +252,7 @@ fn drive_session<O: SessionObserver>(
                         .saturating_add(VIDEO_QUEUE_HEADROOM);
                     writer.ensure_video_limit(min_video_queue);
                 }
-                let _ = app_tx.send(event);
+                emit(app_tx, observer, event, now);
             }
             SessionOutput::Close(cause) => {
                 close_cause = Some(cause);
@@ -624,7 +282,7 @@ fn drive_session<O: SessionObserver>(
             return StepOutcome::Continue;
         }
         let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
-        let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
+        emit(app_tx, observer, SessionEvent::Closed(cause.clone()), now);
         return StepOutcome::Stop(cause, false);
     }
 

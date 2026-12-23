@@ -27,7 +27,10 @@ data class CallInfo(
     val number: String?,
     /** The name the phone's dialer shows, if any; [PhoneBook.nameFor] fills it in otherwise. */
     val name: String?,
-    /** When the call connected (`SystemClock.elapsedRealtime()`), or null before it does. */
+    /**
+     * When the call connected (`SystemClock.elapsedRealtime()`), or null
+     * before it does, or when rustauto can't tell (see [PhoneLine]).
+     */
     val connectedAt: Long?,
     val muted: Boolean,
     /** Mute and the in-call keypad need [CarInCallService]; without it only answer and hang up work. */
@@ -87,6 +90,13 @@ object CallCenter {
 
     private const val DIALED_MS = 30_000L
 
+    /**
+     * The driver answered the ringing call from the car screen, without the
+     * in-call service: [CallStateWatcher] can't see which call is on after a
+     * second one rings, so it takes it from here.
+     */
+    internal var answeredHere = false
+
     fun addListener(listener: () -> Unit) {
         listeners += listener
     }
@@ -126,7 +136,10 @@ object CallCenter {
 
     fun answer(context: Context) {
         service?.let { it.answer(); return }
-        withTelecom(context) { it.acceptRingingCall() }
+        withTelecom(context) {
+            it.acceptRingingCall()
+            answeredHere = true
+        }
     }
 
     fun hangUp(context: Context) {
@@ -143,23 +156,41 @@ object CallCenter {
         service?.tone(digit)
     }
 
-    /** Dials [number] through the phone's own dialer and SIM; needs `CALL_PHONE`. */
-    fun call(context: Context, number: String): Boolean {
-        if (number.isBlank()) return false
+    /**
+     * Dials [number] through the phone's own dialer and SIM; needs `CALL_PHONE`.
+     * An emergency number is still handed to Android, because that opens the
+     * phone's dialer with the number filled in.
+     */
+    fun call(context: Context, number: String): DialResult {
+        val emergency = isEmergency(context, number)
         if (!granted(context, Manifest.permission.CALL_PHONE)) {
             Log.w(TAG, "phone: no permission to place calls")
-            return false
+            return if (emergency) DialResult.EMERGENCY else DialResult.NOT_ALLOWED
         }
-        return try {
+        val placed = try {
             dialed = number to SystemClock.elapsedRealtime()
-            context.getSystemService(TelecomManager::class.java)
-                ?.placeCall(Uri.fromParts("tel", number, null), Bundle())
+            val telecom = context.getSystemService(TelecomManager::class.java)
+            telecom?.placeCall(Uri.fromParts("tel", number, null), Bundle())
             Log.i(TAG, "phone: placing a call")
-            true
+            telecom != null
         } catch (e: RuntimeException) {
             Log.w(TAG, "phone: couldn't place the call (${e.javaClass.simpleName})")
             false
         }
+        return when {
+            emergency -> DialResult.EMERGENCY
+            placed -> DialResult.PLACED
+            else -> DialResult.FAILED
+        }
+    }
+
+    /** Whether Android counts [number] as an emergency number here, by its SIM, network and country. */
+    private fun isEmergency(context: Context, number: String): Boolean = try {
+        context.getSystemService(TelephonyManager::class.java)?.isEmergencyNumber(number) == true
+    } catch (e: RuntimeException) {
+        // The telephony service isn't running, or the device can't make calls.
+        Log.w(TAG, "phone: can't check for emergency numbers (${e.javaClass.simpleName})")
+        false
     }
 
     @SuppressLint("MissingPermission")
@@ -286,34 +317,45 @@ class CarInCallService : InCallService() {
  * `READ_PHONE_STATE` (and gives the number only with `READ_CALL_LOG`).
  */
 class CallStateWatcher(private val context: Context) {
-    private var listening = false
-    private var number: String? = null
+    /** Whether calls are being watched, so one that starts will be seen; needs `READ_PHONE_STATE`. */
+    var listening = false
+        private set
+    private val line = PhoneLine()
 
     @Suppress("DEPRECATION")
     private val listener = object : PhoneStateListener(context.mainExecutor) {
         @Deprecated("The replacement doesn't give the number")
         override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-            CallerNumber.of(phoneNumber)?.let { number = it }
-            // Going off hook without ringing is an outgoing call: its number only if rustauto dialed it.
-            if (state == TelephonyManager.CALL_STATE_OFFHOOK && number == null && CallCenter.fallback == null) {
-                number = CallCenter.recentlyDialed()
-            }
-            CallCenter.fallback = when (state) {
-                TelephonyManager.CALL_STATE_RINGING -> CallInfo(CallState.RINGING, number, null, null, muted = false, fullControl = false)
-                TelephonyManager.CALL_STATE_OFFHOOK -> CallInfo(
-                    CallState.ACTIVE,
-                    number,
-                    null,
-                    CallCenter.fallback?.connectedAt.takeIf { CallCenter.fallback?.state == CallState.ACTIVE }
-                        ?: SystemClock.elapsedRealtime(),
-                    muted = false,
-                    fullControl = false,
-                )
+            val given = CallerNumber.of(phoneNumber)
+            when (state) {
+                TelephonyManager.CALL_STATE_RINGING -> {
+                    // A tap on Answer for an earlier call says nothing about this one.
+                    if (CallCenter.fallback?.state != CallState.RINGING) CallCenter.answeredHere = false
+                    line.ringing(given)
+                }
+                TelephonyManager.CALL_STATE_OFFHOOK -> {
+                    line.offHook(given, CallCenter.recentlyDialed(), CallCenter.answeredHere, SystemClock.elapsedRealtime())
+                    CallCenter.answeredHere = false
+                }
                 else -> {
-                    number = null
-                    null
+                    line.idle()
+                    CallCenter.answeredHere = false
                 }
             }
+            show()
+        }
+    }
+
+    private fun show() {
+        CallCenter.fallback = line.shown?.let { call ->
+            CallInfo(
+                state = if (line.isRinging) CallState.RINGING else CallState.ACTIVE,
+                number = call.number,
+                name = null,
+                connectedAt = call.answeredAt,
+                muted = false,
+                fullControl = false,
+            )
         }
     }
 
@@ -346,11 +388,7 @@ class CallStateWatcher(private val context: Context) {
                 val dialed = CallerNumber.of(intent.getStringExtra(Intent.EXTRA_PHONE_NUMBER)) ?: return
                 CallCenter.dialed = dialed to SystemClock.elapsedRealtime()
                 // Off hook may have come first: fill the number in.
-                val current = CallCenter.fallback
-                if (current != null && current.number == null && current.state != CallState.RINGING) {
-                    number = dialed
-                    CallCenter.fallback = current.copy(number = dialed)
-                }
+                if (line.fillNumber(dialed)) show()
             }
         }
         try {
@@ -376,6 +414,7 @@ class CallStateWatcher(private val context: Context) {
         if (!listening) return
         context.getSystemService(TelephonyManager::class.java)?.listen(listener, PhoneStateListener.LISTEN_NONE)
         listening = false
+        line.idle()
         CallCenter.fallback = null
     }
 }

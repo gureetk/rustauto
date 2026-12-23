@@ -19,11 +19,10 @@ import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
-import ca.gureet.rustauto.carhost.CarApps
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
-import ca.gureet.rustauto.media.MediaApps
 import ca.gureet.rustauto.messages.MessageSettings
 import ca.gureet.rustauto.messages.MessagingApp
 import ca.gureet.rustauto.messages.MessagingApps
@@ -53,7 +52,8 @@ import kotlin.math.roundToInt
  * Finding the messaging apps reads every installed app's metadata, so it
  * runs on a background thread when the launcher is made and each time it
  * opens; the grid shows the last list found, and takes a new one in if the
- * apps changed.
+ * apps changed. The car apps and media apps come from [InstalledApps], which
+ * reads them in the background too.
  *
  * A grid with more apps than fit scrolls, and flings, under one finger
  * ([DragScroll]).
@@ -63,6 +63,7 @@ import kotlin.math.roundToInt
 class AppLauncher(
     private val context: Context,
     private val painter: LauncherPainter,
+    private val installed: InstalledApps,
     private val onPick: (entry: LauncherEntry, icon: PixelRect?) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
@@ -119,15 +120,13 @@ class AppLauncher(
     }
 
     /**
-     * Opens the grid, growing out of [from] (the rail's apps button); reads
-     * the package manager for the apps installed now.
+     * Opens the grid, growing out of [from] (the rail's apps button).
      */
-    fun open(carApp: ComponentName, mediaApp: String?, from: PixelRect?) {
+    fun open(carApp: ComponentName?, mediaApp: String?, from: PixelRect?) {
         isOpen = true
         currentCarApp = carApp
         currentMedia = mediaApp
-        carEntries = CarApps.installed(context).map { LauncherEntry.CarApp(it.component, it.label) }
-        mediaEntries = MediaApps.find(context).map { LauncherEntry.MediaApp(it.packageName, it.label) }
+        takeInstalledApps()
         entries = buildEntries()
         pressed = null
         scroller.reset()
@@ -142,6 +141,28 @@ class AppLauncher(
         relayout()
         // An app installed, or seen posting a message, since the last look.
         findMessagingApps()
+    }
+
+    private fun takeInstalledApps() {
+        carEntries = installed.carApps.map { LauncherEntry.CarApp(it.component, it.label) }
+        mediaEntries = installed.mediaApps.map { LauncherEntry.MediaApp(it.packageName, it.label) }
+    }
+
+    /** [InstalledApps] read the apps again: an open grid takes them in. */
+    fun onAppsChanged() {
+        if (!isOpen) return
+        takeInstalledApps()
+        updateEntries()
+    }
+
+    /** Shows the entries as they are now, if they changed. */
+    private fun updateEntries() {
+        val next = buildEntries()
+        if (next == entries) return
+        // Tiles move: a finger on one lets go of it.
+        pressed = null
+        entries = next
+        relayout()
     }
 
     private fun buildEntries(): List<LauncherEntry> = LauncherEntry.list(
@@ -170,11 +191,7 @@ class AppLauncher(
                 if (found == null || found == messagingApps) return@post
                 messagingApps = found
                 Log.i(TAG, "launcher: ${found.size} messaging apps")
-                if (!isOpen) return@post
-                // Tiles move: a finger on one lets go of it.
-                pressed = null
-                entries = buildEntries()
-                relayout()
+                if (isOpen) updateEntries()
             }
         }, "rustauto-messaging-apps").start()
     }
@@ -214,6 +231,15 @@ class AppLauncher(
         return true
     }
 
+    /** A tile, for the log. */
+    private fun describe(entry: LauncherEntry): String = when (entry) {
+        is LauncherEntry.CarApp -> "car ${LogNames.app(entry.component.packageName)}"
+        is LauncherEntry.MediaApp -> "media ${LogNames.app(entry.packageName)}"
+        is LauncherEntry.MessagingApp -> "messaging ${LogNames.app(entry.packageName)}"
+        is LauncherEntry.Phone -> "phone"
+        is LauncherEntry.CarScreen -> "car screen"
+    }
+
     /** A finger's move or release, in visible-area pixels. A tap is a release on the tile it pressed, without scrolling. */
     fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val current = layout ?: return
@@ -226,7 +252,7 @@ class AppLauncher(
                 if (scroller.flinging) main.postDelayed(flingStep, DragScroll.FRAME_MS)
                 tapped?.let { index ->
                     val entry = entries.getOrNull(index) ?: return@let
-                    Log.i(TAG, "launcher: picked ${entry.label}")
+                    Log.i(TAG, "launcher: picked ${describe(entry)}")
                     onPick(entry, current.tile(index)?.icon)
                 }
             }

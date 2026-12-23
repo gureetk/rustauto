@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -15,8 +16,10 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import ca.gureet.rustauto.carhost.DebugSettingsActivity
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.HostSettingsActivity
 import ca.gureet.rustauto.carhost.VideoSourceChoice
@@ -42,8 +45,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtLastError: TextView
     private lateinit var defaultTextColor: ColorStateList
 
-    private var pendingCertBytes: ByteArray? = null
-    private var pendingCertName: String? = null
+    /** The certificate chosen in step 1 of an import, while the key is being chosen. */
+    private var pendingCert: Uri? = null
 
     private val statusListener: (SessionStatus) -> Unit = { status ->
         renderStatus(status)
@@ -59,18 +62,9 @@ class MainActivity : AppCompatActivity() {
     private val pickCertLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        if (uri == null) {
-            pendingCertBytes = null
-            pendingCertName = null
-            return@registerForActivityResult
-        }
-        val read = IdentityStorage.readUriBytes(this, uri)
-        val certBytes = read.getOrElse { err ->
-            SessionStatusStore.setLastError("Failed to read certificate: ${err.message}")
-            return@registerForActivityResult
-        }
-        pendingCertBytes = certBytes
-        pendingCertName = IdentityStorage.resolveDisplayName(this, uri)
+        pendingCert = null
+        if (uri == null || readPem(uri, R.string.cert_read_failed) == null) return@registerForActivityResult
+        pendingCert = uri
         Toast.makeText(this, R.string.pick_key_prompt, Toast.LENGTH_LONG).show()
         pickKeyLauncher.launch(arrayOf("*/*"))
     }
@@ -78,19 +72,17 @@ class MainActivity : AppCompatActivity() {
     private val pickKeyLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
-        val certBytes = pendingCertBytes
-        val certName = pendingCertName ?: "certificate.pem"
-        pendingCertBytes = null
-        pendingCertName = null
-
-        if (uri == null || certBytes == null) {
+        val cert = pendingCert
+        pendingCert = null
+        if (uri == null) return@registerForActivityResult
+        if (cert == null) {
+            SessionStatusStore.setLastError(getString(R.string.cert_lost))
             return@registerForActivityResult
         }
-        val keyBytes = IdentityStorage.readUriBytes(this, uri).getOrElse { err ->
-            SessionStatusStore.setLastError("Failed to read private key: ${err.message}")
-            return@registerForActivityResult
-        }
+        val certBytes = readPem(cert, R.string.cert_read_failed) ?: return@registerForActivityResult
+        val keyBytes = readPem(uri, R.string.key_read_failed) ?: return@registerForActivityResult
 
+        val certName = IdentityStorage.resolveDisplayName(this, cert)
         when (val result = IdentityStorage.importAndSave(this, certBytes, keyBytes, certName)) {
             is IdentityStorage.ImportResult.Success -> {
                 SessionStatusStore.update {
@@ -109,6 +101,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingCert = savedInstanceState?.getString(STATE_PENDING_CERT)?.toUri()
         setContentView(R.layout.activity_main)
         // targetSdk 35+ draws edge to edge: keep content clear of the status
         // bar, navigation bar and display cutout.
@@ -144,7 +137,7 @@ class MainActivity : AppCompatActivity() {
 
         btnStartDesk.setOnClickListener {
             requestNotificationPermissionIfNeeded()
-            RustAutoService.startDeskMode(this, RustAutoService.DEFAULT_DESK_PORT)
+            RustAutoService.startDeskMode(this)
         }
 
         btnStop.setOnClickListener {
@@ -162,6 +155,10 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnChooseNavApp).setOnClickListener {
             startActivity(Intent(this, HostSettingsActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnDebugSettings).setOnClickListener {
+            startActivity(Intent(this, DebugSettingsActivity::class.java))
         }
 
         val btnExportLogs = findViewById<Button>(R.id.btnExportLogs)
@@ -184,11 +181,25 @@ class MainActivity : AppCompatActivity() {
         reloadSavedIdentity()
     }
 
+    /** Android may close this screen while the file picker is in front of it. */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_PENDING_CERT, pendingCert?.toString())
+    }
+
+    /** What's in the chosen file, or null after showing [problem]. */
+    private fun readPem(uri: Uri, problem: Int): ByteArray? =
+        IdentityStorage.readUriBytes(this, uri).getOrElse { err ->
+            SessionStatusStore.setLastError(getString(problem, IdentityStorage.reason(err)))
+            null
+        }
+
     override fun onStart() {
         super.onStart()
         SessionStatusStore.addListener(statusListener)
         txtNavApp.text = when (val choice = HostSettings.load(this)) {
             VideoSourceChoice.TestPattern -> getString(R.string.host_settings_test_pattern)
+            VideoSourceChoice.NoMapApp -> getString(R.string.no_map_app)
             is VideoSourceChoice.CarApp -> "${choice.label} (${choice.component.packageName})"
         }
     }
@@ -308,6 +319,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val STATE_PENDING_CERT = "pending_cert"
         val WARNING_COLOR = Color.rgb(232, 113, 10)
         val EXPIRED_COLOR = Color.rgb(217, 48, 37)
     }

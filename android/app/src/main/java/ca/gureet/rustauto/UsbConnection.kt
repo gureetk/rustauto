@@ -3,8 +3,11 @@ package ca.gureet.rustauto
 import android.content.Context
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.Executors
 
 /**
  * The USB connection to the car. It outlives the sessions on it, so the car
@@ -15,7 +18,8 @@ import android.util.Log
  * there only once per connection, and it can't be opened a second time while
  * it's open, so there's never more than one descriptor.
  *
- * Main thread only.
+ * Opening can take a quarter of a second ([openOnce]), so it happens on a
+ * thread of its own, one at a time. Call everything here from the main thread.
  */
 object UsbConnection {
     private const val TAG = "rustauto"
@@ -28,7 +32,13 @@ object UsbConnection {
         FAILED,
     }
 
+    private val opener = Executors.newSingleThreadExecutor { Thread(it, "rustauto-usb-open") }
+
+    /** Made on first use, because unit tests have no main looper. */
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
     /** Which connection this is, counted since the app started; 0 before the first. */
+    @Volatile
     var number = 0
         private set
 
@@ -41,11 +51,19 @@ object UsbConnection {
 
     /**
      * Opens [accessory], which was just plugged in or restarted by the car.
-     *
-     * @return null once the connection is open, or what went wrong.
+     * Then calls [onDone] on the main thread, with null if the connection is
+     * open, or else what went wrong.
      */
-    fun open(context: Context, accessory: UsbAccessory): String? {
-        val usb = context.getSystemService(UsbManager::class.java) ?: return "No USB on this phone"
+    fun open(context: Context, accessory: UsbAccessory, onDone: (problem: String?) -> Unit) {
+        val app = context.applicationContext
+        opener.execute {
+            val problem = openNow(app, accessory)
+            mainHandler.post { onDone(problem) }
+        }
+    }
+
+    private fun openNow(context: Context, accessory: UsbAccessory): String? {
+        val usb = context.getSystemService(UsbManager::class.java) ?: return context.getString(R.string.usb_none)
         val outcome = try {
             openOnce(
                 isOpen = { isOpen },
@@ -60,22 +78,24 @@ object UsbConnection {
             )
         } catch (err: Throwable) {
             Log.e(TAG, "openAccessory failed", err)
-            return "USB openAccessory failed: ${err.message}"
+            return context.getString(R.string.usb_open_failed, err.message ?: err.javaClass.simpleName)
         }
         Log.i(TAG, "USB connection $number: ${outcome.name.lowercase()}")
-        return if (outcome == Outcome.FAILED) "openAccessory returned null (permission denied or device busy)" else null
+        return if (outcome == Outcome.FAILED) context.getString(R.string.usb_open_refused) else null
     }
 
     /**
      * Makes sure there's a connection to wait on, without a replug: the one
-     * that's open, or the accessory that's plugged in.
-     *
-     * @return null once the connection is open, or what went wrong.
+     * that's open, or the accessory that's plugged in. Calls [onDone] as
+     * [open] does, or right away if there's nothing to open.
      */
-    fun reopen(context: Context): String? {
-        if (isOpen) return null
-        val accessory = attached(context) ?: return "The phone isn't plugged into the car"
-        return open(context, accessory)
+    fun reopen(context: Context, onDone: (problem: String?) -> Unit) {
+        val accessory = attached(context)
+        when {
+            isOpen -> onDone(null)
+            accessory == null -> onDone(context.getString(R.string.usb_not_plugged_in))
+            else -> open(context, accessory, onDone)
+        }
     }
 
     private fun attached(context: Context): UsbAccessory? =

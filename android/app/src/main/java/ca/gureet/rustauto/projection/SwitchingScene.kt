@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
@@ -20,7 +21,8 @@ import ca.gureet.rustauto.compositor.VideoGeometry
  */
 class SwitchingScene(
     private val context: Context,
-    first: VideoSourceChoice.CarApp,
+    /** The car app to start with; null when no navigation app is installed. */
+    first: VideoSourceChoice.CarApp?,
     private val layers: LayerStack,
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
@@ -37,7 +39,7 @@ class SwitchingScene(
     private var touchScreen: Pair<Int, Int>? = null
     private var carNight: Boolean? = null
 
-    private fun create(app: VideoSourceChoice.CarApp) = CarAppScene(
+    private fun create(app: VideoSourceChoice.CarApp?) = CarAppScene(
         context,
         app,
         layers,
@@ -49,7 +51,7 @@ class SwitchingScene(
 
     private fun switchTo(app: VideoSourceChoice.CarApp) {
         if (stopped || switching) return
-        Log.i(TAG, "switching car app to ${app.component.flattenToShortString()}")
+        Log.i(TAG, "switching car app to ${LogNames.component(app.component)}")
         switching = true
         val old = current
         old.stop {

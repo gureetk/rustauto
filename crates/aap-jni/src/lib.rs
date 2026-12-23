@@ -12,12 +12,13 @@
 //! - `nativeImportIdentity(cert, key, label)` may be called from any thread
 //!   before starting a session. Re-importing with the same `label` replaces the
 //!   existing identity in place; distinct labels append additional identities.
+//! - `nativeCertificateNotAfter(label)` may be called from any thread.
 //! - `nativeOpenUsb(fd)` **always** takes ownership of `fd` (when `fd >= 0`)
 //!   and keeps it as the process's one USB accessory connection, so that Rust
 //!   closes `fd` once and the USB accessory driver is never left in `EBUSY`.
 //!   The connection outlives the sessions on it; `nativeIsUsbOpen()` says
 //!   whether it still works. Both may be called from any thread.
-//! - `nativeStartTcp(port, callback)` and `nativeStartUsb(callback)` return an
+//! - `nativeStartDesk(callback)` and `nativeStartUsb(callback)` return an
 //!   opaque non-zero `jlong` handle (`Box<SessionHost>`) on success or `0` on
 //!   failure.
 //! - `nativeSubmitVideo(handle, buffer, offset, size, ptsUs, codecConfig)` and
@@ -37,6 +38,8 @@
 //!   JNI calls.
 
 pub mod android_log;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod desk;
 pub mod host;
 
 #[cfg(unix)]
@@ -46,6 +49,8 @@ use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use aap_core::session::{SessionConfig, SessionEnd};
+use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use jni::errors::Error as JniError;
 use jni::objects::{JByteArray, JByteBuffer, JObject, JString};
@@ -57,8 +62,8 @@ use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
 #[cfg(unix)]
 use crate::host::UsbLink;
 use crate::host::{
-    HostConfig, HostEvents, IdentityStore, KeyPress, SessionHost, TouchInput, TouchPointer,
-    VideoStart,
+    HostEvents, IdentityStore, KeyPress, SessionHost, TouchInput, TouchPointer, VideoStart,
+    host_config,
 };
 
 /// Return codes for `nativeSubmitVideo`.
@@ -321,27 +326,28 @@ impl HostEvents for JniEvents {
         });
     }
 
-    fn on_frame_rejected(&mut self, reason: &str) {
+    fn on_frame_rejected(&mut self, reason: &VideoRejectReason) {
         self.invoke("onFrameRejected", |env, cb| {
-            let jreason = JString::from_str(env, reason)?;
+            let is_error = matches!(reason, VideoRejectReason::WindowFull { .. });
+            let jreason = JString::from_str(env, reason.to_string())?;
             env.call_method(
                 cb,
                 jni_str!("onFrameRejected"),
-                jni_sig!((reason: JString) -> void),
-                &[JValue::Object(&jreason)],
+                jni_sig!((is_error: jboolean, reason: JString) -> void),
+                &[JValue::Bool(is_error), JValue::Object(&jreason)],
             )?;
             Ok(())
         });
     }
 
-    fn on_closed(&mut self, cause: &str) {
+    fn on_closed(&mut self, end: SessionEnd, cause: &str) {
         self.invoke("onClosed", |env, cb| {
             let jcause = JString::from_str(env, cause)?;
             env.call_method(
                 cb,
                 jni_str!("onClosed"),
-                jni_sig!((cause: JString) -> void),
-                &[JValue::Object(&jcause)],
+                jni_sig!((end: jint, cause: JString) -> void),
+                &[JValue::Int(end.code()), JValue::Object(&jcause)],
             )?;
             Ok(())
         });
@@ -388,6 +394,34 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeInit<'caller>(
     let _ = catch_unwind(AssertUnwindSafe(|| {
         android_log::init_logging();
     }));
+}
+
+/// When the certificate imported as `label` expires, in seconds since the Unix
+/// epoch, or `Long.MIN_VALUE` if nothing was imported under that name.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeCertificateNotAfter<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    label: JString<'caller>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
+            let label = label.try_to_string(env)?;
+            Ok(lock_identities().not_after(&label).unwrap_or(jlong::MIN))
+        });
+        match outcome.into_outcome() {
+            jni::Outcome::Ok(seconds) => seconds,
+            jni::Outcome::Err(err) => {
+                tracing::error!(error = %err, "JNI error in nativeCertificateNotAfter");
+                jlong::MIN
+            }
+            jni::Outcome::Panic(_) => {
+                tracing::error!("panic caught in nativeCertificateNotAfter");
+                jlong::MIN
+            }
+        }
+    }))
+    .unwrap_or(jlong::MIN)
 }
 
 /// Imports and validates a PEM certificate chain and private key.
@@ -457,69 +491,79 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeImportIdentity<'caller>
     })
 }
 
-/// Binds `127.0.0.1:port`, accepts one TCP connection, and runs an AAP session.
+/// Waits for Google's Desktop Head Unit on the abstract socket
+/// [`desk::DESK_SOCKET_NAME`], which only `adb` can connect to, and runs an AAP
+/// session with it.
 ///
 /// Returns a non-zero session handle on success or `0` on failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartDesk<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
-    port: jint,
     wheel_keys: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
-        let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
-            let Ok(port_u16) = u16::try_from(port) else {
-                tracing::error!(port, "nativeStartTcp called with out-of-range port");
-                return Ok(0);
-            };
-            if port_u16 == 0 {
-                tracing::error!("nativeStartTcp called with port 0");
-                return Ok(0);
-            }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = (&mut unowned_env, &callback, wheel_keys);
+            tracing::error!("nativeStartDesk is only supported on Linux and Android");
+            return 0;
+        }
 
-            let events = match prepare_jni_events(env, &callback) {
-                Ok(events) => events,
-                Err(err) => {
-                    tracing::error!(error = %err, "nativeStartTcp invalid callback");
-                    return Ok(0);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
+                let events = match prepare_jni_events(env, &callback) {
+                    Ok(events) => events,
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk invalid callback");
+                        return Ok(0);
+                    }
+                };
+
+                let (identities, identity_index) = match lock_identities().snapshot_for_session() {
+                    Ok(snap) => snap,
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk failed");
+                        return Ok(0);
+                    }
+                };
+
+                let config = SessionConfig {
+                    identity_index,
+                    keycodes: wheel_keycodes(wheel_keys),
+                    ..host_config()
+                };
+
+                let listener =
+                    match desk::DeskListener::bind(desk::DESK_SOCKET_NAME, &desk::ADB_UIDS) {
+                        Ok(listener) => listener,
+                        Err(err) => {
+                            tracing::error!(error = %err, "desk mode: can't listen for adb");
+                            return Ok(0);
+                        }
+                    };
+                match SessionHost::start_desk(
+                    listener,
+                    identities,
+                    config,
+                    events,
+                    Some(rotation_hook()),
+                ) {
+                    Ok(host) => Ok(host_to_handle(host)),
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk failed");
+                        Ok(0)
+                    }
                 }
-            };
+            });
 
-            let (identities, identity_index) = match lock_identities().snapshot_for_session() {
-                Ok(snap) => snap,
-                Err(err) => {
-                    tracing::error!(error = %err, "nativeStartTcp failed");
-                    return Ok(0);
-                }
-            };
-
-            let config = HostConfig {
-                identity_index,
-                keycodes: wheel_keycodes(wheel_keys),
-                ..HostConfig::default()
-            };
-
-            match SessionHost::start_tcp_with_hook(
-                port_u16,
-                identities,
-                config,
-                events,
-                Some(rotation_hook()),
-            ) {
-                Ok(host) => Ok(host_to_handle(host)),
-                Err(err) => {
-                    tracing::error!(port = port_u16, error = %err, "nativeStartTcp failed");
-                    Ok(0)
-                }
-            }
-        });
-
-        outcome.resolve::<jni::errors::LogErrorAndDefault>()
+            outcome.resolve::<jni::errors::LogErrorAndDefault>()
+        }
     }))
     .unwrap_or_else(|_| {
-        tracing::error!("panic caught in nativeStartTcp");
+        tracing::error!("panic caught in nativeStartDesk");
         0
     })
 }
@@ -613,10 +657,10 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                     }
                 };
 
-                let config = HostConfig {
+                let config = SessionConfig {
                     identity_index,
                     keycodes: wheel_keycodes(wheel_keys),
-                    ..HostConfig::default()
+                    ..host_config()
                 };
 
                 let usb = lock_usb();
@@ -624,7 +668,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                     tracing::error!("nativeStartUsb called before nativeOpenUsb");
                     return Ok(0);
                 };
-                match SessionHost::start_usb_with_hook(
+                match SessionHost::start_usb(
                     link,
                     identities,
                     config,
@@ -721,10 +765,10 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSubmitVideo<'caller>(
             let is_codec_config: bool = codec_config;
 
             // SAFETY: Caller guarantees `handle` is live and not concurrently
-            // freed by `nativeRelease`. `SessionHost::submit_video_bytes` takes
+            // freed by `nativeRelease`. `SessionHost::submit_video` takes
             // `&self` and is thread-safe.
             let host = unsafe { &*ptr };
-            match host.submit_video_bytes(data, timestamp_us, is_codec_config) {
+            match host.submit_video(data, timestamp_us, is_codec_config) {
                 Ok(()) => Ok(SUBMIT_OK),
                 Err(_) => Ok(SUBMIT_ERR_CLOSED),
             }
@@ -827,7 +871,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRestartVideo<'caller>(
     }));
 }
 
-/// Frees a [`SessionHost`] handle allocated by `nativeStartTcp` or
+/// Frees a [`SessionHost`] handle allocated by `nativeStartDesk` or
 /// `nativeStartUsb` exactly once.
 ///
 /// Caller must ensure no concurrent `nativeSubmitVideo` or `nativeStop` calls

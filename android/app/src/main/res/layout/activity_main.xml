@@ -79,6 +79,13 @@
             android:text="@string/btn_choose_nav_app" />
 
         <Button
+            android:id="@+id/btnDebugSettings"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/debug_settings_title" />
+
+        <Button
             android:id="@+id/btnExportLogs"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

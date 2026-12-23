@@ -1,9 +1,11 @@
 # Android app (`ca.gureet.rustauto`)
 
-Thin Kotlin shell over `crates/aap-jni` (`librustauto.so`). Streams an
-on-device `MediaCodec` H.264 Baseline test pattern (colour bars, elapsed
-seconds counter, and frame number) to Google's Desktop Head Unit (DHU) over
-`adb forward`, and uses the same session path for a USB accessory fd in a car.
+The Android app, in Kotlin, over `crates/aap-jni` (`librustauto.so`). It draws
+the car screen (a navigation app's map and screens, music, messages, calls and
+an app launcher), encodes it with `MediaCodec` as H.264 Baseline video, and
+streams it to a car over USB or to Google's Desktop Head Unit (DHU) over `adb
+forward`. Rust speaks the protocol. Without a navigation app it shows a test
+pattern.
 
 ## Prerequisites
 
@@ -40,9 +42,9 @@ Useful Gradle flags:
   ```sh
   ./gradlew assembleDebug -PrustTargets=arm64-v8a,x86_64
   ```
-- Run the pure-Kotlin JVM unit tests (`VideoPacerTest`, no NDK required):
+- Run the unit tests, which need neither a phone nor the NDK:
   ```sh
-  ./gradlew testDebugUnitTest
+  ./gradlew testDebugUnitTest -PskipRustBuild=true
   ```
 - Run Android's own checker, as CI does (no NDK required):
   ```sh
@@ -82,7 +84,7 @@ Other handy commands:
 ```sh
 # Remove rustauto and everything it stored.
 adb uninstall ca.gureet.rustauto
-# List the imported certificate and key files (debug builds only).
+# Check that a certificate and key are saved (debug builds only).
 adb shell run-as ca.gureet.rustauto ls -l files/identities
 # Clear rustauto's data without uninstalling.
 adb shell pm clear ca.gureet.rustauto
@@ -134,10 +136,10 @@ MTP, then delete the temporary copies after importing):
 3. Pick the certificate PEM file first, then pick the matching private key PEM
    file in the system document picker (`ACTION_OPEN_DOCUMENT`).
 4. Rust validates the PEM syntax and checks that the private key matches the
-   leaf certificate's public key before copying both files into app-private
+   leaf certificate's public key before saving both in one file in app-private
    storage (`filesDir/identities/`). If validation fails, the exact error is
    shown in **Last error** and nothing is saved.
-5. On every app or service start, the saved files are reloaded into Rust via
+5. On every app or service start, the saved pair is reloaded into Rust via
    `nativeImportIdentity`. Private key contents are never logged.
 
 ## Desk testing with Google's DHU
@@ -145,23 +147,25 @@ MTP, then delete the temporary copies after importing):
 See [`docs/desk-testing.md`](../docs/desk-testing.md) for DHU installation
 details. To test the Android app against the DHU on your PC:
 
-1. Forward TCP port `5277` from the PC to the phone over `adb`:
+1. Forward TCP port `5277` on the PC to rustauto's socket on the phone over
+   `adb`:
    ```sh
-   adb forward tcp:5277 tcp:5277
+   adb forward tcp:5277 localabstract:rustauto
    ```
    (If you previously ran `rustauto-desk` on the PC, stop it first so port
    `5277` is free.)
 2. Open **rustauto** on the phone (after importing your certificate and key) and
-   tap **Start desk mode**. The foreground service binds `127.0.0.1:5277` on
-   the phone and shows `Listening on 127.0.0.1:5277`.
+   tap **Start desk mode**. It shows that it's waiting for the Desktop
+   Head Unit. The socket only accepts `adb`, so no other app on the phone can
+   pose as a car.
 3. On the PC, start Google's Desktop Head Unit:
    ```sh
    $ANDROID_HOME/extras/google/auto/desktop-head-unit
    ```
 4. Watch **Session state** progress to `Ready`, **Head unit** populate,
    **Video** show the negotiated resolution and frame rate, and **Frames sent**
-   climb while the colour-bar test pattern with seconds counter and frame
-   number plays in the DHU window.
+   climb while the DHU window shows the car screen, or the colour-bar test
+   pattern if no navigation app is installed.
 5. To inspect Rust and Kotlin logs live:
    ```sh
    adb logcat -s rustauto
@@ -182,7 +186,7 @@ streams the map it draws to the head unit. Background in
 1. Install Vela Maps (`app.vela`) and open it once on the phone so it has its
    permissions and map data.
 2. In rustauto, tap **Car screen settings** and pick it under **Navigation
-   app** (Vela Maps is the default when it's installed). **Test pattern** brings back the colour bars.
+   app** (Vela Maps is the default when it's installed). **Test pattern** (debug builds only) brings back the colour bars.
    The choice applies from the next session.
 3. Start desk mode and the DHU as above. **Car screen** shows the app's
    progress; the DHU shows a status card until the app's first frame, then
@@ -205,8 +209,6 @@ cards leave clear. Background in
 1. Set up as in Milestone 2 above, with Vela Maps chosen, and start desk mode
    and the DHU.
 2. On the phone, start navigating in Vela to somewhere a few streets away.
-   Touch on the car screen isn't passed through yet, so the phone is where
-   you pick the destination and start.
 3. The DHU should show the cards in a column on the left, with Vela's map and
    vehicle marker in the clear area on the right. Turn cards hide again when
    navigation ends.
@@ -214,7 +216,7 @@ cards leave clear. Background in
    ```sh
    adb logcat -s rustauto rustauto-carhost
    ```
-   Look for `app called navigationStarted`, `turn card: maneuver …` and
+   Look for `app called navigationStarted`, `guidance: turn card, ETA card` and
    `visible area …, stable area …`.
 
 ## Split-screen dashboard (Milestone 4)
@@ -342,11 +344,11 @@ replies. Background in
    adb logcat -s rustauto
    ```
    Look for `messages: watching notifications, listener connected` when
-   the car connects, then `messages: notification from <app>: template
-   MessagingStyle, …, actions [...]` for each notification that comes in
-   (never the message text), `messages: new message from …`, `messages: tap
+   the car connects, then `messages: notification from app 3: template
+   MessagingStyle, …, actions [...]` for each message that comes in
+   (never its text), `messages: new message from …`, `messages: tap
    …`, `messages: reading aloud (… characters)` and `messages: reply sent to
-   …`. `messages: skipped a notification from <app>: …` says why one didn't
+   …`. `messages: skipped a notification from app 3: …` says why one didn't
    show, and `gave no reply action … so no Reply` why Reply is missing:
    Signal and Molly leave out Reply and Mark read while the app is locked,
    when **Notifications › Show** isn't "Name and message", and for message
@@ -388,9 +390,9 @@ in [`docs/media-host.md`](../docs/media-host.md).
    ```sh
    adb logcat -s rustauto
    ```
-   Look for `media apps: …`, `media screen: open, …`, `media app <package>:
-   connected, root …` (or `refused rustauto`, `connected but its tree is
-   empty`, `no answer`), `… items in …`, `media screen tap: …`, and `media
+   Look for `media apps: …`, `media screen: open, …`, `media app 3:
+   connected` (or `refused rustauto`, `connected but its tree is
+   empty`, `no answer`), `… items`, `media screen tap: …`, and `media
    app check: …` from the settings check.
 
 ## The Material 3 car screen (Milestone 8)
@@ -402,8 +404,8 @@ Background in
 
 1. In rustauto, tap **Car screen settings** and set **Car screen theme** to
    Automatic (follows the car, then the phone's dark theme), Light or Dark.
-   **See-through turn card** under it lets the map show through the turn
-   card's background (off by default). The rail shows the phone's battery
+   The sliders under it let the map show through the turn card and the
+   split-screen music player (solid by default). The rail shows the phone's battery
    and Wi-Fi or mobile signal under the clock.
 2. Play music on the phone, start desk mode and the DHU as above, once with
    no config (800x480), once with [`dhu/portrait.ini`](dhu/portrait.ini) and
@@ -448,7 +450,7 @@ Background in
   `dup().detachFd()`) and hands the raw fd to `nativeOpenUsb`. Rust closes it
   exactly once, when the accessory is unplugged, and it's never opened twice.
 - `RustAutoService`: `connectedDevice` foreground service enforcing one session
-  at a time across both TCP desk mode and USB accessory mode
+  at a time across both desk mode and USB accessory mode
   (`nativeStartUsb`). After a USB session it waits for the car to start the
   next one, unless the user pressed Stop.
 - `VideoEncoder` + `VideoPacer` + `FrameSchedule`: `MediaCodec` H.264
@@ -456,7 +458,7 @@ Background in
   and otherwise every 60 s, `KEY_LATENCY = 1` on API 30+, `KEY_PRIORITY = 0`),
   paced before the encoder: by the head unit's `max_unacked` credit window
   (`VideoPacer`), and by the frame rate limit and the changes in the picture
-  (`FrameSchedule`, set by `VideoTuning` in the Video debugging settings).
+  (`FrameSchedule`, set by `VideoTuning` in **Test drive settings**).
   Each frame is composed by the GL compositor.
 - `compositor/`: EGL + GLES2 compositor that draws a z-ordered `LayerStack`
   into the encoder's input surface, on the encoder's draw thread. Layers are

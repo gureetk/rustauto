@@ -12,20 +12,19 @@ use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{TlsError, TransportError};
+use aap_core::events::event_channel;
 use aap_core::framing;
-use aap_core::runner::{SessionObserver, command_channel, run_session_with_observer_and_commands};
-use aap_core::session::{
-    CloseCause, HeadUnitInfo, Session, SessionConfig, SessionEvent, SessionState, VideoConfigInfo,
-};
+use aap_core::runner::{SessionObserver, run_session};
+use aap_core::session::{HeadUnitInfo, Session, SessionConfig, SessionEvent, SessionState};
 use aap_core::tls::ClientHelloInfo;
-use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
+use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
 use aap_core::transport::{SharedTls, Transport, TransportConfig, new_shared_tls};
 use aap_core::writer::OutgoingMessage;
 use aap_proto::wifi;
@@ -34,7 +33,7 @@ use thiserror::Error;
 use crate::annexb::{BUNDLED_TEST_PATTERN, ParsedStream, parse_stream};
 use crate::args::{DeskArgs, IdentityPaths};
 use crate::summary::{
-    SessionSummary, VideoFocusRecord, VideoSummary, format_auth_status, format_channel_open_status,
+    SessionSummary, VideoFocusRecord, VideoSummary, format_channel_open_status,
     format_channel_type, format_close_cause, format_iana_list, format_video_config,
     format_video_focus_mode, format_video_setup_status,
 };
@@ -46,9 +45,6 @@ const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// Local shutdown timeout used by `rustauto-desk` so Ctrl+C always finishes
 /// within 3 seconds even if the peer ignores `SHUTDOWN_REQUEST`.
 const DESK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Periodic live video statistics logging interval.
-const VIDEO_STATS_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Errors returned by the `aap-desk` library.
 #[derive(Debug, Error)]
@@ -322,10 +318,10 @@ pub fn run_desk_server(
 /// [`TcpListener`].
 ///
 /// Accepts one connection at a time, runs `Transport::spawn_tcp` + `Session` +
-/// `run_session_with_observer_and_commands`, logs all diagnostics live, streams
+/// `run_session`, logs all diagnostics live, streams
 /// video if configured, and prints a `SESSION SUMMARY` block after each session.
-/// If a session ends with [`CloseCause::TlsAlert`] or [`CloseCause::AuthFailed`],
-/// the next connection advances to the next identity index (wrapping around).
+/// If the head unit rejects the certificate, the next connection offers the
+/// next identity ([`next_identity`]).
 pub fn run_desk_listener(
     listener: TcpListener,
     backend: Arc<RustlsBackend>,
@@ -399,8 +395,13 @@ pub fn run_desk_listener(
         );
 
         let tls = new_shared_tls();
-        let (handle, transport_rx) =
-            Transport::spawn_tcp(stream, Arc::clone(&tls), TransportConfig::default())?;
+        let (event_tx, event_rx) = event_channel();
+        let handle = Transport::spawn_tcp(
+            stream,
+            Arc::clone(&tls),
+            TransportConfig::default(),
+            event_tx.clone(),
+        )?;
 
         let session_cfg = SessionConfig {
             device_name: config.device_name.clone(),
@@ -419,82 +420,44 @@ pub fn run_desk_listener(
             Arc::clone(&tls),
         );
 
-        let (app_tx, app_rx) = mpsc::channel();
-        let ready_flag = Arc::new(AtomicBool::new(false));
-        let client_hello_logged = Arc::new(AtomicBool::new(false));
-        let video_stats = Arc::new(Mutex::new(LiveVideoStats::default()));
-
-        let (cmd_rx, video_control, video_thread) = match &config.video {
+        let (video_control, video_thread) = match &config.video {
             Some(video_cfg) => {
-                let (cmd_tx, cmd_rx) = command_channel();
                 let control = VideoControl::new(video_cfg.fps_override);
                 let producer =
-                    spawn_video_producer(Arc::clone(&video_cfg.stream), control.clone(), cmd_tx)?;
-                (Some(cmd_rx), Some(control), Some(producer))
+                    spawn_video_producer(Arc::clone(&video_cfg.stream), control.clone(), event_tx)?;
+                (Some(control), Some(producer))
             }
-            None => (None, None, None),
+            None => (None, None),
         };
 
-        let event_ready_flag = Arc::clone(&ready_flag);
-        let event_ch_logged = Arc::clone(&client_hello_logged);
-        let event_video_stats = Arc::clone(&video_stats);
-        let event_video_control = video_control.clone();
-        let event_thread = thread::Builder::new()
-            .name("desk-events".to_owned())
-            .spawn(move || {
-                collect_session_events(
-                    app_rx,
-                    &event_ready_flag,
-                    &event_ch_logged,
-                    event_video_control.as_ref(),
-                    &event_video_stats,
-                )
-            })?;
-
-        let mut observer = DeskObserver::new(
-            tls,
-            config.verbose,
-            ready_flag,
-            client_hello_logged,
-            Arc::clone(&video_stats),
-        );
-        let cause = run_session_with_observer_and_commands(
-            handle,
-            transport_rx,
-            session,
-            app_tx,
-            Some(stop),
-            cmd_rx,
-            &mut observer,
-        );
-        let session_end = Instant::now();
+        let mut observer = DeskObserver::new(tls, config.verbose, video_control.clone());
+        // The observer sees every event, so nothing listens to this channel.
+        let (app_tx, _) = mpsc::channel();
+        let cause = run_session(handle, event_rx, session, app_tx, stop, &mut observer);
+        let video = observer.video_summary(Instant::now());
 
         if let Some(ref control) = video_control {
             control.on_closed();
         }
-        let event_report = event_thread.join().unwrap_or_default();
         if let Some(producer) = video_thread {
             if producer.join().is_err() {
                 tracing::warn!("desk video producer thread panicked during teardown");
             }
         }
 
-        let video_summary = build_video_summary(&video_stats, &event_report, session_end);
-        let client_hello = event_report.client_hello.or(observer.client_hello);
-
         let summary = SessionSummary {
             peer_addr,
             identity_index,
             identity_label,
             identity_x509_version,
-            reached_ready: event_report.reached_ready,
+            reached_ready: observer.reached_ready,
             version_request: observer.version_request,
             version_response: observer.version_response,
-            client_hello,
+            client_hello: observer.client_hello,
             auth_complete_status: observer.auth_complete_status,
-            head_unit: event_report.head_unit,
+            head_unit: observer.head_unit,
             channel_open_responses: observer.channel_open_responses,
-            video: video_summary,
+            video,
             hu_ping_timestamps: observer.hu_ping_timestamps,
             our_ping_rtts: observer.our_ping_rtts,
             close_cause: cause.clone(),
@@ -508,23 +471,8 @@ pub fn run_desk_listener(
         );
         println!("\n{}\n", summary.render());
 
-        let should_rotate = matches!(
-            cause,
-            CloseCause::TlsAlert { .. } | CloseCause::AuthFailed { .. }
-        );
-        if should_rotate {
-            let next_index = (identity_index + 1) % identity_count;
-            let next_label = backend
-                .identities()
-                .get(next_index)
-                .map_or("<unknown>", PhoneIdentity::label);
-            tracing::warn!(
-                previous_identity = identity_index,
-                next_identity = next_index,
-                next_label = %next_label,
-                "TLS alert or AUTH_COMPLETE failure; next connection will use identity #{next_index} ('{next_label}')"
-            );
-            identity_index = next_index;
+        if cause.certificate_rejected() {
+            identity_index = next_identity(backend.identities(), identity_index);
         }
 
         summaries.push(summary);
@@ -537,272 +485,17 @@ pub fn run_desk_listener(
     Ok(summaries)
 }
 
-#[derive(Debug, Default)]
-struct LiveVideoStats {
-    channel: Option<u8>,
-    setup_status: Option<i32>,
-    max_unacked: Option<u32>,
-    chosen_config_index: Option<u32>,
-    focus_changes: Vec<VideoFocusRecord>,
-    current_session_id: Option<i32>,
-    first_start_at: Option<Instant>,
-    first_frame_at: Option<Instant>,
-    start_to_first_ack: Option<Duration>,
-    frames_sent: u64,
-    codec_configs_sent: u64,
-    acks_received: u64,
-    in_flight_now: u32,
-    in_flight_max: u32,
-}
-
-#[derive(Default)]
-struct EventReport {
-    reached_ready: bool,
-    client_hello: Option<ClientHelloInfo>,
-    head_unit: Option<HeadUnitInfo>,
-    chosen_video_config: Option<VideoConfigInfo>,
-    streaming_fps: Option<u32>,
-}
-
-fn build_video_summary(
-    stats: &Arc<Mutex<LiveVideoStats>>,
-    report: &EventReport,
-    session_end: Instant,
-) -> VideoSummary {
-    let guard = stats.lock().unwrap_or_else(PoisonError::into_inner);
-    let send_rate_fps = if guard.frames_sent > 0 {
-        guard.first_frame_at.and_then(|start| {
-            let secs = session_end.saturating_duration_since(start).as_secs_f64();
-            if secs > 0.0 {
-                Some(guard.frames_sent as f64 / secs)
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
-
-    VideoSummary {
-        channel: guard.channel,
-        setup_status: guard.setup_status,
-        max_unacked: guard.max_unacked,
-        chosen_config_index: guard.chosen_config_index,
-        chosen_config: report.chosen_video_config.clone(),
-        streaming_fps: report.streaming_fps,
-        focus_changes: guard.focus_changes.clone(),
-        frames_sent: guard.frames_sent,
-        codec_configs_sent: guard.codec_configs_sent,
-        acks_received: guard.acks_received,
-        in_flight_now: guard.in_flight_now,
-        in_flight_max: guard.in_flight_max,
-        send_rate_fps,
-        start_to_first_ack: guard.start_to_first_ack,
-    }
-}
-
-fn collect_session_events(
-    app_rx: mpsc::Receiver<SessionEvent>,
-    ready_flag: &AtomicBool,
-    client_hello_logged: &AtomicBool,
-    video_control: Option<&VideoControl>,
-    video_stats: &Arc<Mutex<LiveVideoStats>>,
-) -> EventReport {
-    let mut report = EventReport::default();
-    let mut next_stats_log: Option<Instant> = None;
-    let mut prev_log_time: Option<Instant> = None;
-    let mut prev_log_frames = 0u64;
-
-    loop {
-        let recv_res = match next_stats_log {
-            Some(deadline) => {
-                let wait = deadline.saturating_duration_since(Instant::now());
-                app_rx.recv_timeout(wait)
-            }
-            None => app_rx
-                .recv()
-                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
-        };
-
-        match recv_res {
-            Ok(event) => {
-                match event {
-                    SessionEvent::StateChanged(state) => {
-                        tracing::info!(state = %state, "session state -> {state}");
-                        if state == SessionState::Ready {
-                            report.reached_ready = true;
-                            ready_flag.store(true, Ordering::Release);
-                        }
-                    }
-                    SessionEvent::ClientHello(info) => {
-                        if !client_hello_logged.swap(true, Ordering::AcqRel) {
-                            log_client_hello(&info);
-                        }
-                        report.client_hello = Some(info);
-                    }
-                    SessionEvent::HeadUnit(info) => {
-                        log_head_unit_info(&info);
-                        report.head_unit = Some(info);
-                    }
-                    SessionEvent::ChannelOpened { channel } => {
-                        tracing::info!(channel, "channel {channel} opened (OK)");
-                    }
-                    SessionEvent::ChannelFailed { channel } => {
-                        tracing::warn!(channel, "channel {channel} failed to open");
-                    }
-                    SessionEvent::VideoStarted {
-                        config,
-                        max_unacked,
-                    } => {
-                        let fps =
-                            video_control.map(|ctrl| ctrl.on_video_started(&config, max_unacked));
-                        report.chosen_video_config = Some(config.clone());
-                        if let Some(fps) = fps {
-                            report.streaming_fps = Some(fps);
-                        }
-                        let now = Instant::now();
-                        if next_stats_log.is_none() {
-                            next_stats_log = Some(now + VIDEO_STATS_INTERVAL);
-                            prev_log_time = Some(now);
-                        }
-                        tracing::info!(
-                            max_unacked,
-                            streaming_fps = ?fps,
-                            config = %format_video_config(&config),
-                            "video started: max_unacked={max_unacked}, chosen_config=({}), streaming_fps={fps:?}",
-                            format_video_config(&config)
-                        );
-                    }
-                    SessionEvent::KeyframeNeeded => {
-                        if let Some(ctrl) = video_control {
-                            ctrl.on_keyframe_needed();
-                        }
-                        tracing::info!("video keyframe requested (KeyframeNeeded)");
-                    }
-                    SessionEvent::VideoPaused => {
-                        if let Some(ctrl) = video_control {
-                            ctrl.on_video_paused();
-                        }
-                        tracing::info!("video paused (VideoPaused)");
-                    }
-                    SessionEvent::VideoWindow { available } => {
-                        if let Some(ctrl) = video_control {
-                            ctrl.on_video_window(available);
-                        }
-                    }
-                    SessionEvent::NativeScreen { transient } => {
-                        tracing::info!(transient, "the head unit is showing its own screen");
-                    }
-                    SessionEvent::VideoFrameRejected { reason } => {
-                        if let Some(ctrl) = video_control {
-                            ctrl.on_video_frame_rejected();
-                        }
-                        tracing::warn!(reason = %reason, "video frame rejected: {reason}");
-                    }
-                    SessionEvent::Touch(touch) => {
-                        if let Some(p) = touch.pointers.first() {
-                            tracing::info!(
-                                action = ?touch.action,
-                                pointers = touch.pointers.len(),
-                                "touch {:?} at ({}, {})",
-                                touch.action,
-                                p.x,
-                                p.y
-                            );
-                        }
-                    }
-                    SessionEvent::Keys(keys) => {
-                        for key in &keys.keys {
-                            tracing::info!(
-                                code = key.code,
-                                down = key.down,
-                                long_press = key.long_press,
-                                "key {} {}",
-                                key.code,
-                                if key.down { "down" } else { "up" }
-                            );
-                        }
-                    }
-                    SessionEvent::NightMode { night } => {
-                        tracing::info!(
-                            night,
-                            "car night mode: {}",
-                            if night { "night" } else { "day" }
-                        );
-                    }
-                    SessionEvent::Closed(cause) => {
-                        if let Some(ctrl) = video_control {
-                            ctrl.on_closed();
-                        }
-                        tracing::debug!(
-                            cause = %format_close_cause(&cause),
-                            "received SessionEvent::Closed"
-                        );
-                    }
-                }
-
-                if next_stats_log.is_some_and(|due| Instant::now() >= due) {
-                    let now = Instant::now();
-                    log_periodic_video_stats(video_stats, prev_log_time, &mut prev_log_frames, now);
-                    prev_log_time = Some(now);
-                    next_stats_log = Some(now + VIDEO_STATS_INTERVAL);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let now = Instant::now();
-                log_periodic_video_stats(video_stats, prev_log_time, &mut prev_log_frames, now);
-                prev_log_time = Some(now);
-                next_stats_log = Some(now + VIDEO_STATS_INTERVAL);
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-    }
-
-    if let Some(ctrl) = video_control {
-        ctrl.on_closed();
-    }
-
-    report
-}
-
-fn log_periodic_video_stats(
-    video_stats: &Arc<Mutex<LiveVideoStats>>,
-    prev_time: Option<Instant>,
-    prev_frames: &mut u64,
-    now: Instant,
-) {
-    let guard = video_stats.lock().unwrap_or_else(PoisonError::into_inner);
-    let delta_frames = guard.frames_sent.saturating_sub(*prev_frames);
-    *prev_frames = guard.frames_sent;
-    let elapsed_secs = prev_time
-        .map(|t| now.saturating_duration_since(t).as_secs_f64())
-        .unwrap_or(0.0);
-    let rate_fps = if elapsed_secs > 0.0 {
-        delta_frames as f64 / elapsed_secs
-    } else {
-        0.0
-    };
-    tracing::info!(
-        frames_sent = guard.frames_sent,
-        acks = guard.acks_received,
-        in_flight = guard.in_flight_now,
-        max_in_flight = guard.in_flight_max,
-        send_rate_fps = format_args!("{rate_fps:.1}"),
-        "video stats (5s): frames_sent={}, acks={}, in_flight={} (max={}), send_rate={rate_fps:.1} fps",
-        guard.frames_sent,
-        guard.acks_received,
-        guard.in_flight_now,
-        guard.in_flight_max
-    );
-}
-
+/// Logs what a session does and collects its [`SessionSummary`].
 struct DeskObserver {
     tls: SharedTls,
     verbose: bool,
-    reached_ready: Arc<AtomicBool>,
-    client_hello_logged: Arc<AtomicBool>,
-    video_channel: Option<u8>,
-    video_stats: Arc<Mutex<LiveVideoStats>>,
+    video_control: Option<VideoControl>,
+    reached_ready: bool,
+    head_unit: Option<HeadUnitInfo>,
+    video: VideoSummary,
+    video_session: Option<i32>,
+    first_start_at: Option<Instant>,
+    first_frame_at: Option<Instant>,
     version_request: Option<(u16, u16)>,
     version_response: Option<(u16, u16, VersionStatus)>,
     client_hello: Option<ClientHelloInfo>,
@@ -814,20 +507,17 @@ struct DeskObserver {
 }
 
 impl DeskObserver {
-    fn new(
-        tls: SharedTls,
-        verbose: bool,
-        reached_ready: Arc<AtomicBool>,
-        client_hello_logged: Arc<AtomicBool>,
-        video_stats: Arc<Mutex<LiveVideoStats>>,
-    ) -> Self {
+    fn new(tls: SharedTls, verbose: bool, video_control: Option<VideoControl>) -> Self {
         Self {
             tls,
             verbose,
-            reached_ready,
-            client_hello_logged,
-            video_channel: None,
-            video_stats,
+            video_control,
+            reached_ready: false,
+            head_unit: None,
+            video: VideoSummary::default(),
+            video_session: None,
+            first_start_at: None,
+            first_frame_at: None,
             version_request: None,
             version_response: None,
             client_hello: None,
@@ -839,15 +529,25 @@ impl DeskObserver {
         }
     }
 
+    /// What the summary says about video once the session has ended.
+    fn video_summary(&self, session_end: Instant) -> VideoSummary {
+        let send_rate_fps = self.first_frame_at.and_then(|start| {
+            let secs = session_end.saturating_duration_since(start).as_secs_f64();
+            (secs > 0.0).then(|| self.video.frames_sent as f64 / secs)
+        });
+        VideoSummary {
+            send_rate_fps,
+            ..self.video.clone()
+        }
+    }
+
     fn capture_client_hello_from_tls(&mut self) {
         if self.client_hello.is_some() {
             return;
         }
         if let Ok(guard) = self.tls.lock() {
             if let Some(info) = guard.as_ref().and_then(|s| s.client_hello()) {
-                if !self.client_hello_logged.swap(true, Ordering::AcqRel) {
-                    log_client_hello(&info);
-                }
+                log_client_hello(&info);
                 self.client_hello = Some(info);
             }
         }
@@ -857,10 +557,7 @@ impl DeskObserver {
         let Ok(decoded) = av::decode(payload) else {
             return;
         };
-        let mut stats = self
-            .video_stats
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let stats = &mut self.video;
         match decoded {
             AvMessage::SetupResponse(resp) => {
                 stats.setup_status = Some(resp.media_status);
@@ -901,11 +598,10 @@ impl DeskObserver {
                     ind.unrequested
                 );
             }
-            AvMessage::MediaAck(ack) if stats.current_session_id == Some(ack.session) => {
+            AvMessage::MediaAck(ack) if self.video_session == Some(ack.session) => {
                 stats.acks_received = stats.acks_received.saturating_add(u64::from(ack.value));
-                stats.in_flight_now = stats.in_flight_now.saturating_sub(ack.value);
                 if stats.start_to_first_ack.is_none() {
-                    if let Some(start_at) = stats.first_start_at {
+                    if let Some(start_at) = self.first_start_at {
                         let elapsed = now.saturating_duration_since(start_at);
                         stats.start_to_first_ack = Some(elapsed);
                         tracing::info!(
@@ -930,42 +626,29 @@ impl DeskObserver {
         let Ok(decoded) = av::decode(payload) else {
             return;
         };
-        let mut stats = self
-            .video_stats
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let stats = &mut self.video;
         match decoded {
             AvMessage::SetupRequest(req) => {
                 stats.chosen_config_index = Some(req.config_index);
             }
             AvMessage::StartIndication(ind) => {
-                stats.current_session_id = Some(ind.session);
+                self.video_session = Some(ind.session);
                 stats.chosen_config_index = Some(ind.config);
-                stats.in_flight_now = 0;
-                if stats.first_start_at.is_none() {
-                    stats.first_start_at = Some(now);
+                if self.first_start_at.is_none() {
+                    self.first_start_at = Some(now);
                 }
             }
             AvMessage::StopIndication(_) => {
-                stats.current_session_id = None;
-                stats.in_flight_now = 0;
+                self.video_session = None;
             }
             AvMessage::MediaIndication { .. } => {
                 stats.codec_configs_sent = stats.codec_configs_sent.saturating_add(1);
-                stats.in_flight_now = stats.in_flight_now.saturating_add(1);
-                if stats.in_flight_now > stats.in_flight_max {
-                    stats.in_flight_max = stats.in_flight_now;
-                }
             }
             AvMessage::MediaWithTimestamp { .. } => {
-                if stats.first_frame_at.is_none() {
-                    stats.first_frame_at = Some(now);
+                if self.first_frame_at.is_none() {
+                    self.first_frame_at = Some(now);
                 }
                 stats.frames_sent = stats.frames_sent.saturating_add(1);
-                stats.in_flight_now = stats.in_flight_now.saturating_add(1);
-                if stats.in_flight_now > stats.in_flight_max {
-                    stats.in_flight_max = stats.in_flight_now;
-                }
             }
             _ => {}
         }
@@ -1002,25 +685,9 @@ impl SessionObserver for DeskObserver {
             match decoded {
                 ControlMessage::VersionRequest { major, minor } => {
                     self.version_request = Some((major, minor));
-                    tracing::info!(major, minor, "head unit VERSION_REQUEST: {major}.{minor}");
                 }
                 ControlMessage::AuthComplete(ind) => {
                     self.auth_complete_status = Some(ind.status);
-                    let formatted = format_auth_status(ind.status);
-                    if ind.status == 0 {
-                        tracing::info!(status = ind.status, "AUTH_COMPLETE: {formatted}");
-                    } else {
-                        tracing::warn!(status = ind.status, "AUTH_COMPLETE: {formatted}");
-                    }
-                }
-                ControlMessage::ServiceDiscoveryResponse(resp) => {
-                    if let Some(ch_id) = first_video_channel_id(&resp) {
-                        self.video_channel = Some(ch_id);
-                        self.video_stats
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .channel = Some(ch_id);
-                    }
                 }
                 ControlMessage::PingRequest(req) => {
                     self.hu_ping_timestamps.push(req.timestamp);
@@ -1051,9 +718,9 @@ impl SessionObserver for DeskObserver {
                 }
                 _ => {}
             }
-        } else if Some(msg.channel) == self.video_channel && !msg.flags.control {
+        } else if Some(msg.channel) == self.video.channel && !msg.flags.control {
             self.observe_incoming_video(msg.channel, &msg.payload, now);
-        } else if (msg.flags.control || !self.reached_ready.load(Ordering::Acquire))
+        } else if (msg.flags.control || !self.reached_ready)
             && raw_id == Some(msg_id::CHANNEL_OPEN_RESPONSE)
         {
             if let Ok(ControlMessage::ChannelOpenResponse(resp)) = control::decode(&msg.payload) {
@@ -1069,8 +736,124 @@ impl SessionObserver for DeskObserver {
         }
     }
 
+    fn on_event(&mut self, event: &SessionEvent, _now: Instant) {
+        match event {
+            SessionEvent::StateChanged(state) => {
+                tracing::info!(state = %state, "session state -> {state}");
+                if *state == SessionState::Ready {
+                    self.reached_ready = true;
+                }
+            }
+            // Logged and kept as soon as the handshake gave it.
+            SessionEvent::ClientHello(_) => {}
+            SessionEvent::HeadUnit(info) => {
+                log_head_unit_info(info);
+                self.video.channel = info.video_channel().map(|ch| ch.id);
+                self.head_unit = Some(info.clone());
+            }
+            SessionEvent::ChannelOpened { channel } => {
+                tracing::info!(channel, "channel {channel} opened (OK)");
+            }
+            SessionEvent::ChannelFailed { channel } => {
+                tracing::warn!(channel, "channel {channel} failed to open");
+            }
+            SessionEvent::VideoStarted {
+                config,
+                max_unacked,
+            } => {
+                let fps = self
+                    .video_control
+                    .as_ref()
+                    .map(|ctrl| ctrl.on_video_started(config, *max_unacked));
+                self.video.chosen_config = Some(config.clone());
+                self.video.streaming_fps = fps.or(self.video.streaming_fps);
+                self.video.in_flight_now = 0;
+                tracing::info!(
+                    max_unacked,
+                    streaming_fps = ?fps,
+                    config = %format_video_config(config),
+                    "video started: max_unacked={max_unacked}, chosen_config=({}), streaming_fps={fps:?}",
+                    format_video_config(config)
+                );
+            }
+            SessionEvent::KeyframeNeeded => {
+                if let Some(ctrl) = &self.video_control {
+                    ctrl.on_keyframe_needed();
+                }
+                tracing::info!("video keyframe requested (KeyframeNeeded)");
+            }
+            SessionEvent::VideoPaused => {
+                if let Some(ctrl) = &self.video_control {
+                    ctrl.on_video_paused();
+                }
+                self.video.in_flight_now = 0;
+                tracing::info!("video paused (VideoPaused)");
+            }
+            SessionEvent::VideoWindow { available } => {
+                if let Some(ctrl) = &self.video_control {
+                    ctrl.on_video_window(*available);
+                }
+                if self.video_session.is_some() {
+                    let max_unacked = self.video.max_unacked.unwrap_or(0);
+                    let in_flight = max_unacked.saturating_sub(*available);
+                    self.video.in_flight_now = in_flight;
+                    self.video.in_flight_max = self.video.in_flight_max.max(in_flight);
+                }
+            }
+            SessionEvent::NativeScreen { transient } => {
+                tracing::info!(transient, "the head unit is showing its own screen");
+            }
+            SessionEvent::VideoFrameRejected { reason } => {
+                if let Some(ctrl) = &self.video_control {
+                    ctrl.on_video_frame_rejected();
+                }
+                tracing::warn!(reason = %reason, "video frame rejected: {reason}");
+            }
+            SessionEvent::Touch(touch) => {
+                if let Some(p) = touch.pointers.first() {
+                    tracing::info!(
+                        action = ?touch.action,
+                        pointers = touch.pointers.len(),
+                        "touch {:?} at ({}, {})",
+                        touch.action,
+                        p.x,
+                        p.y
+                    );
+                }
+            }
+            SessionEvent::Keys(keys) => {
+                for key in &keys.keys {
+                    tracing::info!(
+                        code = key.code,
+                        down = key.down,
+                        long_press = key.long_press,
+                        "key {} {}",
+                        key.code,
+                        if key.down { "down" } else { "up" }
+                    );
+                }
+            }
+            SessionEvent::NightMode { night } => {
+                tracing::info!(
+                    night,
+                    "car night mode: {}",
+                    if *night { "night" } else { "day" }
+                );
+            }
+            SessionEvent::Closed(cause) => {
+                if let Some(ctrl) = &self.video_control {
+                    ctrl.on_closed();
+                }
+                tracing::debug!(
+                    cause = %format_close_cause(cause),
+                    "received SessionEvent::Closed"
+                );
+            }
+        }
+    }
+
     fn on_outgoing(&mut self, msg: &OutgoingMessage, now: Instant) {
-        if Some(msg.channel) == self.video_channel && !msg.flags.control {
+        if Some(msg.channel) == self.video.channel && !msg.flags.control {
             self.observe_outgoing_video(&msg.payload, now);
             return;
         }
@@ -1113,25 +896,6 @@ impl SessionObserver for DeskObserver {
             _ => {}
         }
     }
-}
-
-fn first_video_channel_id(resp: &wifi::ServiceDiscoveryResponse) -> Option<u8> {
-    for desc in &resp.channels {
-        let Ok(id) = u8::try_from(desc.channel_id) else {
-            continue;
-        };
-        if id == CONTROL_CHANNEL_ID {
-            continue;
-        }
-        if let Some(ref av) = desc.av_channel {
-            if av.stream_type == wifi::av_stream_type::Enum::Video as i32
-                || !av.video_configs.is_empty()
-            {
-                return Some(id);
-            }
-        }
-    }
-    None
 }
 
 fn log_client_hello(info: &ClientHelloInfo) {

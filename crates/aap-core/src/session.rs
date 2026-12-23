@@ -29,6 +29,7 @@ use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
 use crate::video::{VideoChannel, VideoRejectReason, VideoState};
 use crate::video_stats::VideoStats;
+use crate::wire_fields::{channel_descriptor_bytes, channel_descriptor_field_numbers, hex};
 use crate::writer::{OutgoingMessage, Priority};
 
 // No version is refused, because Google's phone app doesn't refuse any either.
@@ -50,10 +51,24 @@ const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
+// What head units (including Google's DHU) send in AUTH_COMPLETE when they
+// reject the phone's certificate.
+const AUTH_STATUS_CERT_REJECTED: i32 = -3;
+
 // How long to wait for every CHANNEL_OPEN_RESPONSE before carrying on without
 // the channels that stayed silent. Not yet measured against a real head unit;
 // the DHU answers all of them within milliseconds.
 const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+// How long the whole setup may take, from the head unit's version request to
+// its answer to the video setup. More than the 10 s under which the app counts
+// a session as short and, after three in a row, stops waiting for the car
+// (`WaitForCar.kt`).
+const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
+
+// How long the head unit may leave the request for its screen unanswered
+// before that is logged.
+const VIDEO_FOCUS_WARNING: Duration = Duration::from_secs(5);
 
 // How long the video window may stay full before it is reported as stalled.
 const VIDEO_STALL_WARNING: Duration = Duration::from_secs(2);
@@ -68,7 +83,8 @@ pub struct SessionConfig {
     /// Zero-based index into the [`TlsBackend`]'s imported phone identities.
     pub identity_index: usize,
     /// Zero-based index into the video channel's advertised `video_configs`
-    /// sent in `START_INDICATION`.
+    /// sent in `START_INDICATION`. If rustauto doesn't know that one's size or
+    /// frame rate, it takes the first one it does know.
     pub video_config_index: usize,
     /// Interval between phone-initiated `PING_REQUEST` messages while `Ready`.
     pub ping_interval: Duration,
@@ -205,12 +221,23 @@ pub enum CloseCause {
         /// Number of video configs advertised by the head unit.
         available: usize,
     },
+    /// Every video config the head unit advertised has a size rustauto doesn't
+    /// know.
+    VideoSizesUnknown {
+        /// Raw `video_resolution` of each config, in order.
+        resolutions: Vec<i32>,
+    },
     /// Head unit rejected video channel setup (`AVChannelSetupResponse`).
     VideoSetupFailed {
         /// Video channel id.
         channel: u8,
         /// Raw `media_status` from `AVChannelSetupResponse`.
         status: i32,
+    },
+    /// Head unit asked for a session but didn't get through the setup in time.
+    SetupTimeout {
+        /// What the head unit still had to do.
+        waiting_for: &'static str,
     },
     /// No `PING_RESPONSE` arrived within `ping_timeout`.
     PingTimeout,
@@ -227,6 +254,61 @@ pub enum CloseCause {
     Transport(CloseReason),
     /// Session state machine or control decoder encountered a protocol error.
     ProtocolError(Arc<SessionError>),
+}
+
+/// What kind of ending a [`CloseCause`] is, for the app to act on. The text of
+/// the cause is only for display and logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionEnd {
+    /// Something went wrong.
+    Failed,
+    /// The phone ended it, whether or not the head unit answered the goodbye.
+    PhoneStopped,
+    /// The head unit said goodbye.
+    CarStopped,
+    /// The cable came out, or the car was switched off.
+    Disconnected,
+    /// The head unit started over on the same connection.
+    StartedOver,
+}
+
+impl SessionEnd {
+    /// The number the app gets, the same as in `SessionEnd.kt`.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Failed => 0,
+            Self::PhoneStopped => 1,
+            Self::CarStopped => 2,
+            Self::Disconnected => 3,
+            Self::StartedOver => 4,
+        }
+    }
+}
+
+impl CloseCause {
+    /// What kind of ending this is.
+    #[must_use]
+    pub const fn end(&self) -> SessionEnd {
+        match self {
+            Self::LocalShutdown | Self::ShutdownTimeout => SessionEnd::PhoneStopped,
+            Self::PeerShutdown { .. } => SessionEnd::CarStopped,
+            Self::Transport(CloseReason::Disconnected | CloseReason::Eof) => {
+                SessionEnd::Disconnected
+            }
+            Self::Transport(CloseReason::StartedOver) => SessionEnd::StartedOver,
+            _ => SessionEnd::Failed,
+        }
+    }
+
+    /// Whether the head unit turned down the phone's certificate, so the next
+    /// session should offer another one ([`next_identity`]).
+    ///
+    /// [`next_identity`]: crate::tls::rustls_backend::next_identity
+    #[must_use]
+    pub const fn certificate_rejected(&self) -> bool {
+        matches!(self, Self::TlsAlert { .. } | Self::AuthFailed { .. })
+    }
 }
 
 impl fmt::Display for CloseCause {
@@ -253,9 +335,18 @@ impl fmt::Display for CloseCause {
                 f,
                 "video channel {channel} has no config at index {requested_index} (advertised {available})"
             ),
+            Self::VideoSizesUnknown { resolutions } => write!(
+                f,
+                "head unit only offers video sizes rustauto doesn't know (resolution numbers {resolutions:?})"
+            ),
             Self::VideoSetupFailed { channel, status } => {
                 write!(f, "video channel {channel} setup failed (status={status})")
             }
+            Self::SetupTimeout { waiting_for } => write!(
+                f,
+                "head unit stopped answering while connecting (no {waiting_for} within {} s)",
+                SETUP_TIMEOUT.as_secs()
+            ),
             Self::PingTimeout => f.write_str("keepalive ping timed out"),
             Self::PeerShutdown { reason } => {
                 write!(f, "head unit requested shutdown (reason={reason})")
@@ -742,8 +833,15 @@ pub struct Session {
     /// When the head unit last sent anything other than a `PING_RESPONSE`.
     last_heard_at: Option<Instant>,
     shutdown_deadline: Option<Instant>,
+    /// When the setup has to be over. `None` before the head unit's version
+    /// request, which may take as long as it likes, and once setup is done.
+    setup_deadline: Option<Instant>,
     /// When to stop waiting for unanswered `CHANNEL_OPEN_REQUEST`s.
     channel_open_deadline: Option<Instant>,
+    /// Since when the request for the head unit's screen has been unanswered,
+    /// and whether that was already logged.
+    video_focus_asked_since: Option<Instant>,
+    video_focus_silence_logged: bool,
     /// Since when the video window has been full, and whether that stall was
     /// already logged.
     video_full_since: Option<Instant>,
@@ -785,7 +883,10 @@ impl Session {
             pending_ping: None,
             last_heard_at: None,
             shutdown_deadline: None,
+            setup_deadline: None,
             channel_open_deadline: None,
+            video_focus_asked_since: None,
+            video_focus_silence_logged: false,
             video_full_since: None,
             video_stall_logged: false,
             video_stats: VideoStats::default(),
@@ -926,7 +1027,6 @@ impl Session {
         })
     }
 
-    /// Whether the head unit advertised `kind` on sensor channel `channel`.
     /// The configured keys that input channel `channel` lists.
     fn keys_to_bind(&self, channel: u8) -> Vec<u32> {
         let supported = self
@@ -937,6 +1037,7 @@ impl Session {
         input::keys_to_bind(supported, &self.config.keycodes)
     }
 
+    /// Whether the head unit advertised `kind` on sensor channel `channel`.
     fn advertises_sensor(&self, channel: u8, kind: SensorKind) -> bool {
         self.head_unit.as_ref().is_some_and(|hu| {
             hu.channels
@@ -1035,8 +1136,8 @@ impl Session {
         now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         match self.state {
-            SessionState::AwaitingVersion => self.on_message_awaiting_version(msg),
-            SessionState::TlsHandshake => self.on_message_tls_handshake(msg),
+            SessionState::AwaitingVersion => self.on_message_awaiting_version(msg, now),
+            SessionState::TlsHandshake => self.on_message_tls_handshake(msg, now),
             SessionState::AwaitingAuthComplete => self.on_message_awaiting_auth_complete(msg),
             SessionState::ServiceDiscovery => self.on_message_service_discovery(msg, now),
             SessionState::OpeningChannels | SessionState::Ready => {
@@ -1090,6 +1191,7 @@ impl Session {
     fn on_message_awaiting_version(
         &mut self,
         msg: framing::Message,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if msg.channel != CONTROL_CHANNEL_ID {
             let id = peek_msg_id(&msg.payload)?;
@@ -1109,7 +1211,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         match decoded {
             ControlMessage::VersionRequest { major, minor } => {
-                Ok(self.answer_version_request(major, minor))
+                Ok(self.answer_version_request(major, minor, now))
             }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1122,7 +1224,15 @@ impl Session {
         }
     }
 
-    fn answer_version_request(&mut self, major: u16, minor: u16) -> Vec<SessionOutput> {
+    fn answer_version_request(
+        &mut self,
+        major: u16,
+        minor: u16,
+        now: Instant,
+    ) -> Vec<SessionOutput> {
+        tracing::info!(major, minor, "head unit VERSION_REQUEST {major}.{minor}");
+        // A head unit that asks again is starting over, and gets the full time.
+        self.setup_deadline = now.checked_add(SETUP_TIMEOUT);
         let mut outputs = Vec::new();
         let answer = match major {
             0 => NEWEST_LEGACY_VERSION,
@@ -1154,6 +1264,7 @@ impl Session {
     fn on_message_tls_handshake(
         &mut self,
         msg: framing::Message,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if msg.channel != CONTROL_CHANNEL_ID || msg.flags.encrypted {
             let id = peek_msg_id(&msg.payload)?;
@@ -1171,7 +1282,7 @@ impl Session {
             // a request that had been waiting for a while.
             ControlMessage::VersionRequest { major, minor } if !self.tls_installed => {
                 tracing::info!("the head unit asks for the version again; answering again");
-                return Ok(self.answer_version_request(major, minor));
+                return Ok(self.answer_version_request(major, minor, now));
             }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1294,6 +1405,7 @@ impl Session {
         }
 
         if indication.status == wifi::AuthCompleteIndicationStatus::Ok as i32 {
+            tracing::info!("AUTH_COMPLETE: OK");
             outputs.push(SessionOutput::Send(control_outgoing(
                 ControlMessage::ServiceDiscoveryRequest(wifi::ServiceDiscoveryRequest {
                     device_name: self.config.device_name.clone(),
@@ -1303,6 +1415,16 @@ impl Session {
             )));
             self.transition_to(SessionState::ServiceDiscovery, &mut outputs);
         } else {
+            tracing::warn!(
+                status = indication.status,
+                "AUTH_COMPLETE failed (status {}{})",
+                indication.status,
+                if indication.status == AUTH_STATUS_CERT_REJECTED {
+                    ": head unit rejected the phone certificate"
+                } else {
+                    ""
+                }
+            );
             self.close_with(
                 CloseCause::AuthFailed {
                     status: indication.status,
@@ -1384,12 +1506,7 @@ impl Session {
 
                 Ok(outputs)
             }
-            ControlMessage::PingRequest(req) => Ok(vec![SessionOutput::Send(control_outgoing(
-                ControlMessage::PingResponse(wifi::PingResponse {
-                    timestamp: req.timestamp,
-                }),
-                true,
-            ))]),
+            ControlMessage::PingRequest(req) => Ok(vec![ping_reply(&req)]),
             ControlMessage::ShutdownRequest(req) => Ok(self.handle_peer_shutdown(req.reason)),
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1442,14 +1559,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         if msg.channel == CONTROL_CHANNEL_ID {
             return match decoded {
-                ControlMessage::PingRequest(req) => {
-                    Ok(vec![SessionOutput::Send(control_outgoing(
-                        ControlMessage::PingResponse(wifi::PingResponse {
-                            timestamp: req.timestamp,
-                        }),
-                        true,
-                    ))])
-                }
+                ControlMessage::PingRequest(req) => Ok(vec![ping_reply(&req)]),
                 ControlMessage::ShutdownRequest(req) => Ok(self.handle_peer_shutdown(req.reason)),
                 ControlMessage::Unknown { id, .. } => {
                     log_unknown_message(self.state, msg.channel, id);
@@ -1531,19 +1641,24 @@ impl Session {
                             .and_then(|hu| hu.channels.iter().find(|c| c.id == msg.channel))
                             .map_or(&[][..], |c| c.video_configs.as_slice());
                         let requested_index = self.config.video_config_index;
-                        let chosen = configs
-                            .get(requested_index)
-                            .cloned()
-                            .zip(u32::try_from(requested_index).ok());
-                        let Some((chosen_config, config_index_u32)) = chosen else {
-                            self.close_with_goodbye(
+                        let Some((config_index_u32, chosen_config)) =
+                            choose_video_config(configs, requested_index)
+                        else {
+                            let cause = if requested_index < configs.len() {
+                                CloseCause::VideoSizesUnknown {
+                                    resolutions: configs
+                                        .iter()
+                                        .map(|config| config.resolution.to_wire())
+                                        .collect(),
+                                }
+                            } else {
                                 CloseCause::VideoConfigUnavailable {
                                     channel: msg.channel,
                                     requested_index,
                                     available: configs.len(),
-                                },
-                                &mut outputs,
-                            );
+                                }
+                            };
+                            self.close_with_goodbye(cause, &mut outputs);
                             return Ok(outputs);
                         };
                         let (video, setup_outputs) =
@@ -1637,12 +1752,7 @@ impl Session {
         }
 
         match decoded {
-            ControlMessage::PingRequest(req) => Ok(vec![SessionOutput::Send(control_outgoing(
-                ControlMessage::PingResponse(wifi::PingResponse {
-                    timestamp: req.timestamp,
-                }),
-                true,
-            ))]),
+            ControlMessage::PingRequest(req) => Ok(vec![ping_reply(&req)]),
             ControlMessage::PingResponse(resp) => {
                 match self.pending_ping {
                     Some(pending) if pending.timestamp == resp.timestamp => {
@@ -1841,6 +1951,63 @@ impl Session {
         }
     }
 
+    /// Logs once when the head unit has left the request for its screen
+    /// unanswered for [`VIDEO_FOCUS_WARNING`]. The session carries on: the
+    /// driver may have chosen the car's own screen.
+    fn check_video_focus(&mut self, now: Instant) {
+        let Some(video) = self
+            .video
+            .as_ref()
+            .filter(|v| v.state() == VideoState::AwaitingFocus)
+        else {
+            self.video_focus_asked_since = None;
+            self.video_focus_silence_logged = false;
+            return;
+        };
+        let since = *self.video_focus_asked_since.get_or_insert(now);
+        let waited = now.saturating_duration_since(since);
+        if !self.video_focus_silence_logged && waited >= VIDEO_FOCUS_WARNING {
+            self.video_focus_silence_logged = true;
+            tracing::warn!(
+                channel = video.channel(),
+                "the head unit hasn't answered the request for its screen for {} s; still waiting",
+                waited.as_secs()
+            );
+        }
+    }
+
+    /// What the setup is waiting for the head unit to do, or `None` when it
+    /// hasn't started or is done. It's done when the head unit has answered
+    /// the video setup, which can be before or after `Ready`.
+    fn setup_waiting_for(&self) -> Option<&'static str> {
+        match self.state {
+            SessionState::TlsHandshake => Some("secure handshake"),
+            SessionState::AwaitingAuthComplete => Some("sign-in result"),
+            SessionState::ServiceDiscovery => Some("service list"),
+            SessionState::OpeningChannels | SessionState::Ready => match &self.video {
+                Some(video) => (video.state() == VideoState::AwaitingSetupResponse)
+                    .then_some("answer to the video setup"),
+                None => (self.state == SessionState::OpeningChannels)
+                    .then_some("answer to opening the video channel"),
+            },
+            SessionState::AwaitingVersion | SessionState::ShuttingDown | SessionState::Closed => {
+                None
+            }
+        }
+    }
+
+    /// Ends the session when the head unit went quiet during the setup, so
+    /// that the app can wait for it to start again.
+    fn check_setup_deadline(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        let Some(waiting_for) = self.setup_waiting_for() else {
+            self.setup_deadline = None;
+            return;
+        };
+        if self.setup_deadline.is_some_and(|deadline| now >= deadline) {
+            self.close_with_goodbye(CloseCause::SetupTimeout { waiting_for }, outputs);
+        }
+    }
+
     /// Stops waiting for channels that never answered `CHANNEL_OPEN_REQUEST`.
     /// Without video there is nothing to show, so that still ends the
     /// session; any other silent channel is written off and the session
@@ -1880,6 +2047,7 @@ impl Session {
                 outputs.extend(restarted);
             }
         }
+        self.check_video_focus(now);
         self.check_video_stall(now);
         self.log_video_stats(now);
         match self.state {
@@ -1946,6 +2114,7 @@ impl Session {
             | SessionState::ServiceDiscovery
             | SessionState::Closed => {}
         }
+        self.check_setup_deadline(now, &mut outputs);
         outputs
     }
 
@@ -1968,12 +2137,7 @@ impl Session {
                 self.next_ping_at = None;
                 self.shutdown_deadline = now.checked_add(self.config.shutdown_timeout);
 
-                outputs.push(SessionOutput::Send(control_outgoing(
-                    ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
-                        reason: wifi::shutdown_reason::Enum::Quit as i32,
-                    }),
-                    true,
-                )));
+                outputs.push(SessionOutput::Send(shutdown_request()));
                 self.transition_to(SessionState::ShuttingDown, &mut outputs);
             }
         }
@@ -2000,14 +2164,7 @@ impl Session {
             self.state,
             SessionState::ServiceDiscovery | SessionState::OpeningChannels | SessionState::Ready
         )
-        .then(|| {
-            control_outgoing(
-                ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
-                    reason: wifi::shutdown_reason::Enum::Quit as i32,
-                }),
-                true,
-            )
-        })
+        .then(shutdown_request)
     }
 
     /// Like [`Self::close_with`], but tells the head unit first.
@@ -2038,6 +2195,7 @@ impl Session {
         self.pending_ping = None;
         self.next_ping_at = None;
         self.shutdown_deadline = None;
+        self.setup_deadline = None;
         self.channel_open_deadline = None;
         self.transition_to(SessionState::Closed, outputs);
         outputs.push(SessionOutput::Event(SessionEvent::Closed(cause.clone())));
@@ -2050,6 +2208,34 @@ enum HandshakeStepError {
     Tls(TlsError),
 }
 
+/// The video config to use, with its index: the one at `requested` if both its
+/// size and frame rate are known, otherwise the first one like that. An unknown
+/// frame rate is still better than no picture, an unknown size isn't: the head
+/// unit would get a stream of another size than it set up for.
+fn choose_video_config(
+    configs: &[VideoConfigInfo],
+    requested: usize,
+) -> Option<(u32, VideoConfigInfo)> {
+    configs.get(requested)?;
+    let size_known = |config: &VideoConfigInfo| config.resolution.dimensions().is_some();
+    let all_known = |config: &VideoConfigInfo| size_known(config) && config.fps.as_u32().is_some();
+    // The requested one first, then the rest in the head unit's order.
+    let find = |known: &dyn Fn(&VideoConfigInfo) -> bool| {
+        std::iter::once(requested)
+            .chain(0..configs.len())
+            .find_map(|index| Some((index, configs.get(index).filter(|c| known(c))?)))
+    };
+    let (index, config) = find(&all_known).or_else(|| find(&size_known))?;
+    if index != requested {
+        tracing::warn!(
+            requested,
+            chosen = index,
+            "rustauto doesn't know video config {requested}'s size or frame rate; using config {index}"
+        );
+    }
+    Some((u32::try_from(index).ok()?, config.clone()))
+}
+
 fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
     // Channel 0 control messages use control=false (MESSAGE_TYPE_SPECIFIC),
     // while CHANNEL_OPEN_REQUEST on non-zero channels sets control=true.
@@ -2060,6 +2246,30 @@ fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
         priority: Priority::Control,
         payload: control::encode(&msg),
     }
+}
+
+/// The goodbye. It goes behind the frames still queued (and the STOP after
+/// them) rather than ahead: the head unit shouldn't get video after it.
+fn shutdown_request() -> OutgoingMessage {
+    OutgoingMessage {
+        priority: Priority::Video,
+        ..control_outgoing(
+            ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+                reason: wifi::shutdown_reason::Enum::Quit as i32,
+            }),
+            true,
+        )
+    }
+}
+
+/// The answer to the head unit's ping.
+fn ping_reply(request: &wifi::PingRequest) -> SessionOutput {
+    SessionOutput::Send(control_outgoing(
+        ControlMessage::PingResponse(wifi::PingResponse {
+            timestamp: request.timestamp,
+        }),
+        true,
+    ))
 }
 
 fn peek_msg_id(payload: &[u8]) -> Result<u16, SessionError> {
@@ -2271,131 +2481,84 @@ fn parse_channel_descriptor(
     )
 }
 
-/// Returns, for each `channels` entry (field 1) of a raw
-/// `ServiceDiscoveryResponse`, the top-level field numbers present in that
-/// `ChannelDescriptor`, in order. Malformed input yields what was parsed so far.
-/// The raw bytes of each channel descriptor in a `SERVICE_DISCOVERY_RESPONSE`,
-/// in order.
-fn channel_descriptor_bytes(raw: &[u8]) -> Vec<&[u8]> {
-    let mut out = Vec::new();
-    let mut rest = raw;
-    while let Some((field, wire_type, value, next)) = next_wire_field(rest) {
-        rest = next;
-        if field == 1 && wire_type == 2 {
-            out.push(value);
-        }
-    }
-    out
-}
-
-/// Lower-case hex, two digits a byte.
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
-fn channel_descriptor_field_numbers(raw: &[u8]) -> Vec<Vec<u32>> {
-    let mut out = Vec::new();
-    let mut rest = raw;
-    while let Some((field, wire_type, value, next)) = next_wire_field(rest) {
-        rest = next;
-        if field == 1 && wire_type == 2 {
-            let mut fields = Vec::new();
-            let mut inner = value;
-            while let Some((f, _, _, n)) = next_wire_field(inner) {
-                fields.push(f);
-                inner = n;
-            }
-            out.push(fields);
-        }
-    }
-    out
-}
-
-/// Reads one protobuf field: returns (field number, wire type, length-delimited
-/// value or empty, remaining input). `None` at end of input or on bad data.
-fn next_wire_field(buf: &[u8]) -> Option<(u32, u8, &[u8], &[u8])> {
-    let (key, rest) = read_varint(buf)?;
-    let field = u32::try_from(key >> 3).ok()?;
-    let wire_type = u8::try_from(key & 0x7).ok()?;
-    match wire_type {
-        0 => {
-            let (_, rest) = read_varint(rest)?;
-            Some((field, wire_type, &[], rest))
-        }
-        1 => Some((field, wire_type, &[], rest.get(8..)?)),
-        2 => {
-            let (len, rest) = read_varint(rest)?;
-            let len = usize::try_from(len).ok()?;
-            let value = rest.get(..len)?;
-            Some((field, wire_type, value, rest.get(len..)?))
-        }
-        5 => Some((field, wire_type, &[], rest.get(4..)?)),
-        _ => None,
-    }
-}
-
-fn read_varint(buf: &[u8]) -> Option<(u64, &[u8])> {
-    let mut value = 0u64;
-    for (i, byte) in buf.iter().enumerate().take(10) {
-        value |= u64::from(byte & 0x7f) << (7 * i);
-        if byte & 0x80 == 0 {
-            return Some((value, buf.get(i + 1..)?));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn varint(mut v: u64, out: &mut Vec<u8>) {
-        loop {
-            let byte = (v & 0x7f) as u8;
-            v >>= 7;
-            if v == 0 {
-                out.push(byte);
-                return;
-            }
-            out.push(byte | 0x80);
+    #[test]
+    fn only_real_failures_end_as_failed() {
+        let ends = [
+            (CloseCause::LocalShutdown, SessionEnd::PhoneStopped),
+            (CloseCause::ShutdownTimeout, SessionEnd::PhoneStopped),
+            (
+                CloseCause::PeerShutdown { reason: 1 },
+                SessionEnd::CarStopped,
+            ),
+            (
+                CloseCause::Transport(CloseReason::Disconnected),
+                SessionEnd::Disconnected,
+            ),
+            (
+                CloseCause::Transport(CloseReason::Eof),
+                SessionEnd::Disconnected,
+            ),
+            (
+                CloseCause::Transport(CloseReason::StartedOver),
+                SessionEnd::StartedOver,
+            ),
+            (CloseCause::PingTimeout, SessionEnd::Failed),
+            (CloseCause::AuthFailed { status: -3 }, SessionEnd::Failed),
+            (
+                CloseCause::Transport(CloseReason::NoTlsSession),
+                SessionEnd::Failed,
+            ),
+            (
+                CloseCause::ProtocolError(Arc::new(SessionError::VideoNotReady)),
+                SessionEnd::Failed,
+            ),
+        ];
+        for (cause, end) in ends {
+            assert_eq!(cause.end(), end, "{cause}");
         }
     }
 
-    fn len_field(field: u64, value: &[u8], out: &mut Vec<u8>) {
-        varint(field << 3 | 2, out);
-        varint(value.len() as u64, out);
-        out.extend_from_slice(value);
-    }
-
     #[test]
-    fn field_scanner_lists_descriptor_fields_including_unknown_ones() {
-        // Descriptor: channel_id=2 (field 1, varint), field 3 (av_channel),
-        // and an unknown field 21.
-        let mut desc = Vec::new();
-        varint(1 << 3, &mut desc);
-        varint(2, &mut desc);
-        len_field(3, &[0x08, 0x07], &mut desc);
-        len_field(21, &[0x01], &mut desc);
-
-        let mut resp = Vec::new();
-        len_field(1, &desc, &mut resp);
-        len_field(2, b"Google", &mut resp);
-
-        assert_eq!(
-            channel_descriptor_field_numbers(&resp),
-            vec![vec![1, 3, 21]]
-        );
-    }
-
-    #[test]
-    fn field_scanner_survives_garbage() {
-        assert!(channel_descriptor_field_numbers(&[0xff; 12]).is_empty());
-        assert!(channel_descriptor_field_numbers(&[0x0a, 0x50, 0x01]).is_empty());
+    fn a_video_config_with_unknown_numbers_is_passed_over() {
+        let configs = |wire: &[(i32, i32)]| -> Vec<VideoConfigInfo> {
+            wire.iter()
+                .map(|&(resolution, fps)| VideoConfigInfo {
+                    resolution: VideoResolution::from_wire(resolution),
+                    fps: VideoFps::from_wire(fps),
+                    margin_width: 0,
+                    margin_height: 0,
+                    dpi: 160,
+                    additional_depth: None,
+                })
+                .collect()
+        };
+        // (resolution, fps) of each config, the requested index, the chosen one.
+        type Case<'a> = (&'a [(i32, i32)], usize, Option<u32>);
+        let cases: [Case; 9] = [
+            (&[(1, 2), (2, 2)], 0, Some(0)),
+            (&[(1, 2), (2, 2)], 1, Some(1)),
+            (&[(77, 2), (2, 2)], 0, Some(1)),
+            (&[(1, 9), (77, 2), (2, 1)], 0, Some(2)),
+            (&[(1, 2), (77, 2)], 1, Some(0)),
+            // An unknown frame rate only when there's nothing better.
+            (&[(77, 2), (2, 9)], 0, Some(1)),
+            (&[(77, 2), (0, 1)], 0, None),
+            (&[(1, 2)], 1, None),
+            (&[], 0, None),
+        ];
+        for (wire, requested, expected) in cases {
+            let configs = configs(wire);
+            let chosen = choose_video_config(&configs, requested);
+            assert_eq!(chosen.as_ref().map(|c| c.0), expected, "{wire:?}");
+            if let Some((index, config)) = chosen {
+                let index = usize::try_from(index).expect("small");
+                assert_eq!(Some(&config), configs.get(index));
+            }
+        }
     }
 
     #[test]

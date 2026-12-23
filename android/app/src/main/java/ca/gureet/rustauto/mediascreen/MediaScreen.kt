@@ -3,11 +3,12 @@ package ca.gureet.rustauto.mediascreen
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.launcher.InstalledApps
 import ca.gureet.rustauto.media.MediaApp
-import ca.gureet.rustauto.media.MediaApps
 import ca.gureet.rustauto.media.MediaArt
 import ca.gureet.rustauto.media.MediaBrowserHost
 import ca.gureet.rustauto.template.Key
@@ -30,11 +31,15 @@ import ca.gureet.rustauto.theme.CarTheme
 class MediaScreen(
     private val context: Context,
     private val painter: MediaPainter,
+    private val installed: InstalledApps,
 ) {
     private val art = MediaArt(context) { artVersion++; render() }
     private val touch = MediaTouch()
     private var apps: List<MediaApp> = emptyList()
-    private var appsFoundAt = 0L
+
+    /** The screen opened before the apps were read; it picks one when they are. */
+    private var pickWhenLoaded = false
+    private var playingWhenOpened: String? = null
     private var host: MediaBrowserHost? = null
 
     private var view = MediaView.BROWSE
@@ -74,7 +79,16 @@ class MediaScreen(
      */
     fun open(playingPackage: String?) {
         isOpen = true
-        refreshApps()
+        takeInstalledApps()
+        pickWhenLoaded = !installed.loaded
+        playingWhenOpened = playingPackage
+        pickApp(playingPackage)
+        Log.i(TAG, "media screen: open, ${apps.size} media apps, showing ${host?.let { LogNames.app(it.app.packageName) } ?: "the app list"}")
+        relayout()
+    }
+
+    /** Shows the app for [open], or the app switcher. */
+    private fun pickApp(playingPackage: String?) {
         val current = host
         val playing = playingPackage?.let { pkg -> apps.firstOrNull { it.packageName == pkg } }
         when {
@@ -89,7 +103,16 @@ class MediaScreen(
                 if (pick != null) switchTo(pick, showPlayback = true) else showApps()
             }
         }
-        Log.i(TAG, "media screen: open, ${apps.size} media apps, showing ${host?.app?.packageName ?: "the app list"}")
+    }
+
+    /** [InstalledApps] read the apps again: an open screen takes them in. */
+    fun onAppsChanged() {
+        if (!isOpen) return
+        takeInstalledApps()
+        if (pickWhenLoaded) {
+            pickWhenLoaded = false
+            pickApp(playingWhenOpened)
+        }
         relayout()
     }
 
@@ -98,6 +121,7 @@ class MediaScreen(
         isOpen = false
         touch.cancel()
         keyboard = false
+        art.request(emptyList())
         layout = null
         painter.show(null)
         Log.i(TAG, "media screen: closed")
@@ -165,13 +189,9 @@ class MediaScreen(
         painter.show(null)
     }
 
-    private fun refreshApps() {
-        val now = SystemClock.elapsedRealtime()
-        if (apps.isNotEmpty() && now - appsFoundAt < APPS_REFRESH_MS) return
-        apps = MediaApps.find(context)
-        appsFoundAt = now
+    private fun takeInstalledApps() {
+        apps = installed.mediaApps
         for (app in apps) app.icon?.let { art.putDrawable(MediaArt.appIcon(app.packageName), it) }
-        Log.i(TAG, "media apps: ${apps.joinToString { it.packageName }.ifEmpty { "none" }}")
     }
 
     private fun switchTo(app: MediaApp, showPlayback: Boolean) {
@@ -201,7 +221,6 @@ class MediaScreen(
     }
 
     private fun showApps() {
-        refreshApps()
         if (view != MediaView.APPS) previousView = view
         view = MediaView.APPS
         scroll = 0
@@ -228,6 +247,7 @@ class MediaScreen(
                 scroll = 0
             }
             MediaTarget.Queue -> {
+                h?.restoreQueueArt()
                 view = MediaView.QUEUE
                 scroll = 0
                 relayout()
@@ -364,7 +384,7 @@ class MediaScreen(
         val entries = apps.map { MediaAppEntry(it.packageName, it.label, MediaArt.appIcon(it.packageName)) }
         val app = h?.app?.let { a -> entries.firstOrNull { it.packageName == a.packageName } ?: MediaAppEntry(a.packageName, a.label, null) }
         if (h == null) {
-            return MediaModel(view = MediaView.APPS, apps = entries, scroll = scroll)
+            return MediaModel(view = MediaView.APPS, apps = entries, appsLoading = !installed.loaded, scroll = scroll)
         }
         val tabs = tabs(h)
         if (tab > tabs.lastIndex) tab = 0
@@ -373,6 +393,7 @@ class MediaScreen(
         return MediaModel(
             view = view,
             apps = entries,
+            appsLoading = !installed.loaded,
             app = app,
             connection = h.connection,
             tabs = tabs,
@@ -424,18 +445,15 @@ class MediaScreen(
 
     private fun describe(target: MediaTarget): String = when (target) {
         is MediaTarget.Item -> "item" + if (target.item.browsable) " (folder)" else ""
-        is MediaTarget.App -> "app ${target.packageName}"
+        is MediaTarget.App -> LogNames.app(target.packageName)
         is MediaTarget.Tab -> "tab ${target.index}"
         is MediaTarget.KeyTarget -> "key"
-        is MediaTarget.Custom -> "custom action ${target.action}"
+        is MediaTarget.Custom -> "custom action"
         is MediaTarget.QueueItem -> "queue item"
         else -> target.toString().lowercase()
     }
 
     private companion object {
         const val TAG = "rustauto"
-
-        /** Apps installed while connected show up the next time the screen opens after this long. */
-        const val APPS_REFRESH_MS = 60_000L
     }
 }

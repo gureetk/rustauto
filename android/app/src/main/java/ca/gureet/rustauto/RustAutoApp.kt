@@ -11,7 +11,7 @@ class RustAutoApp : Application() {
             RustAuto.nativeInit()
         } catch (err: UnsatisfiedLinkError) {
             Log.e(TAG, "Failed to load librustauto.so", err)
-            SessionStatusStore.setLastError("Native library failed to load: ${err.message}")
+            SessionStatusStore.setLastError(getString(R.string.native_library_failed, err.message ?: err.javaClass.simpleName))
         }
     }
 

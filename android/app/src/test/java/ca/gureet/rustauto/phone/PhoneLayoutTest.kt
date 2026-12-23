@@ -15,6 +15,15 @@ class PhoneLayoutTest {
         inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom
 
     @Test
+    fun onlyRowsOnScreenAreVisible() {
+        val rowHeight = PhoneLayout.ROW_DP.toInt()
+        val l = PhoneLayout.compute(dhu, 1f, PhoneView.Browse(PhoneTab.CONTACTS), rows = 2000, scroll = 100 * rowHeight + 10)
+        assertEquals(100, l.visibleRows.first())
+        assertTrue(l.visibleRows.size <= l.list!!.height / rowHeight + 2)
+        assertEquals(emptyList<Int>(), PhoneLayout.compute(dhu, 1f, PhoneView.Browse(PhoneTab.CONTACTS), rows = 0, scroll = 0).visibleRows)
+    }
+
+    @Test
     fun tabsSplitTheTopAndListRowsScroll() {
         val l = PhoneLayout.compute(dhu, 1f, PhoneView.Browse(PhoneTab.RECENTS), rows = 20, scroll = 100)
         val tabs = l.hits.filter { it.target is PhoneTarget.Tab }
@@ -75,6 +84,17 @@ class PhoneLayoutTest {
         val keys = keypad.hits.filter { it.target is PhoneTarget.Digit }
         assertEquals(12, keys.size)
         assertTrue(keys.all { it.rect.bottom <= hangUp.top && it.rect.top >= keypad.caller!!.bottom })
+    }
+
+    @Test
+    fun aNoticeHasOnlyItsButton() {
+        for (card in listOf(dhu, PixelRect(12, 12, 456, 640), PixelRect(0, 0, 180, 240))) {
+            val l = PhoneLayout.compute(card, 1f, PhoneView.Notice, rows = 20, scroll = 0)
+            val ok = l.hits.single()
+            assertEquals(PhoneTarget.DismissNotice, ok.target)
+            assertTrue(contained(card, ok.rect) && contained(card, l.caller!!))
+            assertTrue(ok.rect.top >= l.caller!!.bottom)
+        }
     }
 
     @Test

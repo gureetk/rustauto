@@ -18,10 +18,14 @@ import java.io.OutputStream
  * rustauto's own tags, and other tags (codecs, the system) from warnings up.
  * Lines go to [CURRENT], which rolls over to [PREVIOUS] at [MAX_BYTES], so
  * at most twice that is kept. The lines are the same ones logcat holds, which
- * never include names, numbers or message text.
+ * never include people's names, numbers or message text; [LogExport] takes
+ * out the app names Android's own lines can hold.
  */
 object DriveLog {
     private const val TAG = "rustauto"
+
+    /** The tags of rustauto's own lines, and of its crashes. */
+    val OWN_TAGS = listOf(TAG, "rustauto-carhost", "AndroidRuntime")
     private const val DIR = "drive-log"
     private const val CURRENT = "rustauto.log"
     private const val PREVIOUS = "rustauto.1.log"
@@ -72,7 +76,7 @@ object DriveLog {
                 val since = if (first) emptyList() else listOf("-T", "1")
                 first = false
                 val command = listOf("logcat", "-v", "threadtime", "--pid", Process.myPid().toString()) +
-                    since + listOf("$TAG:V", "rustauto-carhost:V", "AndroidRuntime:V", "*:W")
+                    since + OWN_TAGS.map { "$it:V" } + "*:W"
                 val process = ProcessBuilder(command).redirectErrorStream(true).start()
                 process.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { append(dir, it) }

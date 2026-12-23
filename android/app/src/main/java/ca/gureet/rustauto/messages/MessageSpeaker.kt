@@ -10,13 +10,16 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import ca.gureet.rustauto.phone.CallCenter
+import ca.gureet.rustauto.phone.CallState
 
 /**
  * Reads messages aloud with the phone's text-to-speech. The voice plays
  * like any other phone audio, so in the car it goes over the Bluetooth
  * link the way Vela's navigation voice does; rustauto sends no audio to
  * the head unit. While it speaks it holds transient audio focus, so music
- * apps pause and pick up again afterwards.
+ * apps pause and pick up again afterwards. It never reads over a call, nor
+ * when Android refuses it the audio focus: the message then stays unread.
  *
  * [onChange] is told which conversation is being read (null for none) on
  * the main thread, and [onFinished] when one was read to the end.
@@ -98,17 +101,30 @@ class MessageSpeaker(
         }
     }
 
-    /** Reads [text] for conversation [key], cutting off anything being read. */
+    /**
+     * Reads [text] for conversation [key], cutting off anything being read.
+     * Does nothing during a call or without audio focus, so [onFinished]
+     * isn't called and the conversation stays unread.
+     */
     fun speak(key: String, text: String) {
         if (text.isBlank() || failed) return
         val engine = tts ?: return
+        if (callInProgress(CallCenter.current?.state, audio?.mode ?: AudioManager.MODE_NORMAL)) {
+            Log.i(TAG, "messages: not reading aloud during a call")
+            stop()
+            return
+        }
         if (!ready) {
             pending = key to text
             speaking = key
             onChange(key)
             return
         }
-        audio?.requestAudioFocus(focus)
+        if (audio?.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            Log.i(TAG, "messages: not reading aloud, Android refused the audio focus")
+            stop()
+            return
+        }
         utterances++
         val id = "$key#$utterances"
         speaking = key
@@ -154,7 +170,15 @@ class MessageSpeaker(
         speaking = null
     }
 
-    private companion object {
-        const val TAG = "rustauto"
+    internal companion object {
+        private const val TAG = "rustauto"
+
+        /**
+         * Whether a call is ringing, connecting, connected or on hold: one
+         * rustauto knows about ([call]), or one only the phone's [audioMode]
+         * shows (an internet call, or without the phone permission).
+         */
+        fun callInProgress(call: CallState?, audioMode: Int): Boolean =
+            call != null || audioMode != AudioManager.MODE_NORMAL
     }
 }

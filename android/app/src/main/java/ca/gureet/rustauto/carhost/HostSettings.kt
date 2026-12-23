@@ -3,6 +3,7 @@ package ca.gureet.rustauto.carhost
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.VideoTuning
 import ca.gureet.rustauto.dashboard.DashboardMode
@@ -13,8 +14,11 @@ import ca.gureet.rustauto.theme.ThemeChoice
 
 /** What the car screen shows during a session. */
 sealed interface VideoSourceChoice {
-    /** The Milestone 1 colour-bar test pattern; no car app. */
+    /** The Milestone 1 colour-bar test pattern, in debug builds; no car app. */
     data object TestPattern : VideoSourceChoice
+
+    /** No navigation app is installed: the usual screen, with a note where the map goes. */
+    data object NoMapApp : VideoSourceChoice
 
     /** A car app's own surface (its map, for a navigation app). */
     data class CarApp(val component: ComponentName, val label: String) : VideoSourceChoice
@@ -27,7 +31,7 @@ sealed interface VideoSourceChoice {
  * the media app last opened full screen.
  *
  * With no navigation app saved, the first installed one is used (Vela Maps if
- * it's there), and the test pattern if there are none.
+ * it's there), and [VideoSourceChoice.NoMapApp] if there are none.
  */
 object HostSettings {
     private const val PREFS = "host_settings"
@@ -37,11 +41,8 @@ object HostSettings {
     private const val KEY_PORTRAIT_PLAYER = "portrait_player_size"
     private const val KEY_MEDIA_APP = "media_app"
     private const val KEY_THEME = "car_theme"
-    private const val KEY_SEE_THROUGH = "see_through_turn_card"
     private const val KEY_TURN_OPACITY = "turn_card_opacity"
     private const val KEY_PLAYER_OPACITY = "player_opacity"
-    /** What the old see-through switch meant: about 55% opaque. */
-    private const val LEGACY_SEE_THROUGH_PERCENT = 55
     const val MIN_OPACITY_PERCENT = 30
     const val MAX_OPACITY_PERCENT = 100
     private const val KEY_VOICE = "voice_button"
@@ -66,16 +67,22 @@ object HostSettings {
 
     fun load(context: Context): VideoSourceChoice {
         val saved = prefs(context).getString(KEY_SOURCE, null)
-        if (saved == TEST_PATTERN) return VideoSourceChoice.TestPattern
+        if (saved == TEST_PATTERN && testPatternOffered(context)) return VideoSourceChoice.TestPattern
         val apps = CarApps.installed(context)
         val wanted = saved?.let { ComponentName.unflattenFromString(it) }
         val app = apps.firstOrNull { it.component == wanted } ?: apps.firstOrNull { it.isNavigation }
-        return app?.let { VideoSourceChoice.CarApp(it.component, it.label) } ?: VideoSourceChoice.TestPattern
+        return app?.let { VideoSourceChoice.CarApp(it.component, it.label) } ?: VideoSourceChoice.NoMapApp
     }
+
+    /** The test pattern is a debugging tool, so only debug builds have it. */
+    fun testPatternOffered(context: Context): Boolean =
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     fun save(context: Context, choice: VideoSourceChoice) {
         val value = when (choice) {
             VideoSourceChoice.TestPattern -> TEST_PATTERN
+            // Nothing picked: the first navigation app installed is used.
+            VideoSourceChoice.NoMapApp -> null
             is VideoSourceChoice.CarApp -> choice.component.flattenToString()
         }
         prefs(context).edit().putString(KEY_SOURCE, value).apply()
@@ -106,15 +113,9 @@ object HostSettings {
         prefs(context).edit().putString(KEY_THEME, choice.name).apply()
     }
 
-    /**
-     * How opaque the turn card's background is, in percent (100: solid, the
-     * map doesn't show through). Carries over the old see-through switch.
-     */
-    fun turnCardOpacity(context: Context): Int {
-        val prefs = prefs(context)
-        val legacy = if (prefs.getBoolean(KEY_SEE_THROUGH, false)) LEGACY_SEE_THROUGH_PERCENT else MAX_OPACITY_PERCENT
-        return clampOpacity(prefs.getInt(KEY_TURN_OPACITY, legacy))
-    }
+    /** How opaque the turn card's background is, in percent (100: solid, the map doesn't show through). */
+    fun turnCardOpacity(context: Context): Int =
+        clampOpacity(prefs(context).getInt(KEY_TURN_OPACITY, MAX_OPACITY_PERCENT))
 
     fun saveTurnCardOpacity(context: Context, percent: Int) {
         prefs(context).edit().putInt(KEY_TURN_OPACITY, clampOpacity(percent)).apply()

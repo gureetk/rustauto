@@ -80,7 +80,6 @@ internal class NavigationReader(private val context: Context, private val conten
         return StepCard(
             image = image(maneuver?.icon),
             glyph = glyph(maneuver),
-            maneuverType = maneuver?.type ?: Maneuver.TYPE_UNKNOWN,
             distance = distance?.let { distance(it) },
             text = text,
         )

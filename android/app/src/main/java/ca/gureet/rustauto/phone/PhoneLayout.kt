@@ -19,14 +19,16 @@ sealed interface PhoneTarget {
     data object HangUp : PhoneTarget
     data object Mute : PhoneTarget
     data object CallKeypad : PhoneTarget
+    data object DismissNotice : PhoneTarget
 }
 
 data class PhoneHit(val target: PhoneTarget, val rect: PixelRect)
 
-/** What the phone screen shows: the tabs, or the call. */
+/** What the phone screen shows: the tabs, the call, or a message about a call that isn't happening. */
 sealed interface PhoneView {
     data class Browse(val tab: PhoneTab) : PhoneView
     data class InCall(val ringing: Boolean, val fullControl: Boolean, val keypad: Boolean) : PhoneView
+    data object Notice : PhoneView
 }
 
 /**
@@ -45,7 +47,7 @@ data class PhoneLayout(
     val maxScroll: Int,
     /** The typed number on the keypad tab. */
     val number: PixelRect?,
-    /** The caller's name and the call's state. */
+    /** The caller's name and the call's state, or the notice's text. */
     val caller: PixelRect?,
 ) {
     fun px(dp: Float): Float = dp * unit
@@ -53,6 +55,9 @@ data class PhoneLayout(
     fun hit(x: Int, y: Int): PhoneTarget? = hits.firstOrNull { h ->
         inside(h.rect, x, y) && (h.target !is PhoneTarget.Row || list == null || inside(list, x, y))
     }?.target
+
+    /** The list's rows at least partly on screen, by index. */
+    val visibleRows: List<Int> get() = hits.mapNotNull { (it.target as? PhoneTarget.Row)?.index }
 
     fun rectOf(target: PhoneTarget): PixelRect? = hits.firstOrNull { it.target == target }?.rect
 
@@ -63,6 +68,7 @@ data class PhoneLayout(
         const val NUMBER_DP = 64f
         const val CALL_BUTTON_DP = 72f
         const val BUTTON_GAP_DP = 32f
+        const val NOTICE_BUTTON_DP = 200f
         const val KEY_GAP_DP = 8f
         const val MAX_KEY_DP = 88f
         const val KEYS = "123456789*0#"
@@ -124,6 +130,13 @@ data class PhoneLayout(
                         above
                     }
                     PhoneLayout(area, unit, view, hits, null, 0, 0, 0, null, caller)
+                }
+                PhoneView.Notice -> {
+                    val width = min(inner.width, px(NOTICE_BUTTON_DP))
+                    val top = inner.bottom - px(CALL_BUTTON_DP)
+                    hits += PhoneHit(PhoneTarget.DismissNotice, PixelRect(inner.left + (inner.width - width) / 2, top, width, px(CALL_BUTTON_DP)))
+                    val message = PixelRect(inner.left, inner.top, inner.width, max(1, top - px(KEY_GAP_DP) * 2 - inner.top))
+                    PhoneLayout(area, unit, view, hits, null, 0, 0, 0, null, message)
                 }
             }
         }

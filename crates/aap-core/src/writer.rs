@@ -51,7 +51,8 @@ pub enum Priority {
     Input,
     /// Audio channel messages.
     Audio,
-    /// Video channel frames (lowest priority).
+    /// Video channel frames, and the messages that must stay in order with
+    /// them: stream start and stop, and the goodbye (lowest priority).
     Video,
 }
 

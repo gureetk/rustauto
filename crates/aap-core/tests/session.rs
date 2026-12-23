@@ -24,8 +24,9 @@ use rustls::CertificateError;
 use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{Error, SessionError, TlsError};
-use aap_core::framing::{Message, MessageFlags};
-use aap_core::runner::{run_session, run_session_with_shutdown};
+use aap_core::events::event_channel;
+use aap_core::framing::{FrameDecoder, Message, MessageFlags, Reassembler};
+use aap_core::runner::run_session;
 use aap_core::sensor::SensorKind;
 use aap_core::session::{
     AudioStreamType, ChannelState, ChannelType, CloseCause, HeadUnitInfo, Session, SessionConfig,
@@ -34,12 +35,12 @@ use aap_core::session::{
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
 use aap_core::transport::{Transport, TransportConfig, new_shared_tls};
-use aap_core::writer::{OutgoingMessage, Priority};
+use aap_core::writer::{OutgoingMessage, Priority, QueueLimits, WriterQueue};
 
 use common::{
     CH_AUDIO, CH_INPUT, CH_SENSOR, CH_VENDOR, CH_VIDEO, ECDSA_V1_CERT, ECDSA_V1_KEY, FakeHeadUnit,
     RSA_V1_CERT, RSA_V1_KEY, TEST_TIMEOUT, TestV1CertVerifier, client_feed, client_take_outgoing,
-    make_tls12_client, parse_first_cert_der, realistic_service_discovery_response,
+    make_tls12_client, parse_first_cert_der, realistic_service_discovery_response, spawn_transport,
 };
 
 fn test_backend() -> Arc<dyn TlsBackend> {
@@ -1327,7 +1328,7 @@ fn spawn_runner_pair(
         .try_clone()
         .expect("clone transport stream");
     let tls = new_shared_tls();
-    let (handle, transport_rx) = Transport::spawn(
+    let (handle, transport_rx) = spawn_transport(
         transport_reader,
         transport_stream,
         Arc::clone(&tls),
@@ -1337,7 +1338,16 @@ fn spawn_runner_pair(
 
     let session = Session::new(cfg, test_backend(), tls);
     let (app_tx, app_rx) = mpsc::channel();
-    let runner_thread = thread::spawn(move || run_session(handle, transport_rx, session, app_tx));
+    let runner_thread = thread::spawn(move || {
+        run_session(
+            handle,
+            transport_rx,
+            session,
+            app_tx,
+            &AtomicBool::new(false),
+            &mut (),
+        )
+    });
 
     let client = make_tls12_client(verifier, sni);
     let hu = FakeHeadUnit::from_unix(peer_stream, client);
@@ -2000,12 +2010,24 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
 
 /// Drives a fresh session to `OpeningChannels` and answers only `answered`.
 fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered: &[u8]) {
+    drive_unit_through_discovery(session, now, realistic_service_discovery_response());
+    for &channel in answered {
+        open_channel(session, now, channel);
+    }
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+fn drive_unit_through_discovery(
+    session: &mut Session,
+    now: Instant,
+    discovery: wifi::ServiceDiscoveryResponse,
+) {
     let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
     for msg in [
         ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
             status: wifi::AuthCompleteIndicationStatus::Ok as i32,
         }),
-        ControlMessage::ServiceDiscoveryResponse(Box::new(realistic_service_discovery_response())),
+        ControlMessage::ServiceDiscoveryResponse(Box::new(discovery)),
     ] {
         session
             .handle(
@@ -2014,22 +2036,18 @@ fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered:
             )
             .expect("startup message");
     }
-    for &ch in answered {
-        session
-            .handle(
-                SessionInput::Message(incoming_msg(
-                    ch,
-                    true,
-                    true,
-                    &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
-                        status: wifi::status::Enum::Ok as i32,
-                    }),
-                )),
-                now,
-            )
-            .expect("channel open response");
-    }
-    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+fn open_channel(session: &mut Session, now: Instant, channel: u8) -> Vec<SessionOutput> {
+    let response = ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+        status: wifi::status::Enum::Ok as i32,
+    });
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(channel, true, true, &response)),
+            now,
+        )
+        .expect("channel open response")
 }
 
 fn is_shutdown_request(msg: &OutgoingMessage) -> bool {
@@ -2173,6 +2191,151 @@ fn unit_audio_channel_open_is_followed_by_a_setup_request() {
     assert!(out.is_empty());
 }
 
+/// Ticks just before and at the end of the 15 s setup limit that started at
+/// `t0`, and returns what the session was waiting for when it closed, and
+/// whether it said goodbye.
+fn expect_setup_timeout(session: &mut Session, t0: Instant) -> (&'static str, bool) {
+    let state = session.state();
+    session
+        .handle(SessionInput::Tick, t0 + Duration::from_millis(14_900))
+        .expect("tick before the limit");
+    assert_ne!(session.state(), SessionState::Closed, "too early: {state}");
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(15))
+        .expect("tick at the limit");
+    assert_eq!(session.state(), SessionState::Closed);
+    let said_goodbye = sent_messages(&out).iter().any(|m| is_shutdown_request(m));
+    match close_causes(&out).as_slice() {
+        [CloseCause::SetupTimeout { waiting_for }] => (waiting_for, said_goodbye),
+        other => panic!("expected a setup timeout in {state}, got {other:?}"),
+    }
+}
+
+fn version_request() -> SessionInput {
+    SessionInput::Message(incoming_msg(
+        CONTROL_CHANNEL_ID,
+        false,
+        false,
+        &ControlMessage::VersionRequest { major: 1, minor: 7 },
+    ))
+}
+
+#[test]
+fn unit_a_head_unit_that_goes_quiet_during_setup_ends_the_session() {
+    let t0 = Instant::now();
+    let new_session = || Session::new(test_config(), test_backend(), new_shared_tls());
+
+    let mut session = new_session();
+    session.handle(version_request(), t0).expect("version");
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("secure handshake", false)
+    );
+
+    let mut session = new_session();
+    let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, t0);
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("sign-in result", false)
+    );
+
+    // From here on the head unit can read a goodbye. The limit covers the
+    // whole setup, so a step that finished late doesn't extend it.
+    let mut session = new_session();
+    let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, t0);
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+                    status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+                }),
+            )),
+            t0 + Duration::from_secs(12),
+        )
+        .expect("auth complete");
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("service list", true)
+    );
+
+    // Every channel is open, but the video setup is never answered.
+    let mut session = new_session();
+    drive_unit_to_ready(&mut session, t0);
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("answer to the video setup", true)
+    );
+}
+
+#[test]
+fn unit_waiting_for_the_head_unit_to_start_has_no_time_limit() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let day = Duration::from_secs(86_400);
+    let out = session.handle(SessionInput::Tick, t0 + day).expect("tick");
+    assert!(out.is_empty());
+
+    // The limit starts with the version request, and again if it's repeated.
+    let first = t0 + day;
+    session.handle(version_request(), first).expect("version");
+    let again = first + Duration::from_secs(10);
+    session.handle(version_request(), again).expect("version");
+    assert_eq!(
+        expect_setup_timeout(&mut session, again),
+        ("secure handshake", false)
+    );
+}
+
+#[test]
+fn unit_setup_limit_ends_with_the_video_setup_even_if_the_screen_is_never_given() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, t0);
+    session
+        .handle(
+            video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+                media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+                max_unacked: 1,
+                configs: vec![0],
+            })),
+            t0 + Duration::from_secs(14),
+        )
+        .expect("video setup");
+
+    // The head unit answers pings but never the request for its screen.
+    for sec in 14..120 {
+        let now = t0 + Duration::from_secs(sec);
+        let out = session.handle(SessionInput::Tick, now).expect("tick");
+        for msg in sent_messages(&out) {
+            if let Ok(ControlMessage::PingRequest(req)) = control::decode(&msg.payload) {
+                let pong = ControlMessage::PingResponse(wifi::PingResponse {
+                    timestamp: req.timestamp,
+                });
+                session
+                    .handle(
+                        SessionInput::Message(incoming_msg(CONTROL_CHANNEL_ID, false, true, &pong)),
+                        now,
+                    )
+                    .expect("pong");
+            }
+        }
+    }
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // The car hands over its screen after all.
+    let out = session
+        .handle(video_focus(1, false), t0 + Duration::from_secs(120))
+        .expect("focus");
+    assert!(
+        events_only(&out)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::VideoStarted { .. }))
+    );
+}
+
 #[test]
 fn unit_goodbye_is_only_offered_once_the_head_unit_can_read_it() {
     let t0 = Instant::now();
@@ -2234,9 +2397,14 @@ fn spawn_tcp_runner_pair(
     let (server_stream, _) = listener.accept().expect("accept TCP connection");
 
     let tls = new_shared_tls();
-    let (handle, transport_rx) =
-        Transport::spawn_tcp(server_stream, Arc::clone(&tls), TransportConfig::default())
-            .expect("spawn_tcp");
+    let (event_tx, transport_rx) = event_channel();
+    let handle = Transport::spawn_tcp(
+        server_stream,
+        Arc::clone(&tls),
+        TransportConfig::default(),
+        event_tx,
+    )
+    .expect("spawn_tcp");
 
     let session = Session::new(cfg, test_backend(), tls);
     let (app_tx, app_rx) = mpsc::channel();
@@ -2245,8 +2413,14 @@ fn spawn_tcp_runner_pair(
     let (done_tx, done_rx) = mpsc::channel();
 
     let runner = thread::spawn(move || {
-        let cause =
-            run_session_with_shutdown(handle, transport_rx, session, app_tx, &shutdown_for_runner);
+        let cause = run_session(
+            handle,
+            transport_rx,
+            session,
+            app_tx,
+            &shutdown_for_runner,
+            &mut (),
+        );
         let _ = done_tx.send(cause);
     });
 
@@ -2380,7 +2554,7 @@ fn integration_peer_hangup_after_version_reports_eof_not_writer_closed() {
             .try_clone()
             .expect("clone transport stream");
         let tls = new_shared_tls();
-        let (handle, transport_rx) = Transport::spawn(
+        let (handle, transport_rx) = spawn_transport(
             transport_reader,
             transport_stream,
             Arc::clone(&tls),
@@ -2389,7 +2563,16 @@ fn integration_peer_hangup_after_version_reports_eof_not_writer_closed() {
         .expect("spawn transport");
         let session = Session::new(test_config(), test_backend(), tls);
         let (app_tx, _app_rx) = mpsc::channel();
-        let runner = thread::spawn(move || run_session(handle, transport_rx, session, app_tx));
+        let runner = thread::spawn(move || {
+            run_session(
+                handle,
+                transport_rx,
+                session,
+                app_tx,
+                &AtomicBool::new(false),
+                &mut (),
+            )
+        });
 
         // Single plaintext frame on channel 0: VERSION_REQUEST 1.7, then hang up.
         peer_stream
@@ -2773,10 +2956,15 @@ fn video_focus(focus_mode: i32, unrequested: bool) -> SessionInput {
 
 /// Drives a session to `Ready` with video focused and a window of one frame.
 fn drive_unit_to_streaming(session: &mut Session, now: Instant) {
+    drive_unit_to_streaming_with_window(session, now, 1);
+}
+
+/// Like [`drive_unit_to_streaming`], with a window of `max_unacked` frames.
+fn drive_unit_to_streaming_with_window(session: &mut Session, now: Instant, max_unacked: u32) {
     drive_unit_to_ready(session, now);
     let setup = video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
         media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
-        max_unacked: 1,
+        max_unacked,
         configs: vec![0],
     }));
     for input in [setup, video_focus(1, false)] {
@@ -2925,4 +3113,190 @@ fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
         .handle(frame(3), t0 + RESTART_GAP)
         .expect("first frame of the new stream");
     assert_eq!(sent_messages(&out).len(), 1);
+}
+
+fn video_frame(timestamp_us: u64, codec_config: bool) -> SessionInput {
+    SessionInput::VideoFrame {
+        data: Bytes::from_static(&[0, 0, 0, 1, 0x65]),
+        timestamp_us,
+        codec_config,
+    }
+}
+
+/// What the head unit receives, in order, when all of `outputs` is queued
+/// before the writer gets to any of it (a slow link).
+fn wire_order(outputs: &[SessionOutput]) -> Vec<String> {
+    let queue = WriterQueue::new(QueueLimits::default());
+    let handle = queue.handle();
+    for msg in sent_messages(outputs) {
+        // Only the order matters here, so skip encryption.
+        let mut msg = msg.clone();
+        msg.flags = MessageFlags::new(msg.flags.control, false);
+        handle.send(msg).expect("queue message");
+    }
+    let writer = thread::spawn(move || {
+        let mut wire = Vec::new();
+        queue.run(&mut wire, new_shared_tls()).expect("writer");
+        wire
+    });
+    assert!(handle.flush(TEST_TIMEOUT));
+    handle.close();
+    let wire = writer.join().expect("writer thread");
+
+    let mut frames = FrameDecoder::new();
+    frames.push(&wire);
+    let mut messages = Reassembler::new(1 << 20);
+    let mut names = Vec::new();
+    while let Some(frame) = frames.next_frame().expect("frame") {
+        let Some(msg) = messages.push(frame).expect("message") else {
+            continue;
+        };
+        names.push(if msg.channel == CH_VIDEO {
+            match av::decode(&msg.payload).expect("AV message") {
+                AvMessage::StartIndication(start) => format!("start {}", start.session),
+                AvMessage::StopIndication(_) => "stop".to_owned(),
+                AvMessage::MediaIndication { .. } => "headers".to_owned(),
+                AvMessage::MediaWithTimestamp { timestamp_us, .. } => {
+                    format!("frame {timestamp_us}")
+                }
+                other => format!("{other:?}"),
+            }
+        } else {
+            match control::decode(&msg.payload).expect("control message") {
+                ControlMessage::ShutdownRequest(_) => "goodbye".to_owned(),
+                other => format!("{other:?}"),
+            }
+        });
+    }
+    names
+}
+
+#[test]
+fn unit_old_frames_never_land_in_the_stream_after_a_focus_change() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_streaming_with_window(&mut session, t0, 4);
+
+    let mut out = Vec::new();
+    for input in [
+        video_frame(1, false),
+        video_frame(2, false),
+        video_frame(3, false),
+        // The car takes the screen (a call), then gives it back.
+        video_focus(2, true),
+        video_focus(1, true),
+        video_frame(100, true),
+        video_frame(101, false),
+    ] {
+        out.extend(session.handle(input, t0).expect("input"));
+    }
+    assert_eq!(
+        wire_order(&out),
+        [
+            "frame 1",
+            "frame 2",
+            "frame 3",
+            "stop",
+            "start 2",
+            "headers",
+            "frame 101"
+        ]
+    );
+}
+
+#[test]
+fn unit_no_frame_follows_the_goodbye() {
+    let t0 = Instant::now();
+    let streaming = || {
+        let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+        drive_unit_to_streaming_with_window(&mut session, t0, 4);
+        let mut out = Vec::new();
+        for n in 1..=3 {
+            out.extend(session.handle(video_frame(n, false), t0).expect("frame"));
+        }
+        (session, out)
+    };
+
+    // The phone ends the session.
+    let (mut session, mut out) = streaming();
+    out.extend(session.handle(SessionInput::Shutdown, t0).expect("quit"));
+    assert_eq!(
+        wire_order(&out),
+        ["frame 1", "frame 2", "frame 3", "stop", "goodbye"]
+    );
+
+    // The session ends on an error, which sends only the goodbye.
+    let (session, mut out) = streaming();
+    out.push(SessionOutput::Send(session.goodbye().expect("goodbye")));
+    assert_eq!(
+        wire_order(&out),
+        ["frame 1", "frame 2", "frame 3", "goodbye"]
+    );
+}
+
+/// Opens the video channel of a head unit whose video configs have these
+/// resolution numbers.
+fn open_video_with_resolutions(resolutions: &[i32]) -> (Session, Vec<SessionOutput>) {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let mut discovery = realistic_service_discovery_response();
+    for av in discovery
+        .channels
+        .iter_mut()
+        .filter_map(|channel| channel.av_channel.as_mut())
+        .filter(|av| !av.video_configs.is_empty())
+    {
+        let template = *av.video_configs.first().expect("a video config");
+        av.video_configs = resolutions
+            .iter()
+            .map(|&video_resolution| wifi::VideoConfig {
+                video_resolution,
+                ..template
+            })
+            .collect();
+    }
+    drive_unit_through_discovery(&mut session, now, discovery);
+    let outputs = open_channel(&mut session, now, CH_VIDEO);
+    (session, outputs)
+}
+
+#[test]
+fn unit_a_video_size_rustauto_does_not_know_is_skipped() {
+    let (mut session, outputs) = open_video_with_resolutions(&[77, 2]);
+    assert!(close_causes(&outputs).is_empty());
+    let setup = video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+        media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+        max_unacked: 1,
+        configs: vec![1],
+    }));
+    let mut started = Vec::new();
+    for input in [setup, video_focus(1, false)] {
+        started.extend(session.handle(input, Instant::now()).expect("video setup"));
+    }
+    assert!(
+        sent_video(&started)
+            .iter()
+            .any(|msg| matches!(msg, AvMessage::StartIndication(start) if start.config == 1)),
+        "{started:?}"
+    );
+    assert!(
+        events_only(&started).iter().any(|event| matches!(
+            event,
+            SessionEvent::VideoStarted { config, .. }
+                if config.resolution.dimensions() == Some((1280, 720))
+        )),
+        "{started:?}"
+    );
+
+    // Streaming in a size of its own choosing would not be a picture the car
+    // can show, so rustauto says why it stops and says goodbye.
+    let (_, outputs) = open_video_with_resolutions(&[77, 0]);
+    assert!(
+        matches!(
+            close_causes(&outputs).as_slice(),
+            [CloseCause::VideoSizesUnknown { resolutions }] if *resolutions == [77, 0]
+        ),
+        "{outputs:?}"
+    );
+    assert!(sent_messages(&outputs).into_iter().any(is_shutdown_request));
 }

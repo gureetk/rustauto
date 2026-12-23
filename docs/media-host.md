@@ -130,6 +130,13 @@ to logcat as `media app check: …`.
   Playing sits on the track's blurred, dimmed art like the dashboard's
   music widgets, with white words and the accent Play/Pause. The blurred art
   is made once per track.
+- Pictures (`MediaArt`) come as bitmaps or as addresses the app gives, which
+  rustauto opens with its own permissions. So it refuses `file:` addresses
+  and anything of its own (`ArtSource`), and loads a web address only if the
+  media app has network access itself: on GrapheneOS, an app with Network
+  switched off gets its placeholder instead. A picture that fails to load is
+  tried again while it's on screen, after 5 seconds and then less and less
+  often, at most 2 minutes apart (`ArtRetry`).
 
 ## Logs
 
@@ -137,7 +144,11 @@ to logcat as `media app check: …`.
 adb logcat -s rustauto
 ```
 
-Look for `media apps: …` (what was found), `media screen: open, …`,
-`media app <package>: connected, root …` (or `refused rustauto`, `connected
-but its tree is empty`, `no answer`), `… items in …`, `media screen tap: …`,
+Look for `media apps: …` (how many were found), `media screen: open, …`,
+`media app 3: connected` (or `refused rustauto`, `connected
+but its tree is empty`, `no answer`), `… items`, `media screen tap: …`,
 `… search results`, and `media app check: …` from the settings check.
+
+The logs never name the phone's apps, since they get shared. Each app has a
+number that stays the same until rustauto restarts (`LogNames`); to tell which
+is which, open the app and look for its `media screen: open, … showing app 3`.
