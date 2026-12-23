@@ -21,7 +21,7 @@ use aap_core::session::{
     VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
-use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
+use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
 #[cfg(unix)]
 pub use aap_core::transport::UsbLink;
 use aap_core::transport::{CloseReason, Transport, TransportConfig, new_shared_tls};
@@ -237,20 +237,7 @@ impl IdentityStore {
     /// Advances the rotation cursor after a head unit rejects `failed_index`
     /// with a TLS alert or `AUTH_COMPLETE` failure.
     pub fn rotate_after_auth_rejection(&mut self, failed_index: usize) {
-        if self.identities.len() > 1 {
-            let next = (failed_index.saturating_add(1)) % self.identities.len();
-            self.next_index = next;
-            let next_label = self
-                .identities
-                .get(next)
-                .map_or("<unknown>", PhoneIdentity::label);
-            tracing::warn!(
-                previous_identity = failed_index,
-                next_identity = next,
-                next_label = %next_label,
-                "certificate rejected by head unit; next session will try identity #{next} ('{next_label}')"
-            );
-        }
+        self.next_index = next_identity(&self.identities, failed_index);
     }
 }
 
@@ -895,10 +882,7 @@ fn run_active_session(
 
     let cause = run_session(handle, event_rx, session, app_tx, &stop, &mut ());
 
-    if matches!(
-        cause,
-        CloseCause::TlsAlert { .. } | CloseCause::AuthFailed { .. }
-    ) {
+    if cause.certificate_rejected() {
         if let Some(hook) = on_auth_rejected {
             hook(identity_index);
         }

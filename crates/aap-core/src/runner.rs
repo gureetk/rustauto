@@ -42,8 +42,8 @@ const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(1);
 /// queue, so codec config frames (`AV_MEDIA_INDICATION`) never hit `QueueFull`.
 const VIDEO_QUEUE_HEADROOM: usize = 16;
 
-/// Optional hooks for observing wire-level messages flowing through a running
-/// session without altering protocol state.
+/// Optional hooks for observing the messages and events of a running session
+/// without altering protocol state. They run on the session's own thread.
 pub trait SessionObserver {
     /// Called for every incoming [`framing::Message`] right before it is passed
     /// to [`Session::handle`].
@@ -52,6 +52,9 @@ pub trait SessionObserver {
     /// Called for every outgoing [`OutgoingMessage`] right before it is
     /// enqueued onto the single writer.
     fn on_outgoing(&mut self, _msg: &OutgoingMessage, _now: Instant) {}
+
+    /// Called for every [`SessionEvent`] right before it is sent to the app.
+    fn on_event(&mut self, _event: &SessionEvent, _now: Instant) {}
 }
 
 impl SessionObserver for () {}
@@ -127,10 +130,10 @@ fn run_loop<O: SessionObserver>(
                 Ok(Event::Command(input)) => Some(input),
                 Err(RecvTimeoutError::Timeout) => None,
                 Ok(Event::Transport(TransportEvent::Closed(reason))) => {
-                    return closed(app_tx, CloseCause::Transport(reason));
+                    return closed(app_tx, observer, CloseCause::Transport(reason));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    return closed(app_tx, CloseCause::Transport(CloseReason::Eof));
+                    return closed(app_tx, observer, CloseCause::Transport(CloseReason::Eof));
                 }
             }
         };
@@ -154,9 +157,26 @@ fn run_loop<O: SessionObserver>(
 }
 
 /// The connection ended, so there's nothing left to write.
-fn closed(app_tx: &Sender<SessionEvent>, cause: CloseCause) -> (CloseCause, bool) {
-    let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
+fn closed<O: SessionObserver>(
+    app_tx: &Sender<SessionEvent>,
+    observer: &mut O,
+    cause: CloseCause,
+) -> (CloseCause, bool) {
+    let event = SessionEvent::Closed(cause.clone());
+    emit(app_tx, observer, event, Instant::now());
     (cause, false)
+}
+
+/// Shows `event` to the observer and sends it to the app, which may have
+/// stopped listening.
+fn emit<O: SessionObserver>(
+    app_tx: &Sender<SessionEvent>,
+    observer: &mut O,
+    event: SessionEvent,
+    now: Instant,
+) {
+    observer.on_event(&event, now);
+    let _ = app_tx.send(event);
 }
 
 enum StepOutcome {
@@ -176,21 +196,23 @@ fn drive_session<O: SessionObserver>(
     let outputs = match session.handle(input, now) {
         Ok(outputs) => outputs,
         Err(SessionError::VideoNotReady) if is_video_frame => {
-            let _ = app_tx.send(SessionEvent::VideoFrameRejected {
+            let event = SessionEvent::VideoFrameRejected {
                 reason: VideoRejectReason::NotReady,
-            });
+            };
+            emit(app_tx, observer, event, now);
             return StepOutcome::Continue;
         }
         Err(SessionError::VideoWindowFull {
             in_flight,
             max_unacked,
         }) if is_video_frame => {
-            let _ = app_tx.send(SessionEvent::VideoFrameRejected {
+            let event = SessionEvent::VideoFrameRejected {
                 reason: VideoRejectReason::WindowFull {
                     in_flight,
                     max_unacked,
                 },
-            });
+            };
+            emit(app_tx, observer, event, now);
             return StepOutcome::Continue;
         }
         Err(err) => {
@@ -203,7 +225,7 @@ fn drive_session<O: SessionObserver>(
                 said_goodbye = writer.send(msg).is_ok();
             }
             let cause = CloseCause::ProtocolError(Arc::new(err));
-            let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
+            emit(app_tx, observer, SessionEvent::Closed(cause.clone()), now);
             return StepOutcome::Stop(cause, said_goodbye);
         }
     };
@@ -230,7 +252,7 @@ fn drive_session<O: SessionObserver>(
                         .saturating_add(VIDEO_QUEUE_HEADROOM);
                     writer.ensure_video_limit(min_video_queue);
                 }
-                let _ = app_tx.send(event);
+                emit(app_tx, observer, event, now);
             }
             SessionOutput::Close(cause) => {
                 close_cause = Some(cause);
@@ -260,7 +282,7 @@ fn drive_session<O: SessionObserver>(
             return StepOutcome::Continue;
         }
         let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
-        let _ = app_tx.send(SessionEvent::Closed(cause.clone()));
+        emit(app_tx, observer, SessionEvent::Closed(cause.clone()), now);
         return StepOutcome::Stop(cause, false);
     }
 
