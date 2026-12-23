@@ -137,7 +137,11 @@ to logcat as `media app check: …`.
 adb logcat -s rustauto
 ```
 
-Look for `media apps: …` (what was found), `media screen: open, …`,
-`media app <package>: connected, root …` (or `refused rustauto`, `connected
-but its tree is empty`, `no answer`), `… items in …`, `media screen tap: …`,
+Look for `media apps: …` (how many were found), `media screen: open, …`,
+`media app 3: connected` (or `refused rustauto`, `connected
+but its tree is empty`, `no answer`), `… items`, `media screen tap: …`,
 `… search results`, and `media app check: …` from the settings check.
+
+The logs never name the phone's apps, since they get shared. Each app has a
+number that stays the same until rustauto restarts (`LogNames`); to tell which
+is which, open the app and look for its `media screen: open, … showing app 3`.

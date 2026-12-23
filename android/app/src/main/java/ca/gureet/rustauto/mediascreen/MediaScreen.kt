@@ -3,6 +3,7 @@ package ca.gureet.rustauto.mediascreen
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
@@ -89,7 +90,7 @@ class MediaScreen(
                 if (pick != null) switchTo(pick, showPlayback = true) else showApps()
             }
         }
-        Log.i(TAG, "media screen: open, ${apps.size} media apps, showing ${host?.app?.packageName ?: "the app list"}")
+        Log.i(TAG, "media screen: open, ${apps.size} media apps, showing ${host?.let { LogNames.app(it.app.packageName) } ?: "the app list"}")
         relayout()
     }
 
@@ -171,7 +172,7 @@ class MediaScreen(
         apps = MediaApps.find(context)
         appsFoundAt = now
         for (app in apps) app.icon?.let { art.putDrawable(MediaArt.appIcon(app.packageName), it) }
-        Log.i(TAG, "media apps: ${apps.joinToString { it.packageName }.ifEmpty { "none" }}")
+        Log.i(TAG, "media apps: ${apps.size} found")
     }
 
     private fun switchTo(app: MediaApp, showPlayback: Boolean) {
@@ -424,10 +425,10 @@ class MediaScreen(
 
     private fun describe(target: MediaTarget): String = when (target) {
         is MediaTarget.Item -> "item" + if (target.item.browsable) " (folder)" else ""
-        is MediaTarget.App -> "app ${target.packageName}"
+        is MediaTarget.App -> LogNames.app(target.packageName)
         is MediaTarget.Tab -> "tab ${target.index}"
         is MediaTarget.KeyTarget -> "key"
-        is MediaTarget.Custom -> "custom action ${target.action}"
+        is MediaTarget.Custom -> "custom action"
         is MediaTarget.QueueItem -> "queue item"
         else -> target.toString().lowercase()
     }

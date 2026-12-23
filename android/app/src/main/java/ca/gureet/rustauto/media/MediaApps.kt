@@ -9,6 +9,7 @@ import android.content.res.XmlResourceParser
 import android.graphics.drawable.Drawable
 import android.service.media.MediaBrowserService
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import org.xmlpull.v1.XmlPullParser
 
 /** A media app with a `MediaBrowserService`, as Android Auto lists it. */
@@ -103,7 +104,7 @@ object MediaApps {
             pm.getResourcesForApplication(app).getXml(resource).use { uses(it, feature) }
         } catch (e: Exception) {
             // A malformed or unreadable description; the metadata alone says it's for cars.
-            Log.w(TAG, "car apps: couldn't read ${app.packageName}'s automotive_app_desc", e)
+            Log.w(TAG, "car apps: couldn't read ${LogNames.app(app.packageName)}'s automotive_app_desc", e)
             unreadable
         }
     }

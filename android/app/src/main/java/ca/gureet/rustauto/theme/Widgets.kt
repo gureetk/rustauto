@@ -12,6 +12,7 @@ import android.graphics.Shader
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import kotlin.math.roundToInt
 
 /**
@@ -133,7 +134,7 @@ class AppIcons(private val context: Context) {
         } catch (e: PackageManager.NameNotFoundException) {
             null
         } catch (e: RuntimeException) {
-            Log.w("rustauto", "couldn't load $packageName's icon", e)
+            Log.w("rustauto", "couldn't load ${LogNames.app(packageName)}'s icon", e)
             null
         }
         cache[key] = icon
