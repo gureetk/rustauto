@@ -744,37 +744,45 @@ fn unit_local_shutdown_response_timeout_and_pre_tls() {
 }
 
 #[test]
-fn unit_negative_version_mismatch() {
-    let t0 = Instant::now();
-    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+fn unit_no_version_is_refused() {
+    for (major, minor, expected) in [
+        (0, 0, (1, 7)),
+        (0, 9, (1, 7)),
+        (1, 3, (1, 3)),
+        (1, 8, (1, 8)),
+        (2, 0, (6, 1)),
+        (6, 0, (6, 1)),
+        (6, 1, (6, 1)),
+        (6, 2, (6, 1)),
+        (7, 0, (6, 1)),
+        (u16::MAX, u16::MAX, (6, 1)),
+    ] {
+        let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+        let out = session
+            .handle(
+                SessionInput::Message(incoming_msg(
+                    CONTROL_CHANNEL_ID,
+                    false,
+                    false,
+                    &ControlMessage::VersionRequest { major, minor },
+                )),
+                Instant::now(),
+            )
+            .expect("version request");
 
-    let out = session
-        .handle(
-            SessionInput::Message(incoming_msg(
-                CONTROL_CHANNEL_ID,
-                false,
-                false,
-                &ControlMessage::VersionRequest { major: 2, minor: 1 },
-            )),
-            t0,
-        )
-        .expect("version mismatch produces reply + close");
-
-    assert_eq!(session.state(), SessionState::Closed);
-    let sends = sent_messages(&out);
-    assert_eq!(sends.len(), 1);
-    assert_eq!(
-        control::decode(&sends.first().expect("ver resp").payload).expect("decode"),
-        ControlMessage::VersionResponse {
-            major: 1,
-            minor: 0,
-            status: VersionStatus::Mismatch,
-        }
-    );
-    assert!(matches!(
-        close_causes(&out).as_slice(),
-        [CloseCause::VersionMismatch { major: 2, minor: 1 }]
-    ));
+        assert_eq!(session.state(), SessionState::TlsHandshake);
+        assert_eq!(session.negotiated_version(), Some(expected));
+        let sends = sent_messages(&out);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(
+            control::decode(&sends.first().expect("ver resp").payload).expect("decode"),
+            ControlMessage::VersionResponse {
+                major: expected.0,
+                minor: expected.1,
+                status: VersionStatus::Match,
+            }
+        );
+    }
 }
 
 /// A head unit that missed the answer, or stopped waiting for it, asks again.
@@ -1355,6 +1363,17 @@ fn wait_for_closed_event(rx: &mpsc::Receiver<SessionEvent>) -> (Vec<SessionEvent
 #[cfg(unix)]
 #[test]
 fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
+    run_integration_full_flow_ready_bidirectional_ping_and_hu_shutdown(1, 7);
+}
+
+#[cfg(unix)]
+#[test]
+fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown_at_6_1() {
+    run_integration_full_flow_ready_bidirectional_ping_and_hu_shutdown(6, 1);
+}
+
+#[cfg(unix)]
+fn run_integration_full_flow_ready_bidirectional_ping_and_hu_shutdown(major: u16, minor: u16) {
     let mut cfg = test_config();
     cfg.ping_interval = Duration::from_millis(120);
     cfg.ping_timeout = Duration::from_secs(2);
@@ -1365,7 +1384,7 @@ fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
         "headunit.e2e.test",
     );
 
-    hu.perform_version_and_tls(1, 7);
+    hu.perform_version_and_tls(major, minor);
     let opened = hu.perform_auth_and_discovery(
         &cfg.device_name,
         &cfg.device_brand,
@@ -1524,48 +1543,6 @@ fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
 
     let returned = runner.join().expect("runner thread joined cleanly");
     assert!(matches!(returned, CloseCause::PeerShutdown { reason: 1 }));
-}
-
-#[cfg(unix)]
-#[test]
-fn integration_negative_version_mismatch() {
-    let (mut hu, app_rx, runner) = spawn_runner_pair(
-        test_config(),
-        TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
-        "version-mismatch.test",
-    );
-
-    hu.send_control(
-        CONTROL_CHANNEL_ID,
-        false,
-        false,
-        &ControlMessage::VersionRequest { major: 2, minor: 0 },
-    );
-    let (msg, decoded) = hu.recv_control();
-    assert_eq!(msg.channel, CONTROL_CHANNEL_ID);
-    assert!(!msg.flags.encrypted);
-    assert_eq!(
-        decoded,
-        ControlMessage::VersionResponse {
-            major: 1,
-            minor: 0,
-            status: VersionStatus::Mismatch,
-        }
-    );
-
-    drop(hu);
-
-    let (_, cause) = wait_for_closed_event(&app_rx);
-    assert!(matches!(
-        cause,
-        CloseCause::VersionMismatch { major: 2, minor: 0 }
-    ));
-
-    let returned = runner.join().expect("runner joined");
-    assert!(matches!(
-        returned,
-        CloseCause::VersionMismatch { major: 2, minor: 0 }
-    ));
 }
 
 #[cfg(unix)]

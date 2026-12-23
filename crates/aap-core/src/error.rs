@@ -270,15 +270,6 @@ pub enum SessionError {
         id: u16,
     },
 
-    /// Head unit requested an unsupported AAP protocol version.
-    #[error("unsupported AAP protocol version {major}.{minor}")]
-    VersionMismatch {
-        /// Major version requested by the head unit.
-        major: u16,
-        /// Minor version requested by the head unit.
-        minor: u16,
-    },
-
     /// Failed to decode a message id, raw integer fields, or protobuf payload.
     #[error("message decode error{}: {detail}", FormatOptMsgId(*.id))]
     Decode {

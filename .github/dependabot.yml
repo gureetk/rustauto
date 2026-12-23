@@ -1,0 +1,22 @@
+# CI pins its actions and its Rust version, so nothing moves by itself.
+# Dependabot opens a pull request once a month when a pin is out of date.
+# It does not cover the versions in `tool:` lines in ci.yml (cargo-ndk and
+# cargo-fuzz); update those by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    # A hijacked release is usually caught within days, so skip brand-new ones.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # rust-toolchain.toml
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: monthly
