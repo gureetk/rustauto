@@ -130,6 +130,13 @@ to logcat as `media app check: …`.
   Playing sits on the track's blurred, dimmed art like the dashboard's
   music widgets, with white words and the accent Play/Pause. The blurred art
   is made once per track.
+- Pictures (`MediaArt`) come as bitmaps or as addresses the app gives, which
+  rustauto opens with its own permissions. So it refuses `file:` addresses
+  and anything of its own (`ArtSource`), and loads a web address only if the
+  media app has network access itself: on GrapheneOS, an app with Network
+  switched off gets its placeholder instead. A picture that fails to load is
+  tried again while it's on screen, after 5 seconds and then less and less
+  often, at most 2 minutes apart (`ArtRetry`).
 
 ## Logs
 
