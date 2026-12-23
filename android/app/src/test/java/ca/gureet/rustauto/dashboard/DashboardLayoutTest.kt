@@ -58,7 +58,7 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(96, 12, 280, 240), l.nav.bounds)
         assertEquals(PixelRect(104, 20, 264, 108), l.nav.turnCard)
         assertEquals(PixelRect(84, 264, 440, 216), l.clear)
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
     }
 
     @Test
@@ -111,7 +111,7 @@ class DashboardLayoutTest {
         assertNull(l.player)
         assertEquals(PixelRect(84, 0, 716, 480), l.map)
         // The rail keeps every button, so split screen is one tap away.
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
         // A wide map gets the wider card, and the clear area beside it.
         assertEquals(PixelRect(96, 12, 300, 240), l.nav.bounds)
         assertEquals(PixelRect(408, 0, 392, 480), l.clear)
@@ -215,7 +215,7 @@ class DashboardLayoutTest {
         assertInside(l.map, l.nav.bounds!!)
         assertInside(l.map, l.clear)
         assertFalse(overlaps(l.clear, l.nav.bounds!!))
-        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.EXIT), controls(l))
+        assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
         // The clock on the left, the apps centred, toggle and exit on the right.
         assertEquals(PixelRect(20, 676, 64, 72), l.clock)
         assertEquals(PixelRect(308, 684, 56, 56), l.railButtons.first().rect)
@@ -308,7 +308,7 @@ class DashboardLayoutTest {
         // 800x480 at 240 dpi is only 320 dp tall.
         val l = layout(dpi = 240, mode = DashboardMode.FULL)
         val buttons = l.railButtons
-        assertTrue(Control.EXIT in controls(l))
+        assertTrue(Control.APPS in controls(l))
         assertTrue(Control.TOGGLE in controls(l))
         buttons.forEach { assertInside(l.rail, it.rect) }
         for (a in buttons) for (b in buttons) if (a !== b) assertFalse(overlaps(a.rect, b.rect))
@@ -318,9 +318,9 @@ class DashboardLayoutTest {
     @Test
     fun hitTestFindsButtonsWithSomeSlop() {
         val l = layout()
-        val exit = l.railButtons.first { it.control == Control.EXIT }.rect
-        assertEquals(Control.EXIT, l.hitTest(exit.left + 5, exit.top + 5, withPlayer = true))
-        assertEquals(Control.EXIT, l.hitTest(exit.left - 6, exit.top + 5, withPlayer = true))
+        val exit = l.railButtons.first { it.control == Control.APPS }.rect
+        assertEquals(Control.APPS, l.hitTest(exit.left + 5, exit.top + 5, withPlayer = true))
+        assertEquals(Control.APPS, l.hitTest(exit.left - 6, exit.top + 5, withPlayer = true))
         assertNull(l.hitTest(exit.left - 20, exit.top + 5, withPlayer = true))
 
         val play = l.player!!.playPause

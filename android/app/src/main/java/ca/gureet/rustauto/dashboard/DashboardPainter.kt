@@ -66,6 +66,8 @@ data class DashboardFrame(
     val pressed: Control?,
     /** The media app is full screen: only the rail is painted, with the music button lit. */
     val mediaOpen: Boolean = false,
+    /** The app launcher is open: only the rail is painted, with the apps button lit. */
+    val launcherOpen: Boolean = false,
     /** Conversations with unread messages, shown on the rail's messages button (Milestone 6). */
     val unread: Int = 0,
     /** The message panel is open: the messages button is lit. */
@@ -212,7 +214,7 @@ class DashboardPainter : CanvasLayer.Painter {
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
-        if (f.mediaOpen) {
+        if (f.mediaOpen || f.launcherOpen) {
             drawRail(canvas, f)
             return
         }
@@ -258,6 +260,7 @@ class DashboardPainter : CanvasLayer.Painter {
             val cy = area.centerY()
             val cell = min(area.width(), area.height()) / 2f
             val active = when {
+                f.launcherOpen -> hit.control == Control.APPS
                 f.messagesOpen -> hit.control == Control.MESSAGES
                 f.mediaOpen -> hit.control == Control.MUSIC
                 else -> hit.control == Control.MAPS && layout.mode == DashboardMode.FULL
@@ -277,9 +280,10 @@ class DashboardPainter : CanvasLayer.Painter {
                 Control.MESSAGES -> drawAppIcon(canvas, f.icons.messages, Icon.MESSAGES, cx, cy, appIcon, theme, active)
                 // The music screen is full screen too, so the toggle leads back to split screen.
                 Control.TOGGLE -> {
-                    val icon = if (f.mediaOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                    val icon = if (f.mediaOpen || f.launcherOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                     drawIcon(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
                 }
+                Control.APPS -> drawIcon(canvas, Icon.APPS, cx, cy, layout.px(26f), theme.onSurface)
                 Control.EXIT -> drawIcon(canvas, Icon.EXIT, cx, cy, layout.px(26f), theme.onSurface)
                 Control.PREVIOUS, Control.PLAY_PAUSE, Control.NEXT, Control.OPEN_PLAYER, Control.END_NAVIGATION -> continue
             }
@@ -627,6 +631,11 @@ class DashboardPainter : CanvasLayer.Painter {
         EXPAND("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5", filled = false),
         SPLIT("M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V7a2 2 0 0 1 2 -2zM15 5v14", filled = false),
         EXIT("M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4M15 8l4 4-4 4M19 12H9", filled = false),
+        APPS(
+            "M4 4h4v4H4zM10 4h4v4h-4zM16 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4zM16 10h4v4h-4z" +
+                "M4 16h4v4H4zM10 16h4v4h-4zM16 16h4v4h-4z",
+            filled = true,
+        ),
         MESSAGES("M5 4.5h14a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-8.5L5 21v-3.5a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z", filled = true),
         PLAY("M8 5.5v13l11-6.5z", filled = true),
         PAUSE("M7 5h4v14H7zM13 5h4v14h-4z", filled = true),
