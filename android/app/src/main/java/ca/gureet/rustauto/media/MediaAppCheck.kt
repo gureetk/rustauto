@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 
 /**
  * Checks, on the phone, whether each media app lets rustauto browse it:
@@ -40,7 +41,7 @@ class MediaAppCheck(private val context: Context) {
         val search: Boolean = false,
     ) {
         /** One line for logcat. */
-        fun describe(): String = "${app.packageName}: ${outcome.name.lowercase()}" +
+        fun describe(): String = "${LogNames.app(app.packageName)}: ${outcome.name.lowercase()}" +
             (if (outcome == Outcome.WORKS) ", $items items at the root" + (if (tabs > 0) " ($tabs tabs)" else "") else "") +
             (if (search) ", search" else "")
     }
@@ -121,7 +122,7 @@ class MediaAppCheck(private val context: Context) {
         try {
             browser = MediaBrowser(context, app.component, callback, hints).also { it.connect() }
         } catch (e: RuntimeException) {
-            Log.w(TAG, "media app check: couldn't bind ${app.packageName}", e)
+            Log.w(TAG, "media app check: couldn't bind ${LogNames.app(app.packageName)}", e)
             finish(Result(app, Outcome.REFUSED))
         }
     }

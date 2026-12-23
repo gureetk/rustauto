@@ -18,7 +18,8 @@ import java.time.format.DateTimeFormatter
  * logged, so a whole drive survives. [saveSessionLog] also copies the buffer
  * (with the system's own lines) each time a session ends, keeping the last
  * [MAX_SAVED] copies, and [buildExport] puts the drive log, those copies and
- * the current buffer into one text file for the share sheet.
+ * the current buffer into one text file for the share sheet, without the
+ * names of the phone's apps ([LogNames]).
  */
 object LogExport {
     private const val TAG = "rustauto"
@@ -59,19 +60,22 @@ object LogExport {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
             }.getOrNull()
             out.write("rustauto $version, Android ${android.os.Build.VERSION.RELEASE}\n")
-            out.write("Last error: ${SessionStatusStore.snapshot().lastError ?: "none"}\n\n")
+            // Lines from Android itself, and errors, can name the apps rustauto connects to.
+            val names = privatePackages(context)
+            fun writeHidden(lines: Sequence<String>) = lines.forEach { out.write(LogNames.hide(it, names) + "\n") }
+            writeHidden(sequenceOf("Last error: ${SessionStatusStore.snapshot().lastError ?: "none"}", ""))
             DriveLog.flush()
             for (log in DriveLog.files(context)) {
                 out.write("\n##### ${log.name} (rustauto's own lines, oldest first)\n")
-                log.bufferedReader().use { it.copyTo(out) }
+                log.useLines { writeHidden(it) }
             }
             val saved = File(context.filesDir, SAVED_DIR).listFiles()?.sortedBy { it.name }.orEmpty()
             for (log in saved) {
                 out.write("\n##### ${log.name}\n")
-                log.bufferedReader().use { it.copyTo(out) }
+                log.useLines { writeHidden(it) }
             }
             out.write("\n##### Current log\n")
-            out.write(readLogcat())
+            writeHidden(readLogcat().lineSequence())
         }
         file
     } catch (err: Throwable) {
@@ -90,6 +94,12 @@ object LogExport {
         }
         return Intent.createChooser(send, null)
     }
+
+    /** The installed apps rustauto can see, which are the ones a line could name. */
+    private fun privatePackages(context: Context): Set<String> =
+        context.packageManager.getInstalledApplications(0)
+            .map { it.packageName }
+            .filterTo(HashSet()) { LogNames.isPrivate(it, context.packageName) }
 
     private fun readLogcat(): String {
         val process = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", MAX_LINES)

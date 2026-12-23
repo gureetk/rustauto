@@ -19,6 +19,7 @@ import android.support.v4.media.MediaBrowserCompat
 import android.support.v4.media.MediaDescriptionCompat
 import android.util.Log
 import android.view.KeyEvent
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.mediascreen.ArtKey
 import ca.gureet.rustauto.mediascreen.BrowseItem
 import ca.gureet.rustauto.mediascreen.Connection
@@ -87,7 +88,7 @@ class MediaBrowserHost(
 
     private val connectTimeout = Runnable {
         if (connection == Connection.CONNECTING) {
-            Log.w(TAG, "media app ${app.packageName}: no answer in ${CONNECT_TIMEOUT_MS / 1000} s")
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: no answer in ${CONNECT_TIMEOUT_MS / 1000} s")
             connection = Connection.FAILED
             browser?.disconnect()
             browser = null
@@ -112,7 +113,7 @@ class MediaBrowserHost(
             connection = Connection.CONNECTED
             Log.i(
                 TAG,
-                "media app ${app.packageName}: connected, root \"${rootId.take(40)}\"" +
+                "media ${LogNames.app(app.packageName)}: connected" +
                     (if (searchSupported) ", search" else "") +
                     ", styles ${rootStyle.browsable.name.lowercase()}/${rootStyle.playable.name.lowercase()}",
             )
@@ -124,7 +125,7 @@ class MediaBrowserHost(
         override fun onConnectionFailed() {
             if (released) return
             main.removeCallbacks(connectTimeout)
-            Log.i(TAG, "media app ${app.packageName}: refused rustauto (it only lets some apps browse it)")
+            Log.i(TAG, "media ${LogNames.app(app.packageName)}: refused rustauto (it only lets some apps browse it)")
             connection = Connection.REFUSED
             browser = null
             findSession()
@@ -133,7 +134,7 @@ class MediaBrowserHost(
 
         override fun onConnectionSuspended() {
             if (released) return
-            Log.w(TAG, "media app ${app.packageName}: service went away")
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: service went away")
             connection = Connection.FAILED
             browser = null
             subscribed.clear()
@@ -150,18 +151,18 @@ class MediaBrowserHost(
             children[parentId] = NodeContent.Loaded(converted)
             if (parentId == root && converted.isEmpty() && connection == Connection.CONNECTED) {
                 // Google's sample validator lets unknown callers in with an empty root.
-                Log.i(TAG, "media app ${app.packageName}: connected but its tree is empty")
+                Log.i(TAG, "media ${LogNames.app(app.packageName)}: connected but its tree is empty")
                 connection = Connection.EMPTY
             } else if (parentId == root && connection == Connection.EMPTY && converted.isNotEmpty()) {
                 connection = Connection.CONNECTED
             }
-            Log.i(TAG, "media app ${app.packageName}: ${converted.size} items")
+            Log.i(TAG, "media ${LogNames.app(app.packageName)}: ${converted.size} items")
             listener()
         }
 
         override fun onError(parentId: String) {
             if (released) return
-            Log.w(TAG, "media app ${app.packageName}: couldn't load a folder")
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: couldn't load a folder")
             children[parentId] = NodeContent.Failed("${app.label} couldn't load this")
             listener()
         }
@@ -199,7 +200,7 @@ class MediaBrowserHost(
             putInt(KEY_ROOT_CHILDREN_SUPPORTED_FLAGS, MediaBrowser.MediaItem.FLAG_BROWSABLE)
             putInt(KEY_MEDIA_ART_SIZE, MediaArt.LARGE_PX)
         }
-        Log.i(TAG, "media app ${app.packageName}: connecting to ${app.component.className}")
+        Log.i(TAG, "media ${LogNames.app(app.packageName)}: connecting")
         val created = MediaBrowserCompat(context, app.component, connectionCallback, hints)
         browser = created
         main.removeCallbacks(connectTimeout)
@@ -207,7 +208,7 @@ class MediaBrowserHost(
         try {
             created.connect()
         } catch (e: RuntimeException) {
-            Log.w(TAG, "media app ${app.packageName}: couldn't bind", e)
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: couldn't bind", e)
             main.removeCallbacks(connectTimeout)
             connection = Connection.FAILED
             browser = null
@@ -225,7 +226,7 @@ class MediaBrowserHost(
         try {
             b.subscribe(parentId, subscription)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "media app ${app.packageName}: subscribe failed", e)
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: subscribe failed", e)
             children[parentId] = NodeContent.Failed("${app.label} couldn't load this")
         }
         // An app that never answers shouldn't leave a spinner forever.
@@ -244,7 +245,7 @@ class MediaBrowserHost(
         try {
             browser?.unsubscribe(parentId)
         } catch (e: RuntimeException) {
-            Log.w(TAG, "media app ${app.packageName}: unsubscribe failed", e)
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: unsubscribe failed", e)
         }
         children.remove(parentId)
     }
@@ -259,7 +260,7 @@ class MediaBrowserHost(
                 override fun onSearchResult(query: String, extras: Bundle?, items: List<MediaBrowserCompat.MediaItem>) {
                     if (released || token != searchToken) return
                     searchResults = NodeContent.Loaded(items.mapNotNull { toItem(it, rootStyle) })
-                    Log.i(TAG, "media app ${app.packageName}: ${items.size} search results")
+                    Log.i(TAG, "media ${LogNames.app(app.packageName)}: ${items.size} search results")
                     listener()
                 }
 
@@ -270,7 +271,7 @@ class MediaBrowserHost(
                 }
             })
         } catch (e: RuntimeException) {
-            Log.w(TAG, "media app ${app.packageName}: search failed", e)
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: search failed", e)
             searchResults = NodeContent.Failed("${app.label} couldn't search")
         }
         listener()
@@ -285,7 +286,7 @@ class MediaBrowserHost(
     fun play(item: BrowseItem) {
         val c = controller
         if (c == null) {
-            Log.w(TAG, "media app ${app.packageName}: no session to play an item")
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: no session to play an item")
             return
         }
         c.transportControls.playFromMediaId(item.id, Bundle())
@@ -359,7 +360,7 @@ class MediaBrowserHost(
                 intent.send()
             }
         } catch (e: Exception) {
-            Log.w(TAG, "media app ${app.packageName}: couldn't run its error fix", e)
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: couldn't run its error fix", e)
         }
     }
 
@@ -379,7 +380,7 @@ class MediaBrowserHost(
             return false
         }
         val found = sessions.firstOrNull { it.packageName == app.packageName } ?: return false
-        Log.i(TAG, "media app ${app.packageName}: following its active session")
+        Log.i(TAG, "media ${LogNames.app(app.packageName)}: following its active session")
         useController(found)
         return true
     }
@@ -391,7 +392,7 @@ class MediaBrowserHost(
         try {
             browser?.disconnect()
         } catch (e: RuntimeException) {
-            Log.w(TAG, "media app ${app.packageName}: disconnect failed", e)
+            Log.w(TAG, "media ${LogNames.app(app.packageName)}: disconnect failed", e)
         }
         browser = null
     }
@@ -496,7 +497,7 @@ class MediaBrowserHost(
     private fun controllerFor(b: MediaBrowserCompat): MediaController? = try {
         (b.sessionToken.token as? MediaSession.Token)?.let { MediaController(context, it) }
     } catch (e: RuntimeException) {
-        Log.w(TAG, "media app ${app.packageName}: no usable session token", e)
+        Log.w(TAG, "media ${LogNames.app(app.packageName)}: no usable session token", e)
         null
     }
 
@@ -544,7 +545,7 @@ class MediaBrowserHost(
 
     /** Sends a media key to the app's media button receiver, pressed and released. */
     private fun sendMediaButton(keyCode: Int) {
-        Log.i(TAG, "media app ${app.packageName}: sending media button $keyCode")
+        Log.i(TAG, "media ${LogNames.app(app.packageName)}: sending media button $keyCode")
         for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
             val intent = Intent(Intent.ACTION_MEDIA_BUTTON)
                 .setPackage(app.packageName)
@@ -552,7 +553,7 @@ class MediaBrowserHost(
             try {
                 context.sendBroadcast(intent)
             } catch (e: RuntimeException) {
-                Log.w(TAG, "media app ${app.packageName}: media button failed", e)
+                Log.w(TAG, "media ${LogNames.app(app.packageName)}: media button failed", e)
             }
         }
     }

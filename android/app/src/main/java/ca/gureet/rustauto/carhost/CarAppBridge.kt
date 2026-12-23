@@ -34,6 +34,7 @@ import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.Trip
 import androidx.car.app.serialization.Bundleable
 import androidx.car.app.versioning.CarAppApiLevels
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.overlay.NavDisplay
@@ -198,7 +199,7 @@ class CarAppBridge(
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             if (stopped) return
-            log("bound to ${name.flattenToShortString()}")
+            log("bound to ${LogNames.component(name)}")
             val conn = Connection(ICarApp.Stub.asInterface(service))
             connection = conn
             guarded("getAppInfo") { requestAppInfo(conn) }
@@ -236,7 +237,7 @@ class CarAppBridge(
     }
 
     fun start() {
-        log("hosting ${target.flattenToShortString()} as ${context.packageName}, host API level ${CarAppApiLevels.getLatest()}")
+        log("hosting ${LogNames.component(target)} as ${context.packageName}, host API level ${CarAppApiLevels.getLatest()}")
         listener.onStatus("Starting ${label()}…", false)
         bind()
     }
@@ -572,10 +573,10 @@ class CarAppBridge(
                 null
             }
         }
-        val line = display?.summary() ?: "hidden"
+        val line = display?.stage() ?: "none"
         if (line != lastNavigationLog) {
             lastNavigationLog = line
-            log("turn card: ${display?.describe() ?: "hidden"}")
+            log("guidance: $line")
         }
         listener.onNavigation(display)
     }

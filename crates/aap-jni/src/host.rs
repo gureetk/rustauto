@@ -605,14 +605,12 @@ fn dispatch_session_event<E: HostEvents>(
             );
         }
         SessionEvent::HeadUnit(info) => {
+            // Not its name, model or maker: the logs get shared, and they say
+            // what the driver's car is. The app shows them on the phone.
             tracing::info!(
-                name = %info.name,
-                model = %info.model,
-                manufacturer = %info.manufacturer,
                 channels = info.channels.len(),
-                "head unit discovered: '{}' ({})",
-                info.name,
-                info.model
+                "head unit discovered: {} channels",
+                info.channels.len()
             );
             let touch = info.touch_screen();
             match touch {

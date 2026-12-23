@@ -204,8 +204,9 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
         null
     }
 
-    /** A URI for the log without its query, which can carry tokens. */
-    private fun describe(value: String): String = value.substringBefore('?').take(120)
+    /** What kind of address a picture has, for the log. The rest can name the app, or what's playing. */
+    private fun describe(value: String): String =
+        "a picture (${value.removePrefix(LARGE).substringBefore(':', "no scheme")})"
 
     companion object {
         private const val TAG = "rustauto"

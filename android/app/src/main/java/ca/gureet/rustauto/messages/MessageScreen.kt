@@ -8,6 +8,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.text.format.DateFormat
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.PlayerPosition
@@ -212,7 +213,7 @@ class MessageScreen(
     override fun onPosted(sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?) {
         if (!started) return
         if (sbn.packageName in MessageSettings.mutedApps(context)) {
-            Log.i(TAG, "messages: ${sbn.packageName} is turned off in the settings")
+            Log.i(TAG, "messages: ${LogNames.app(sbn.packageName)} is turned off in the settings")
             if (reads.remove(sbn.key) != null) onRemoved(sbn.key)
             return
         }
@@ -221,7 +222,7 @@ class MessageScreen(
         reads[c.key] = read
         val fresh = inbox.update(c)
         if (open?.conversation?.key == c.key && view !is MessageView.Sending) open = read
-        Log.i(TAG, "messages: ${if (fresh) "new message" else "update"} from ${c.appLabel}, ${c.unread.size} unread")
+        Log.i(TAG, "messages: ${if (fresh) "new message" else "update"} from ${LogNames.app(c.packageName)}, ${c.unread.size} unread")
         if (!fresh) {
             relayoutPanel()
             onChanged(false)
@@ -363,7 +364,7 @@ class MessageScreen(
     fun openApp(packageName: String, label: String) {
         val list = MessageView.Inbox(packageName, label)
         val rows = rows(list)
-        Log.i(TAG, "messages: $label from the launcher, ${rows.size} conversations, ${rows.count { inbox.isUnread(it.key) }} unread")
+        Log.i(TAG, "messages: ${LogNames.app(packageName)} from the launcher, ${rows.size} conversations, ${rows.count { inbox.isUnread(it.key) }} unread")
         fromInbox = false
         show(list, null)
     }
@@ -372,7 +373,7 @@ class MessageScreen(
         val read = reads[key] ?: open?.takeIf { it.conversation.key == key } ?: return
         if (bannerKey != null) hideBannerQuietly()
         show(MessageView.Thread(key), read)
-        Log.i(TAG, "messages: opened a conversation from ${read.conversation.appLabel}")
+        Log.i(TAG, "messages: opened a conversation from ${LogNames.app(read.conversation.packageName)}")
         if (readNow) readAloud(key)
     }
 
@@ -439,7 +440,7 @@ class MessageScreen(
     private fun markRead(key: String) {
         val read = reads[key] ?: open?.takeIf { it.conversation.key == key }
         if (read != null && read.conversation.canMarkRead && !read.actions.markRead(context)) {
-            Log.w(TAG, "messages: ${read.conversation.appLabel} refused mark as read")
+            Log.w(TAG, "messages: ${LogNames.app(read.conversation.packageName)} refused mark as read")
         }
         inbox.markRead(key)
         onChanged(false)
@@ -465,11 +466,11 @@ class MessageScreen(
         val actions = reads[sending.key]?.actions ?: read.actions
         if (actions.sendReply(context, sending.text)) {
             sent = true
-            Log.i(TAG, "messages: reply sent to ${read.conversation.appLabel}")
+            Log.i(TAG, "messages: reply sent to ${LogNames.app(read.conversation.packageName)}")
             markRead(sending.key)
         } else {
             sendFailed = true
-            Log.w(TAG, "messages: ${read.conversation.appLabel} didn't take the reply")
+            Log.w(TAG, "messages: ${LogNames.app(read.conversation.packageName)} didn't take the reply")
         }
         render()
     }

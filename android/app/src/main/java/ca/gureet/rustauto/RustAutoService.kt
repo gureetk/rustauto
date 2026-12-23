@@ -342,13 +342,19 @@ class RustAutoService : Service() {
         updateNotification(if (waiting) getString(R.string.waiting_for_car_hint) else stateText)
     }
 
+    /** The chosen source, for the log. */
+    private fun describe(source: VideoSourceChoice): String = when (source) {
+        VideoSourceChoice.TestPattern -> "test pattern"
+        is VideoSourceChoice.CarApp -> LogNames.component(source.component)
+    }
+
     private fun newSession(usbConnection: Int?, waiting: Boolean = false): ActiveSession {
         val sessionId = nextSessionId.getAndIncrement()
         val handle = SessionHandle()
         val encoder = createEncoder(sessionId, handle)
         val source = HostSettings.load(this)
         val callReturn = CallReturn(CallCenter.current?.state)
-        Log.i(TAG, "Car screen source: $source")
+        Log.i(TAG, "Car screen source: ${describe(source)}")
         val scene = Scene.create(
             context = this,
             choice = source,
