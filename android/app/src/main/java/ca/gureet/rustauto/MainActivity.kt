@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
         SessionStatusStore.addListener(statusListener)
         txtNavApp.text = when (val choice = HostSettings.load(this)) {
             VideoSourceChoice.TestPattern -> getString(R.string.host_settings_test_pattern)
+            VideoSourceChoice.NoMapApp -> getString(R.string.no_map_app)
             is VideoSourceChoice.CarApp -> "${choice.label} (${choice.component.packageName})"
         }
     }

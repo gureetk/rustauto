@@ -80,7 +80,13 @@ GL map (confirmed on the DHU, 2026-12-16; `adb logcat -s VelaCar` shows
   handed to the app before the encoder's GL thread exists, and it survives
   encoder restarts on focus changes.
 - A status card layer sits on top until the app's first frame, and comes
-  back with the reason if the app refuses rustauto, stops or crashes.
+  back with the reason if the app refuses rustauto, stops or crashes, or if
+  it hasn't sent its first template 20 seconds after binding (it may hang
+  without crashing). An app that answers later than that carries on.
+- With no navigation app installed, the card stays and says to install one;
+  the rail, music, messages, phone and launcher work as usual, and an app
+  installed since can be opened from the launcher. The colour-bar test
+  pattern only shows in a debug build with it picked in the settings.
 - If the app's process dies, Android restarts it (the binding uses
   `BIND_AUTO_CREATE`) and the bridge runs the handshake again with the same
   surface.

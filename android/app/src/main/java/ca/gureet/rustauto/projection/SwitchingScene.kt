@@ -21,7 +21,8 @@ import ca.gureet.rustauto.compositor.VideoGeometry
  */
 class SwitchingScene(
     private val context: Context,
-    first: VideoSourceChoice.CarApp,
+    /** The car app to start with; null when no navigation app is installed. */
+    first: VideoSourceChoice.CarApp?,
     private val layers: LayerStack,
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
@@ -38,7 +39,7 @@ class SwitchingScene(
     private var touchScreen: Pair<Int, Int>? = null
     private var carNight: Boolean? = null
 
-    private fun create(app: VideoSourceChoice.CarApp) = CarAppScene(
+    private fun create(app: VideoSourceChoice.CarApp?) = CarAppScene(
         context,
         app,
         layers,

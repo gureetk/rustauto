@@ -77,6 +77,7 @@ class RustAutoService : Service() {
         /** What the phone UI says the car screen shows before video starts. */
         fun initialCarAppStatus(context: Context): String = when (source) {
             VideoSourceChoice.TestPattern -> context.getString(R.string.host_settings_test_pattern)
+            VideoSourceChoice.NoMapApp -> context.getString(R.string.status_no_map_app)
             is VideoSourceChoice.CarApp -> context.getString(R.string.status_app_waiting, source.label)
         }
     }
@@ -356,6 +357,7 @@ class RustAutoService : Service() {
     /** The chosen source, for the log. */
     private fun describe(source: VideoSourceChoice): String = when (source) {
         VideoSourceChoice.TestPattern -> "test pattern"
+        VideoSourceChoice.NoMapApp -> "no navigation app"
         is VideoSourceChoice.CarApp -> LogNames.component(source.component)
     }
 

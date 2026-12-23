@@ -3,6 +3,7 @@ package ca.gureet.rustauto.carhost
 import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.VideoTuning
 import ca.gureet.rustauto.dashboard.DashboardMode
@@ -13,8 +14,11 @@ import ca.gureet.rustauto.theme.ThemeChoice
 
 /** What the car screen shows during a session. */
 sealed interface VideoSourceChoice {
-    /** The Milestone 1 colour-bar test pattern; no car app. */
+    /** The Milestone 1 colour-bar test pattern, in debug builds; no car app. */
     data object TestPattern : VideoSourceChoice
+
+    /** No navigation app is installed: the usual screen, with a note where the map goes. */
+    data object NoMapApp : VideoSourceChoice
 
     /** A car app's own surface (its map, for a navigation app). */
     data class CarApp(val component: ComponentName, val label: String) : VideoSourceChoice
@@ -27,7 +31,7 @@ sealed interface VideoSourceChoice {
  * the media app last opened full screen.
  *
  * With no navigation app saved, the first installed one is used (Vela Maps if
- * it's there), and the test pattern if there are none.
+ * it's there), and [VideoSourceChoice.NoMapApp] if there are none.
  */
 object HostSettings {
     private const val PREFS = "host_settings"
@@ -63,16 +67,22 @@ object HostSettings {
 
     fun load(context: Context): VideoSourceChoice {
         val saved = prefs(context).getString(KEY_SOURCE, null)
-        if (saved == TEST_PATTERN) return VideoSourceChoice.TestPattern
+        if (saved == TEST_PATTERN && testPatternOffered(context)) return VideoSourceChoice.TestPattern
         val apps = CarApps.installed(context)
         val wanted = saved?.let { ComponentName.unflattenFromString(it) }
         val app = apps.firstOrNull { it.component == wanted } ?: apps.firstOrNull { it.isNavigation }
-        return app?.let { VideoSourceChoice.CarApp(it.component, it.label) } ?: VideoSourceChoice.TestPattern
+        return app?.let { VideoSourceChoice.CarApp(it.component, it.label) } ?: VideoSourceChoice.NoMapApp
     }
+
+    /** The test pattern is a debugging tool, so only debug builds have it. */
+    fun testPatternOffered(context: Context): Boolean =
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
 
     fun save(context: Context, choice: VideoSourceChoice) {
         val value = when (choice) {
             VideoSourceChoice.TestPattern -> TEST_PATTERN
+            // Nothing picked: the first navigation app installed is used.
+            VideoSourceChoice.NoMapApp -> null
             is VideoSourceChoice.CarApp -> choice.component.flattenToString()
         }
         prefs(context).edit().putString(KEY_SOURCE, value).apply()
