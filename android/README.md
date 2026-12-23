@@ -456,7 +456,7 @@ Background in
   and otherwise every 60 s, `KEY_LATENCY = 1` on API 30+, `KEY_PRIORITY = 0`),
   paced before the encoder: by the head unit's `max_unacked` credit window
   (`VideoPacer`), and by the frame rate limit and the changes in the picture
-  (`FrameSchedule`, set by `VideoTuning` in the Video debugging settings).
+  (`FrameSchedule`, set by `VideoTuning` in **Test drive settings**).
   Each frame is composed by the GL compositor.
 - `compositor/`: EGL + GLES2 compositor that draws a z-ordered `LayerStack`
   into the encoder's input surface, on the encoder's draw thread. Layers are
