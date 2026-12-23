@@ -44,6 +44,7 @@ import ca.gureet.rustauto.overlay.OverlayParts
 import ca.gureet.rustauto.phone.CallCenter
 import ca.gureet.rustauto.phone.PhonePainter
 import ca.gureet.rustauto.phone.PhoneScreen
+import ca.gureet.rustauto.template.ButtonRules
 import ca.gureet.rustauto.template.CarScreen
 import ca.gureet.rustauto.template.Finger
 import ca.gureet.rustauto.template.MapGesture
@@ -201,6 +202,7 @@ class CarAppScene(
         perform = { tap -> bridge?.perform(tap) },
         onScreenChanged = { relayout() },
         appName = app?.label,
+        rules = ButtonRules.of(app?.component?.packageName),
     )
     private val mediaPainter = MediaPainter()
     private val mediaScreen = MediaScreen(context, mediaPainter)

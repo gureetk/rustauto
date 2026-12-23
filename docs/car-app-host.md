@@ -414,6 +414,10 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     Settings, map only) are one pill in the top-right corner. Vela drops
     Search's title on a small map, so an untitled button is also taken for
     Search when its icon resource's name says so (`AppImage.name`).
+  - The Car App Library doesn't say which button is Search or End, so
+    rustauto recognises them by how they look, with rules kept per app in
+    `ButtonRules`. Only Vela has any; another app's Search and End are drawn
+    as ordinary buttons with the rest.
   - Lists without a search box, message or keyboard (Vela's Saved and
     Settings) are drawn as that card beside the map rather than full screen.
   - Full screen (search, messages, panes, grids): a panel card over
