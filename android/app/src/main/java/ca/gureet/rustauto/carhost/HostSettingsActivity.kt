@@ -134,12 +134,14 @@ class HostSettingsActivity : AppCompatActivity() {
             }
             addOption(VideoSourceChoice.CarApp(app.component, app.label), app.label, subtitle, app.isNavigation)
         }
-        addOption(
-            VideoSourceChoice.TestPattern,
-            getString(R.string.host_settings_test_pattern),
-            getString(R.string.host_settings_test_pattern_hint),
-            enabled = true,
-        )
+        if (HostSettings.testPatternOffered(this)) {
+            addOption(
+                VideoSourceChoice.TestPattern,
+                getString(R.string.host_settings_test_pattern),
+                getString(R.string.host_settings_test_pattern_hint),
+                enabled = true,
+            )
+        }
     }
 
     private fun addThemeSection(content: LinearLayout) {

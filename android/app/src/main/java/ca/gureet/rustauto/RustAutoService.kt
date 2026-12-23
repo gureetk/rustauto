@@ -78,6 +78,7 @@ class RustAutoService : Service() {
         val initialCarAppStatus: String
             get() = when (source) {
                 VideoSourceChoice.TestPattern -> "Test pattern"
+                VideoSourceChoice.NoMapApp -> "No navigation app installed"
                 is VideoSourceChoice.CarApp -> "${source.label}: waiting for the head unit"
             }
     }
@@ -345,6 +346,7 @@ class RustAutoService : Service() {
     /** The chosen source, for the log. */
     private fun describe(source: VideoSourceChoice): String = when (source) {
         VideoSourceChoice.TestPattern -> "test pattern"
+        VideoSourceChoice.NoMapApp -> "no navigation app"
         is VideoSourceChoice.CarApp -> LogNames.component(source.component)
     }
 
