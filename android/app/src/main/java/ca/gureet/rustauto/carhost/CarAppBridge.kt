@@ -64,7 +64,9 @@ import kotlin.math.min
  * which calls the template's listeners in the app, as Android Auto does.
  *
  * If the app's process dies, Android restarts it (the binding uses
- * `BIND_AUTO_CREATE`) and the bridge runs the handshake again.
+ * `BIND_AUTO_CREATE`) and the bridge runs the handshake again. An app that
+ * hasn't sent its first template [START_TIMEOUT_MS] after binding is
+ * reported as not answering; if it answers later after all, it carries on.
  *
  * Not here yet: touch on the map, and more than one app at a time.
  *
@@ -105,6 +107,13 @@ class CarAppBridge(
     private var bound = false
     private var stopped = false
     private var rebinds = 0
+
+    /** The app hasn't started in time: it may hang without its process dying, which Android wouldn't report. */
+    private val startTimeout = Runnable {
+        if (stopped) return@Runnable
+        log("no first template in ${START_TIMEOUT_MS / 1000} s, ${if (connection == null) "not bound" else "bound"}")
+        listener.onStatus("${label()} isn't answering. Force stop it on the phone to restart it.", true)
+    }
 
     // Per connection; reset when the app's process goes away.
     private var connection: Connection? = null
@@ -212,6 +221,7 @@ class CarAppBridge(
             listener.onNavigation(null)
             listener.onScreen(null)
             listener.onStatus("${label()} stopped, restarting it…", true)
+            watchStart()
         }
 
         override fun onBindingDied(name: ComponentName) {
@@ -232,6 +242,9 @@ class CarAppBridge(
 
         override fun onNullBinding(name: ComponentName) {
             log("the app returned no binder from onBind")
+            main.removeCallbacks(startTimeout)
+            // Android keeps even a refused connection until it's unbound.
+            unbind()
             listener.onStatus("${label()} refused to connect", true)
         }
     }
@@ -323,6 +336,7 @@ class CarAppBridge(
             return
         }
         stopped = true
+        main.removeCallbacks(startTimeout)
         val conn = connection
         connection = null
         var finished = false
@@ -363,19 +377,31 @@ class CarAppBridge(
 
     private fun bind() {
         val intent = Intent(CarApps.ACTION_CAR_APP_SERVICE).setComponent(target)
-        bound = try {
+        val accepted = try {
             context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         } catch (e: SecurityException) {
             log("bindService threw $e")
             false
         }
-        if (!bound) {
+        bound = true
+        if (accepted) {
+            watchStart()
+        } else {
             log("bindService returned false")
+            // Android keeps the connection even when it refuses to bind.
+            unbind()
             listener.onStatus("Can't reach ${label()}. Is it still installed?", true)
         }
     }
 
+    /** Gives the app [START_TIMEOUT_MS] from now to send its first template. */
+    private fun watchStart() {
+        main.removeCallbacks(startTimeout)
+        main.postDelayed(startTimeout, START_TIMEOUT_MS)
+    }
+
     private fun unbind() {
+        main.removeCallbacks(startTimeout)
         if (bound) runCatching { context.unbindService(serviceConnection) }
         bound = false
     }
@@ -465,6 +491,7 @@ class CarAppBridge(
         val manager = conn.appManager ?: return
         manager.getTemplate(
             done(conn, "getTemplate") { result ->
+                main.removeCallbacks(startTimeout)
                 val wrapper = result as? TemplateWrapper
                 val template = wrapper?.template
                 val name = template?.javaClass?.simpleName ?: result?.javaClass?.simpleName
@@ -676,6 +703,8 @@ class CarAppBridge(
 
     private fun fail(logLine: String, status: String) {
         log("FAIL: $logLine")
+        // This says more than the timeout would.
+        main.removeCallbacks(startTimeout)
         listener.onStatus(status, true)
     }
 
@@ -706,7 +735,10 @@ class CarAppBridge(
             val failure = runCatching { failureResponse?.get() as? FailureResponse }.getOrNull()
             val trace = failure?.stackTrace?.lineSequence()?.take(4)?.joinToString("\n    ")
             log("FAIL: $step was rejected by the app:\n    ${trace ?: "no details"}")
-            if (rejection != null) listener.onStatus(rejection, true)
+            if (rejection != null) {
+                main.removeCallbacks(startTimeout)
+                listener.onStatus(rejection, true)
+            }
         }
     }
 
@@ -731,6 +763,9 @@ class CarAppBridge(
 
         /** How long [stop] waits for the app to let go of its surface. */
         const val SURFACE_RELEASE_TIMEOUT_MS = 500L
+
+        /** How long the app gets from binding to its first template. Starting cold takes a few seconds. */
+        const val START_TIMEOUT_MS = 20_000L
 
         /** `CarToast.LENGTH_LONG`. */
         private const val TOAST_LONG = 1

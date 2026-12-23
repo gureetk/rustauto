@@ -182,7 +182,7 @@ streams the map it draws to the head unit. Background in
 1. Install Vela Maps (`app.vela`) and open it once on the phone so it has its
    permissions and map data.
 2. In rustauto, tap **Car screen settings** and pick it under **Navigation
-   app** (Vela Maps is the default when it's installed). **Test pattern** brings back the colour bars.
+   app** (Vela Maps is the default when it's installed). **Test pattern** (debug builds only) brings back the colour bars.
    The choice applies from the next session.
 3. Start desk mode and the DHU as above. **Car screen** shows the app's
    progress; the DHU shows a status card until the app's first frame, then

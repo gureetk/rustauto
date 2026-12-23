@@ -123,7 +123,7 @@ class AppLauncher(
      * Opens the grid, growing out of [from] (the rail's apps button); reads
      * the package manager for the apps installed now.
      */
-    fun open(carApp: ComponentName, mediaApp: String?, from: PixelRect?) {
+    fun open(carApp: ComponentName?, mediaApp: String?, from: PixelRect?) {
         isOpen = true
         currentCarApp = carApp
         currentMedia = mediaApp
