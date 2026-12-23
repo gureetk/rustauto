@@ -504,7 +504,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
                 ..HostConfig::default()
             };
 
-            match SessionHost::start_tcp_with_hook(
+            match SessionHost::start_tcp(
                 port_u16,
                 identities,
                 config,
@@ -627,7 +627,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                     tracing::error!("nativeStartUsb called before nativeOpenUsb");
                     return Ok(0);
                 };
-                match SessionHost::start_usb_with_hook(
+                match SessionHost::start_usb(
                     link,
                     identities,
                     config,
@@ -724,10 +724,10 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSubmitVideo<'caller>(
             let is_codec_config: bool = codec_config;
 
             // SAFETY: Caller guarantees `handle` is live and not concurrently
-            // freed by `nativeRelease`. `SessionHost::submit_video_bytes` takes
+            // freed by `nativeRelease`. `SessionHost::submit_video` takes
             // `&self` and is thread-safe.
             let host = unsafe { &*ptr };
-            match host.submit_video_bytes(data, timestamp_us, is_codec_config) {
+            match host.submit_video(data, timestamp_us, is_codec_config) {
                 Ok(()) => Ok(SUBMIT_OK),
                 Err(_) => Ok(SUBMIT_ERR_CLOSED),
             }

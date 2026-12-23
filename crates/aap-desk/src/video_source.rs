@@ -1,7 +1,7 @@
 //! Paced H.264 video producer thread and live video statistics for `aap-desk`.
 //!
 //! Feeds a parsed Annex B clip ([`crate::annexb::ParsedStream`]) into a running
-//! session via [`aap_core::runner::CommandSender`]:
+//! session via [`aap_core::events::EventSender`]:
 //! - Waits for `VideoStarted` / `KeyframeNeeded`, sends SPS+PPS codec config
 //!   (`codec_config: true`, which uses one credit like a frame), then streams
 //!   access units starting at the next IDR at the configured frame rate with
@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use aap_core::runner::CommandSender;
+use aap_core::events::EventSender;
 use aap_core::session::{SessionInput, VideoConfigInfo};
 
 use crate::annexb::ParsedStream;
@@ -158,18 +158,18 @@ impl VideoControl {
 }
 
 /// Spawns the background `"desk-video"` producer thread that streams `stream`
-/// into `cmd_tx` according to `control`.
+/// into `events` according to `control`.
 pub fn spawn_video_producer(
     stream: Arc<ParsedStream>,
     control: VideoControl,
-    cmd_tx: CommandSender,
+    events: EventSender,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("desk-video".to_owned())
-        .spawn(move || run_video_producer(&stream, &control, &cmd_tx))
+        .spawn(move || run_video_producer(&stream, &control, &events))
 }
 
-fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &CommandSender) {
+fn run_video_producer(stream: &ParsedStream, control: &VideoControl, events: &EventSender) {
     if stream.access_units.is_empty() {
         tracing::warn!("video producer started with empty access-unit list; exiting");
         return;
@@ -216,8 +216,8 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
                     let mut state = control.lock();
                     state.unprocessed_sends = state.unprocessed_sends.saturating_add(1);
                 }
-                if cmd_tx
-                    .send(SessionInput::VideoFrame {
+                if events
+                    .command(SessionInput::VideoFrame {
                         data: cc.clone(),
                         timestamp_us: 0,
                         codec_config: true,
@@ -277,8 +277,8 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
         let timestamp_us = u64::try_from(send_time.saturating_duration_since(epoch).as_micros())
             .unwrap_or(u64::MAX);
 
-        if cmd_tx
-            .send(SessionInput::VideoFrame {
+        if events
+            .command(SessionInput::VideoFrame {
                 data: au.data.clone(),
                 timestamp_us,
                 codec_config: false,
