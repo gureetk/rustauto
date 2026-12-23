@@ -30,6 +30,21 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    lint {
+        // Findings from before lint ran in CI are listed in the baseline, so
+        // only new ones fail the build. See README.md for how to update it.
+        baseline = file("lint-baseline.xml")
+        warningsAsErrors = true
+        // These go off when someone else publishes a release, which would
+        // break CI with no change here.
+        disable += setOf(
+            "AndroidGradlePluginVersion",
+            "GradleDependency",
+            "NewerVersionAvailable",
+            "OldTargetApi",
+        )
+    }
 }
 
 kotlin {
