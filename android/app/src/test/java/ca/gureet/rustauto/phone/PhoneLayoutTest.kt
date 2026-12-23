@@ -15,6 +15,15 @@ class PhoneLayoutTest {
         inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right && inner.bottom <= outer.bottom
 
     @Test
+    fun onlyRowsOnScreenAreVisible() {
+        val rowHeight = PhoneLayout.ROW_DP.toInt()
+        val l = PhoneLayout.compute(dhu, 1f, PhoneView.Browse(PhoneTab.CONTACTS), rows = 2000, scroll = 100 * rowHeight + 10)
+        assertEquals(100, l.visibleRows.first())
+        assertTrue(l.visibleRows.size <= l.list!!.height / rowHeight + 2)
+        assertEquals(emptyList<Int>(), PhoneLayout.compute(dhu, 1f, PhoneView.Browse(PhoneTab.CONTACTS), rows = 0, scroll = 0).visibleRows)
+    }
+
+    @Test
     fun tabsSplitTheTopAndListRowsScroll() {
         val l = PhoneLayout.compute(dhu, 1f, PhoneView.Browse(PhoneTab.RECENTS), rows = 20, scroll = 100)
         val tabs = l.hits.filter { it.target is PhoneTarget.Tab }
