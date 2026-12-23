@@ -136,6 +136,38 @@ class MediaLayoutTest {
     }
 
     @Test
+    fun aScrolledListIsTheWholeListCutToTheScreen() {
+        // Rows, category rows and both kinds of tile, in groups of 7.
+        val styles = listOf(ItemStyle.LIST, ItemStyle.GRID, ItemStyle.CATEGORY_LIST, ItemStyle.CATEGORY_GRID)
+        val items = (0 until 70).map { i -> item("$i", styles[i / 5 % 4], group = "Group ${i / 7}") }
+        val entries = (0 until 70).map { QueueEntry(it.toLong(), "Song $it", "", null) }
+        val models = listOf(
+            model(items = items, playback = playback()),
+            model(view = MediaView.QUEUE, playback = playback()).copy(queue = entries),
+            model(view = MediaView.APPS, apps = (0 until 70).map { MediaAppEntry("app$it", "App $it", null) }),
+        )
+        for (m in models) {
+            // Tall enough to show everything at once.
+            val whole = layout(m, area = dhu.copy(height = 100_000))
+            assertEquals(0, whole.maxScroll)
+            val top = layout(m)
+            assertTrue(top.maxScroll > 0)
+            for (scroll in (0..top.maxScroll step 37) + top.maxScroll) {
+                val l = layout(m.copy(scroll = scroll))
+                val content = l.content!!
+                val expected = whole.cells
+                    .map { it.copy(rect = it.rect.copy(top = it.rect.top - scroll)) }
+                    .filter { it.rect.bottom > content.top && it.rect.top < content.bottom }
+                assertEquals("${m.view} at $scroll", expected, l.cells)
+                assertEquals(scroll, l.scroll)
+            }
+            // Past either end: the same as at the end.
+            assertEquals(layout(m.copy(scroll = top.maxScroll)), layout(m.copy(scroll = 1_000_000)))
+            assertEquals(top, layout(m.copy(scroll = -1)))
+        }
+    }
+
+    @Test
     fun scrollingIsClampedAndMovesTheRows() {
         val top = layout(model(scroll = -50))
         assertEquals(0, top.scroll)
