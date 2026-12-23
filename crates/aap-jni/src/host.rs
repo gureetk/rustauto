@@ -752,14 +752,20 @@ fn dispatch_session_event<E: HostEvents>(
             let keycodes = info.keycodes();
             tracing::info!(?keycodes, "head unit keys: {keycodes:?}");
             for (index, cfg) in info.video_configs().iter().enumerate() {
-                let (width, height) = resolution_dimensions(cfg.resolution);
+                let size = cfg.resolution.dimensions().map_or_else(
+                    || "unknown size".to_owned(),
+                    |(width, height)| format!("{width}x{height}"),
+                );
+                let fps = cfg
+                    .fps
+                    .as_u32()
+                    .map_or_else(|| "unknown".to_owned(), |fps| fps.to_string());
                 tracing::info!(
                     index,
                     resolution_wire = cfg.resolution.to_wire(),
                     fps_wire = cfg.fps.to_wire(),
-                    "head unit video config {index}: {width}x{height} @ {} fps \
+                    "head unit video config {index}: {size} @ {fps} fps \
                      (wire resolution {}, fps {}), margins {}x{}, {} dpi",
-                    resolve_fps(cfg.fps),
                     cfg.resolution.to_wire(),
                     cfg.fps.to_wire(),
                     cfg.margin_width,

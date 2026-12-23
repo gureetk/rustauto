@@ -2000,12 +2000,24 @@ fn unit_vendor_only_discovery_reaches_ready_and_duplicate_open_response_errors()
 
 /// Drives a fresh session to `OpeningChannels` and answers only `answered`.
 fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered: &[u8]) {
+    drive_unit_through_discovery(session, now, realistic_service_discovery_response());
+    for &channel in answered {
+        open_channel(session, now, channel);
+    }
+    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+fn drive_unit_through_discovery(
+    session: &mut Session,
+    now: Instant,
+    discovery: wifi::ServiceDiscoveryResponse,
+) {
     let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
     for msg in [
         ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
             status: wifi::AuthCompleteIndicationStatus::Ok as i32,
         }),
-        ControlMessage::ServiceDiscoveryResponse(Box::new(realistic_service_discovery_response())),
+        ControlMessage::ServiceDiscoveryResponse(Box::new(discovery)),
     ] {
         session
             .handle(
@@ -2014,22 +2026,18 @@ fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered:
             )
             .expect("startup message");
     }
-    for &ch in answered {
-        session
-            .handle(
-                SessionInput::Message(incoming_msg(
-                    ch,
-                    true,
-                    true,
-                    &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
-                        status: wifi::status::Enum::Ok as i32,
-                    }),
-                )),
-                now,
-            )
-            .expect("channel open response");
-    }
-    assert_eq!(session.state(), SessionState::OpeningChannels);
+}
+
+fn open_channel(session: &mut Session, now: Instant, channel: u8) -> Vec<SessionOutput> {
+    let response = ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+        status: wifi::status::Enum::Ok as i32,
+    });
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(channel, true, true, &response)),
+            now,
+        )
+        .expect("channel open response")
 }
 
 fn is_shutdown_request(msg: &OutgoingMessage) -> bool {
@@ -2925,4 +2933,71 @@ fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
         .handle(frame(3), t0 + RESTART_GAP)
         .expect("first frame of the new stream");
     assert_eq!(sent_messages(&out).len(), 1);
+}
+
+/// Opens the video channel of a head unit whose video configs have these
+/// resolution numbers.
+fn open_video_with_resolutions(resolutions: &[i32]) -> (Session, Vec<SessionOutput>) {
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let mut discovery = realistic_service_discovery_response();
+    for av in discovery
+        .channels
+        .iter_mut()
+        .filter_map(|channel| channel.av_channel.as_mut())
+        .filter(|av| !av.video_configs.is_empty())
+    {
+        let template = *av.video_configs.first().expect("a video config");
+        av.video_configs = resolutions
+            .iter()
+            .map(|&video_resolution| wifi::VideoConfig {
+                video_resolution,
+                ..template
+            })
+            .collect();
+    }
+    drive_unit_through_discovery(&mut session, now, discovery);
+    let outputs = open_channel(&mut session, now, CH_VIDEO);
+    (session, outputs)
+}
+
+#[test]
+fn unit_a_video_size_rustauto_does_not_know_is_skipped() {
+    let (mut session, outputs) = open_video_with_resolutions(&[77, 2]);
+    assert!(close_causes(&outputs).is_empty());
+    let setup = video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+        media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+        max_unacked: 1,
+        configs: vec![1],
+    }));
+    let mut started = Vec::new();
+    for input in [setup, video_focus(1, false)] {
+        started.extend(session.handle(input, Instant::now()).expect("video setup"));
+    }
+    assert!(
+        sent_video(&started)
+            .iter()
+            .any(|msg| matches!(msg, AvMessage::StartIndication(start) if start.config == 1)),
+        "{started:?}"
+    );
+    assert!(
+        events_only(&started).iter().any(|event| matches!(
+            event,
+            SessionEvent::VideoStarted { config, .. }
+                if config.resolution.dimensions() == Some((1280, 720))
+        )),
+        "{started:?}"
+    );
+
+    // Streaming in a size of its own choosing would not be a picture the car
+    // can show, so rustauto says why it stops and says goodbye.
+    let (_, outputs) = open_video_with_resolutions(&[77, 0]);
+    assert!(
+        matches!(
+            close_causes(&outputs).as_slice(),
+            [CloseCause::VideoSizesUnknown { resolutions }] if *resolutions == [77, 0]
+        ),
+        "{outputs:?}"
+    );
+    assert!(sent_messages(&outputs).into_iter().any(is_shutdown_request));
 }
