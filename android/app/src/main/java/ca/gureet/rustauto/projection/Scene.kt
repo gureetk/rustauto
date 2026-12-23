@@ -441,9 +441,9 @@ class CarAppScene(
     }
 
     /**
-     * The steering wheel's media, call and voice keys ([WheelKeys]), bound
-     * when the setting is on: the music app playing, the phone's call or the
-     * phone screen, and the voice assistant.
+     * The steering wheel's media and call keys ([WheelKeys]), bound when the
+     * setting is on: the music app playing, and the phone's call or the
+     * phone screen.
      */
     override fun onKey(code: Int, down: Boolean, longPress: Boolean) {
         if (stopped) return
@@ -459,7 +459,6 @@ class CarAppScene(
             WheelAction.HANG_UP -> CallCenter.hangUp(context)
             // During a call it shows the call; otherwise it opens and closes the phone screen.
             WheelAction.PHONE -> if (phoneScreen.inCall) openPhoneScreen() else togglePhoneScreen()
-            WheelAction.VOICE -> VoiceAssistant.launch(context)
         }
     }
 

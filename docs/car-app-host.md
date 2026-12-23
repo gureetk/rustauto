@@ -265,15 +265,16 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - Steering wheel buttons: with the setting on (the default), the session
   binds the wheel keys the head unit lists in its input channel's
   `supported_keycodes` (`input::WHEEL_KEYCODES`: call, end call, headset
-  hook, search, voice assist and the media keys; never the rotary knob or
-  the D-pad). The head unit then sends their presses over USB instead of
+  hook and the media keys; never the voice key, the rotary knob or the
+  D-pad). The head unit then sends their presses over USB instead of
   handling them itself: `SessionEvent::Keys`, `RustAutoCallback.onKey()`,
   `Scene.onKey()`. `WheelKeys` turns each press into one action, on the way
   down: the media keys drive the music app playing (`MediaWatcher`), Call
-  answers a ringing call or opens the phone screen, End call hangs up or
-  declines, and Search or Voice assist opens the phone's assistant
-  (`VoiceAssistant`). Log: `head unit keys: [...]` at discovery, `binding the
-  car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
+  answers a ringing call or opens the phone screen, and End call hangs up or
+  declines. The voice key (Search or Voice assist) stays with the car,
+  because Android blocks rustauto from opening the phone's assistant while
+  the phone is locked or another app is in front. Log:
+  `head unit keys: [...]` at discovery, `binding the car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
   With the setting off, no keys are bound and they stay with the car (media
   keys over Bluetooth).
 - Day and night: when the head unit's sensor channel advertises `NIGHT_DATA`,
