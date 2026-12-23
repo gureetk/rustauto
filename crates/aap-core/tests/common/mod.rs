@@ -705,7 +705,7 @@ impl<S: Read + Write> FakeHeadUnit<S> {
         assert_eq!(
             decoded,
             ControlMessage::VersionResponse {
-                major: 1,
+                major,
                 minor,
                 status: VersionStatus::Match,
             }

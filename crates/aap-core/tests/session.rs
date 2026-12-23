@@ -744,6 +744,43 @@ fn unit_local_shutdown_response_timeout_and_pre_tls() {
 }
 
 #[test]
+fn unit_newer_versions_get_the_newest_known_one() {
+    for (major, minor, expected) in [
+        (1, 3, (1, 3)),
+        (2, 0, (6, 1)),
+        (6, 0, (6, 1)),
+        (6, 1, (6, 1)),
+        (7, 0, (6, 1)),
+    ] {
+        let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+        let out = session
+            .handle(
+                SessionInput::Message(incoming_msg(
+                    CONTROL_CHANNEL_ID,
+                    false,
+                    false,
+                    &ControlMessage::VersionRequest { major, minor },
+                )),
+                Instant::now(),
+            )
+            .expect("version request");
+
+        assert_eq!(session.state(), SessionState::TlsHandshake);
+        assert_eq!(session.negotiated_version(), Some(expected));
+        let sends = sent_messages(&out);
+        assert_eq!(sends.len(), 1);
+        assert_eq!(
+            control::decode(&sends.first().expect("ver resp").payload).expect("decode"),
+            ControlMessage::VersionResponse {
+                major: expected.0,
+                minor: expected.1,
+                status: VersionStatus::Match,
+            }
+        );
+    }
+}
+
+#[test]
 fn unit_negative_version_mismatch() {
     let t0 = Instant::now();
     let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
@@ -754,7 +791,7 @@ fn unit_negative_version_mismatch() {
                 CONTROL_CHANNEL_ID,
                 false,
                 false,
-                &ControlMessage::VersionRequest { major: 2, minor: 1 },
+                &ControlMessage::VersionRequest { major: 0, minor: 1 },
             )),
             t0,
         )
@@ -773,7 +810,7 @@ fn unit_negative_version_mismatch() {
     );
     assert!(matches!(
         close_causes(&out).as_slice(),
-        [CloseCause::VersionMismatch { major: 2, minor: 1 }]
+        [CloseCause::VersionMismatch { major: 0, minor: 1 }]
     ));
 }
 
@@ -1355,6 +1392,17 @@ fn wait_for_closed_event(rx: &mpsc::Receiver<SessionEvent>) -> (Vec<SessionEvent
 #[cfg(unix)]
 #[test]
 fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
+    run_integration_full_flow_ready_bidirectional_ping_and_hu_shutdown(1, 7);
+}
+
+#[cfg(unix)]
+#[test]
+fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown_at_6_1() {
+    run_integration_full_flow_ready_bidirectional_ping_and_hu_shutdown(6, 1);
+}
+
+#[cfg(unix)]
+fn run_integration_full_flow_ready_bidirectional_ping_and_hu_shutdown(major: u16, minor: u16) {
     let mut cfg = test_config();
     cfg.ping_interval = Duration::from_millis(120);
     cfg.ping_timeout = Duration::from_secs(2);
@@ -1365,7 +1413,7 @@ fn integration_full_flow_ready_bidirectional_ping_and_hu_shutdown() {
         "headunit.e2e.test",
     );
 
-    hu.perform_version_and_tls(1, 7);
+    hu.perform_version_and_tls(major, minor);
     let opened = hu.perform_auth_and_discovery(
         &cfg.device_name,
         &cfg.device_brand,
@@ -1539,7 +1587,7 @@ fn integration_negative_version_mismatch() {
         CONTROL_CHANNEL_ID,
         false,
         false,
-        &ControlMessage::VersionRequest { major: 2, minor: 0 },
+        &ControlMessage::VersionRequest { major: 0, minor: 0 },
     );
     let (msg, decoded) = hu.recv_control();
     assert_eq!(msg.channel, CONTROL_CHANNEL_ID);
@@ -1558,13 +1606,13 @@ fn integration_negative_version_mismatch() {
     let (_, cause) = wait_for_closed_event(&app_rx);
     assert!(matches!(
         cause,
-        CloseCause::VersionMismatch { major: 2, minor: 0 }
+        CloseCause::VersionMismatch { major: 0, minor: 0 }
     ));
 
     let returned = runner.join().expect("runner joined");
     assert!(matches!(
         returned,
-        CloseCause::VersionMismatch { major: 2, minor: 0 }
+        CloseCause::VersionMismatch { major: 0, minor: 0 }
     ));
 }
 

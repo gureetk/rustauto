@@ -31,10 +31,14 @@ use crate::video::{VideoChannel, VideoRejectReason, VideoState};
 use crate::video_stats::VideoStats;
 use crate::writer::{OutgoingMessage, Priority};
 
-// Accept major 1 and echo the HU's minor version (answering 1.0 with status
-// 0xFFFF on mismatch). Confirmed with DHU 2.0: it requests 1.7 and accepts 1.7.
-const SUPPORTED_MAJOR_VERSION: u16 = 1;
-const FALLBACK_MINOR_VERSION: u16 = 0;
+// Echo a 1.x request (confirmed with DHU 2.0, which requests 1.7 and accepts
+// 1.7). Newer head units ask for up to 6.1. Google's phone app doesn't refuse
+// those: it answers its own newest version with status 0x0000, and 6.1 is what
+// its 2026 releases answer. See https://github.com/andreknieriem/open-headunit/pull/1220.
+const LEGACY_MAJOR_VERSION: u16 = 1;
+const NEWEST_VERSION: (u16, u16) = (6, 1);
+// Sent with status 0xFFFF to a request for major 0, which no version has.
+const REFUSAL_VERSION: (u16, u16) = (1, 0);
 
 // Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio,
 // mic and video channels.
@@ -1130,13 +1134,16 @@ impl Session {
 
     fn answer_version_request(&mut self, major: u16, minor: u16) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
-        // Accept HU major 1 and echo HU's minor with status 0x0000 (confirmed
-        // with DHU 2.0); otherwise answer 1.0 with status 0xFFFF and close.
-        if major == SUPPORTED_MAJOR_VERSION {
-            self.negotiated_version = Some((SUPPORTED_MAJOR_VERSION, minor));
+        let answer = match major {
+            0 => None,
+            LEGACY_MAJOR_VERSION => Some((major, minor)),
+            _ => Some(NEWEST_VERSION),
+        };
+        if let Some((major, minor)) = answer {
+            self.negotiated_version = Some((major, minor));
             outputs.push(SessionOutput::Send(control_outgoing(
                 ControlMessage::VersionResponse {
-                    major: SUPPORTED_MAJOR_VERSION,
+                    major,
                     minor,
                     status: VersionStatus::Match,
                 },
@@ -1146,10 +1153,11 @@ impl Session {
                 self.transition_to(SessionState::TlsHandshake, &mut outputs);
             }
         } else {
+            let (refusal_major, refusal_minor) = REFUSAL_VERSION;
             outputs.push(SessionOutput::Send(control_outgoing(
                 ControlMessage::VersionResponse {
-                    major: SUPPORTED_MAJOR_VERSION,
-                    minor: FALLBACK_MINOR_VERSION,
+                    major: refusal_major,
+                    minor: refusal_minor,
                     status: VersionStatus::Mismatch,
                 },
                 false,
