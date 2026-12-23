@@ -75,11 +75,10 @@ class RustAutoService : Service() {
             get() = usbConnection != null && startedAt == null
 
         /** What the phone UI says the car screen shows before video starts. */
-        val initialCarAppStatus: String
-            get() = when (source) {
-                VideoSourceChoice.TestPattern -> "Test pattern"
-                is VideoSourceChoice.CarApp -> "${source.label}: waiting for the head unit"
-            }
+        fun initialCarAppStatus(context: Context): String = when (source) {
+            VideoSourceChoice.TestPattern -> context.getString(R.string.host_settings_test_pattern)
+            is VideoSourceChoice.CarApp -> context.getString(R.string.status_app_waiting, source.label)
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -229,7 +228,7 @@ class RustAutoService : Service() {
                 sessionState = stateText,
                 headUnit = "—",
                 videoInfo = "—",
-                carApp = session.initialCarAppStatus,
+                carApp = session.initialCarAppStatus(this),
                 screen = ScreenOwner.UNKNOWN,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
@@ -250,7 +249,7 @@ class RustAutoService : Service() {
             startForegroundWithText(notificationText)
             return
         }
-        startForegroundWithText("Starting USB accessory session...")
+        startForegroundWithText(getString(R.string.usb_starting))
         if (current != null) {
             // A new accessory connection means the car started over (it
             // restarts projection after a failure). The old connection is
@@ -322,10 +321,10 @@ class RustAutoService : Service() {
         }
         if (rawHandle == 0L) {
             val msg = when {
-                UsbConnection.isOpen -> "Failed to start USB session (check imported certificate)"
+                UsbConnection.isOpen -> getString(R.string.usb_start_failed)
                 // The cable came out just now: not an error.
                 waiting -> null
-                else -> "The USB connection closed before the session started"
+                else -> getString(R.string.usb_closed_early)
             }
             Log.e(TAG, "Could not start the USB session: ${msg ?: "unplugged"}")
             failStart(session, msg)
@@ -335,7 +334,7 @@ class RustAutoService : Service() {
         session.handle.attach(rawHandle)
         activeSession = session
 
-        val stateText = if (waiting) getString(R.string.waiting_for_car) else "USB attached (awaiting handshake)"
+        val stateText = if (waiting) getString(R.string.waiting_for_car) else getString(R.string.usb_connecting)
         SessionStatusStore.update {
             it.copy(
                 isRunning = true,
@@ -344,7 +343,7 @@ class RustAutoService : Service() {
                 sessionState = stateText,
                 headUnit = "—",
                 videoInfo = "—",
-                carApp = if (waiting) getString(R.string.waiting_for_car_hint) else session.initialCarAppStatus,
+                carApp = if (waiting) getString(R.string.waiting_for_car_hint) else session.initialCarAppStatus(this),
                 screen = ScreenOwner.UNKNOWN,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
@@ -480,17 +479,17 @@ class RustAutoService : Service() {
                         it.copy(
                             sessionState = state,
                             waitingForCar = false,
-                            carApp = if (it.waitingForCar) session.initialCarAppStatus else it.carApp,
+                            carApp = if (it.waitingForCar) session.initialCarAppStatus(this@RustAutoService) else it.carApp,
                         )
                     }
-                    updateNotification("State: $state")
+                    updateNotification(getString(R.string.notification_state, state))
                 }
             }
         }
 
         override fun onHeadUnitInfo(name: String, model: String, touchWidth: Int, touchHeight: Int) {
             val formatted = listOf(name, model).filter { it.isNotBlank() }.joinToString(" / ")
-                .ifEmpty { "Unknown" }
+                .ifEmpty { getString(R.string.status_unknown) }
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     session.scene.onTouchScreen(touchWidth, touchHeight)
@@ -537,15 +536,17 @@ class RustAutoService : Service() {
             session.encoder.onVideoStarted(width, height, fps, maxUnacked)
             val geometry = VideoGeometry.fromHeadUnit(width, height, marginWidth, marginHeight, dpi)
             val content = geometry.content
-            val info = "${width}x${height} @ ${fps} fps, ${geometry.dpi} dpi, " +
-                "visible ${content.width}x${content.height} (window=$maxUnacked)"
+            val info = getString(
+                R.string.status_video,
+                width, height, fps, geometry.dpi, content.width, content.height, maxUnacked,
+            )
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     session.callReturn.onVideoStarted()
                     scheduleCallReturn(session)
                     session.scene.onVideoStarted(geometry, fps.coerceAtLeast(1))
                     SessionStatusStore.update { it.copy(videoInfo = info, screen = ScreenOwner.RUSTAUTO) }
-                    updateNotification("Streaming ${width}x${height} @ ${fps}fps")
+                    updateNotification(getString(R.string.notification_streaming, width, height, fps))
                 }
             }
         }
@@ -559,7 +560,7 @@ class RustAutoService : Service() {
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.update {
-                        it.copy(videoInfo = "${it.videoInfo} (paused)")
+                        it.copy(videoInfo = getString(R.string.status_video_paused, it.videoInfo))
                     }
                 }
             }
@@ -622,7 +623,7 @@ class RustAutoService : Service() {
         current.ending = ending
         current.encoder.onClosed()
         current.handle.stop()
-        val stateText = if (ending == Ending.RECONNECT) "Reconnecting..." else "Stopping..."
+        val stateText = getString(if (ending == Ending.RECONNECT) R.string.status_reconnecting else R.string.status_stopping)
         SessionStatusStore.update { it.copy(sessionState = stateText) }
         updateNotification(stateText)
 
@@ -701,7 +702,7 @@ class RustAutoService : Service() {
                 true
             }
             IdentityStorage.LoadResult.Missing -> {
-                val msg = "No certificate imported. Tap 'Import certificate' first."
+                val msg = getString(R.string.cert_missing, getString(R.string.btn_import_cert))
                 SessionStatusStore.update {
                     it.copy(certificateLabel = null, certificateNotAfter = null, lastError = msg)
                 }
