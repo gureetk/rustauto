@@ -78,6 +78,17 @@ class PhoneLayoutTest {
     }
 
     @Test
+    fun aNoticeHasOnlyItsButton() {
+        for (card in listOf(dhu, PixelRect(12, 12, 456, 640), PixelRect(0, 0, 180, 240))) {
+            val l = PhoneLayout.compute(card, 1f, PhoneView.Notice, rows = 20, scroll = 0)
+            val ok = l.hits.single()
+            assertEquals(PhoneTarget.DismissNotice, ok.target)
+            assertTrue(contained(card, ok.rect) && contained(card, l.caller!!))
+            assertTrue(ok.rect.top >= l.caller!!.bottom)
+        }
+    }
+
+    @Test
     fun recentsCollapseRepeatedCalls() {
         val rows = listOf(
             RecentCall("1", null, CallKind.MISSED, 5),

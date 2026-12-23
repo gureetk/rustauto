@@ -18,7 +18,9 @@ import kotlin.math.roundToInt
  * Drawn in the same place as the media screen, which it replaces while open.
  *
  * It opens by itself when a call rings or starts, and goes back to whatever
- * was showing when the call ends, unless the driver opened it. Recents and
+ * was showing when the call ends, unless the driver opened it. A call that
+ * can't be made from here, or that never starts, gets a message instead of
+ * disappearing ([DialWatch]). Recents and
  * contacts scroll and fling under one finger ([DragScroll]).
  *
  * Main thread only. Never logs names or numbers.
@@ -26,7 +28,7 @@ import kotlin.math.roundToInt
 class PhoneScreen(
     private val context: Context,
     private val painter: PhonePainter,
-    /** The screen opened or closed by itself (a call started or ended); the scene shows or hides its layer. */
+    /** The screen opened or closed by itself (a call started, ended or never came); the scene shows or hides its layer. */
     private val onOpenChanged: (Boolean) -> Unit,
     /** A call started, changed or ended, open or not: the rail's call chip follows it. */
     private val onCallChanged: () -> Unit = {},
@@ -43,8 +45,24 @@ class PhoneScreen(
     private var typed = ""
     private var callKeypad = false
     private var call: CallInfo? = null
-    /** Opened for a call rather than by the driver: closes again when the call ends. */
+    /** Opened for a call rather than by the driver: closes again when the call ends, or its notice is dismissed. */
     private var openedForCall = false
+    private val dialWatch = DialWatch()
+    /** The last call was dialed from the keypad: its number goes back there if the call doesn't start. */
+    private var dialedFromKeypad = false
+
+    private val dialCheck = Runnable {
+        val number = dialWatch.check(SystemClock.elapsedRealtime()) ?: return@Runnable
+        Log.w("rustauto", "phone: no call started after dialing")
+        if (dialedFromKeypad && typed.isEmpty()) typed = number
+        if (!isOpen) {
+            // The driver went back to the map thinking the call was on its way.
+            isOpen = true
+            openedForCall = true
+            onOpenChanged(true)
+        }
+        relayout()
+    }
 
     private var pressed: PhoneTarget? = null
 
@@ -92,6 +110,7 @@ class PhoneScreen(
         watcher.stop()
         book.stop()
         main.removeCallbacks(flingStep)
+        main.removeCallbacks(dialCheck)
         painter.show(null)
     }
 
@@ -108,6 +127,7 @@ class PhoneScreen(
     fun close() {
         if (!isOpen) return
         isOpen = false
+        dialWatch.dismiss()
         cancel()
         painter.show(null)
     }
@@ -127,6 +147,15 @@ class PhoneScreen(
         val previous = call
         call = CallCenter.current
         val now = call
+        if (now != null) {
+            dialWatch.onCall()
+            main.removeCallbacks(dialCheck)
+            // An emergency number stays on the keypad until its call is made, on the phone.
+            if (dialedFromKeypad && now.state != CallState.RINGING) {
+                typed = ""
+                dialedFromKeypad = false
+            }
+        }
         if (now != null && previous == null) {
             callKeypad = false
             if (!isOpen) {
@@ -195,20 +224,39 @@ class PhoneScreen(
                 tab = target.tab
                 if (tab != PhoneTab.KEYPAD) book.refresh()
             }
-            is PhoneTarget.Row -> rowNumber(target.index)?.let { CallCenter.call(context, it) }
+            is PhoneTarget.Row -> rowNumber(target.index)?.let { dial(it, fromKeypad = false) }
             is PhoneTarget.Digit -> if (call != null) {
                 CallCenter.tone(target.char)
             } else if (typed.length < MAX_TYPED) {
                 typed += target.char
             }
             PhoneTarget.Backspace -> typed = typed.dropLast(1)
-            PhoneTarget.Dial -> if (CallCenter.call(context, typed)) typed = ""
+            PhoneTarget.Dial -> if (typed.isNotBlank()) dial(typed, fromKeypad = true)
             PhoneTarget.Answer -> CallCenter.answer(context)
             PhoneTarget.Decline, PhoneTarget.HangUp -> CallCenter.hangUp(context)
             PhoneTarget.Mute -> call?.let { CallCenter.setMuted(!it.muted) }
             PhoneTarget.CallKeypad -> callKeypad = !callKeypad
+            PhoneTarget.DismissNotice -> {
+                dialWatch.dismiss()
+                if (openedForCall) {
+                    close()
+                    onOpenChanged(false)
+                }
+            }
         }
         relayout()
+    }
+
+    /** Calls [number], and shows a notice if that can't work or no call has started after [DialWatch.WAIT_MS]. */
+    private fun dial(number: String, fromKeypad: Boolean) {
+        val result = CallCenter.call(context, number)
+        dialedFromKeypad = fromKeypad
+        main.removeCallbacks(dialCheck)
+        if (dialWatch.placed(number, result, canSeeCalls = watcher.listening, SystemClock.elapsedRealtime())) {
+            main.postDelayed(dialCheck, DialWatch.WAIT_MS)
+        }
+        // A number that wasn't called stays on the keypad.
+        if (fromKeypad && result == DialResult.PLACED) typed = ""
     }
 
     private fun rowNumber(index: Int): String? = when (tab) {
@@ -218,7 +266,7 @@ class PhoneScreen(
     }
 
     private fun view(): PhoneView {
-        val c = call ?: return PhoneView.Browse(tab)
+        val c = call ?: return if (dialWatch.notice != null) PhoneView.Notice else PhoneView.Browse(tab)
         return PhoneView.InCall(ringing = c.state == CallState.RINGING, fullControl = c.fullControl, keypad = callKeypad)
     }
 
@@ -260,6 +308,7 @@ class PhoneScreen(
                         muted = c.muted,
                     )
                 }
+                dialWatch.notice != null -> frame.copy(notice = dialWatch.notice)
                 tab == PhoneTab.RECENTS -> frame.copy(
                     rows = book.recents.map { r ->
                         val name = book.nameFor(r.number) ?: r.name

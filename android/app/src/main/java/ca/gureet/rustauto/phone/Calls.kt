@@ -143,23 +143,41 @@ object CallCenter {
         service?.tone(digit)
     }
 
-    /** Dials [number] through the phone's own dialer and SIM; needs `CALL_PHONE`. */
-    fun call(context: Context, number: String): Boolean {
-        if (number.isBlank()) return false
+    /**
+     * Dials [number] through the phone's own dialer and SIM; needs `CALL_PHONE`.
+     * An emergency number is still handed to Android, because that opens the
+     * phone's dialer with the number filled in.
+     */
+    fun call(context: Context, number: String): DialResult {
+        val emergency = isEmergency(context, number)
         if (!granted(context, Manifest.permission.CALL_PHONE)) {
             Log.w(TAG, "phone: no permission to place calls")
-            return false
+            return if (emergency) DialResult.EMERGENCY else DialResult.NOT_ALLOWED
         }
-        return try {
+        val placed = try {
             dialed = number to SystemClock.elapsedRealtime()
-            context.getSystemService(TelecomManager::class.java)
-                ?.placeCall(Uri.fromParts("tel", number, null), Bundle())
+            val telecom = context.getSystemService(TelecomManager::class.java)
+            telecom?.placeCall(Uri.fromParts("tel", number, null), Bundle())
             Log.i(TAG, "phone: placing a call")
-            true
+            telecom != null
         } catch (e: RuntimeException) {
             Log.w(TAG, "phone: couldn't place the call (${e.javaClass.simpleName})")
             false
         }
+        return when {
+            emergency -> DialResult.EMERGENCY
+            placed -> DialResult.PLACED
+            else -> DialResult.FAILED
+        }
+    }
+
+    /** Whether Android counts [number] as an emergency number here, by its SIM, network and country. */
+    private fun isEmergency(context: Context, number: String): Boolean = try {
+        context.getSystemService(TelephonyManager::class.java)?.isEmergencyNumber(number) == true
+    } catch (e: RuntimeException) {
+        // The telephony service isn't running, or the device can't make calls.
+        Log.w(TAG, "phone: can't check for emergency numbers (${e.javaClass.simpleName})")
+        false
     }
 
     @SuppressLint("MissingPermission")
@@ -286,7 +304,9 @@ class CarInCallService : InCallService() {
  * `READ_PHONE_STATE` (and gives the number only with `READ_CALL_LOG`).
  */
 class CallStateWatcher(private val context: Context) {
-    private var listening = false
+    /** Whether calls are being watched, so one that starts will be seen; needs `READ_PHONE_STATE`. */
+    var listening = false
+        private set
     private var number: String? = null
 
     @Suppress("DEPRECATION")
