@@ -42,10 +42,10 @@ internal fun sameNumber(a: String, b: String, country: String): Boolean =
  */
 class PhoneBook(private val context: Context, private val onChanged: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    private val background = BackgroundLoad(Executors.newSingleThreadExecutor()) { main.post(it) }
     private val names = mutableMapOf<String, String?>()
 
-    /** [contacts] by number. Built on [worker], replaced on the main thread. */
+    /** [contacts] by number. Built in the [background], replaced on the main thread. */
     private var index = NameIndex(emptyList()) { _, _ -> false }
 
     var contacts: List<Contact> = emptyList()
@@ -62,7 +62,7 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         canReadCallLog = CallCenter.granted(context, Manifest.permission.READ_CALL_LOG)
         val readContacts = canReadContacts
         val readLog = canReadCallLog
-        worker.execute {
+        background.run({
             val loadedContacts = if (readContacts) safely("contacts") { loadContacts() } else emptyList()
             val loadedRecents = if (readLog) safely("call history") { loadRecents() } else emptyList()
             val country = countryIso()
@@ -71,16 +71,25 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
             // ones not found are left to nameFor, which asks the provider.
             val found = loadedRecents.map { it.number }.distinct()
                 .mapNotNull { number -> loadedIndex.nameFor(number)?.let { number to it } }
-            main.post {
-                contacts = loadedContacts
-                recents = loadedRecents
-                index = loadedIndex
-                names.clear()
-                names.putAll(found)
-                onChanged()
-            }
+            Loaded(loadedContacts, loadedRecents, loadedIndex, found)
+        }) { loaded ->
+            contacts = loaded.contacts
+            recents = loaded.recents
+            index = loaded.index
+            names.clear()
+            names.putAll(loaded.names)
+            onChanged()
         }
     }
+
+    /** What [refresh] read. */
+    private class Loaded(
+        val contacts: List<Contact>,
+        val recents: List<RecentCall>,
+        val index: NameIndex,
+        /** The names found for [recents], by number. */
+        val names: List<Pair<String, String>>,
+    )
 
     /**
      * The contact name for [address], if it's in [contacts]; otherwise the
@@ -98,17 +107,16 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         val found = if (quick) index.nameFor(number) else null
         names[number] = found
         if (found == null && canReadContacts) {
-            worker.execute {
-                val looked = try {
+            background.run({
+                try {
                     (if (quick) null else index.nameFor(number)) ?: lookUp(number)
                 } catch (e: RuntimeException) {
                     null
                 }
+            }) { looked ->
                 if (looked != null) {
-                    main.post {
-                        names[number] = looked
-                        onChanged()
-                    }
+                    names[number] = looked
+                    onChanged()
                 }
             }
         }
@@ -136,7 +144,7 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
     }
 
     fun stop() {
-        worker.shutdownNow()
+        background.close()
     }
 
     private fun <T> safely(what: String, load: () -> List<T>): List<T> = try {
