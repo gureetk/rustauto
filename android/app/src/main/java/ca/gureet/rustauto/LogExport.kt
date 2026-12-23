@@ -9,17 +9,15 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
 /**
- * Saves and shares rustauto's own log lines, so a car test can be debugged
- * without adb.
+ * Shares the log, so a car test can be debugged without adb.
  *
- * Android lets an app read its own log lines with `logcat -d`, but the log
- * buffer is shared and small, so lines from a failed car session are gone
- * within minutes. [DriveLog] keeps every rustauto line in a file as it's
- * logged, so a whole drive survives. [saveSessionLog] also copies the buffer
- * (with the system's own lines) each time a session ends, keeping the last
- * [MAX_SAVED] copies, and [buildExport] puts the drive log, those copies and
- * the current buffer into one text file for the share sheet, without the
- * names of the phone's apps ([LogNames]).
+ * rustauto's own lines are in the [DriveLog], which covers a whole drive and
+ * holds each line once. It leaves out what Android and its libraries log
+ * below a warning in rustauto's process, such as how a codec was set up.
+ * [saveSessionLog] keeps those for each of the last [MAX_SAVED] sessions, as
+ * far back as the phone's small log buffer goes. [buildExport] puts both into
+ * one text file for the share sheet, without the names of the phone's apps
+ * ([LogNames]). The log filter page knows the "#####" headings, so keep them.
  */
 object LogExport {
     private const val TAG = "rustauto"
@@ -29,14 +27,14 @@ object LogExport {
     private const val MAX_LINES = "20000"
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
-    /** Copies the current log buffer to a file. Blocks; call off the main thread. */
+    /** Saves the lines the [DriveLog] leaves out, when a session ends. Blocks; call off the main thread. */
     fun saveSessionLog(context: Context, reason: String) {
         try {
             val dir = File(context.filesDir, SAVED_DIR).apply { mkdirs() }
             val file = File(dir, "session-${LocalDateTime.now().format(stamp)}.txt")
             file.bufferedWriter().use { out ->
                 out.write("=== Session ended: $reason\n")
-                out.write(readLogcat())
+                out.write(readLogcat(DriveLog.OWN_TAGS.map { "$it:S" } + "*:V"))
             }
             dir.listFiles()
                 ?.sortedByDescending { it.name }
@@ -48,8 +46,8 @@ object LogExport {
     }
 
     /**
-     * Builds one text file from the saved session logs and the current
-     * buffer. Blocks; call off the main thread. Returns null on failure.
+     * Builds one text file from the drive log and the saved session logs.
+     * Blocks; call off the main thread. Returns null on failure.
      */
     fun buildExport(context: Context): File? = try {
         val dir = File(context.cacheDir, EXPORT_DIR).apply { mkdirs() }
@@ -65,7 +63,8 @@ object LogExport {
             fun writeHidden(lines: Sequence<String>) = lines.forEach { out.write(LogNames.hide(it, names) + "\n") }
             writeHidden(sequenceOf("Last error: ${SessionStatusStore.snapshot().lastError ?: "none"}", ""))
             DriveLog.flush()
-            for (log in DriveLog.files(context)) {
+            val driveLog = DriveLog.files(context)
+            for (log in driveLog) {
                 out.write("\n##### ${log.name} (rustauto's own lines, oldest first)\n")
                 log.useLines { writeHidden(it) }
             }
@@ -74,8 +73,11 @@ object LogExport {
                 out.write("\n##### ${log.name}\n")
                 log.useLines { writeHidden(it) }
             }
-            out.write("\n##### Current log\n")
-            writeHidden(readLogcat().lineSequence())
+            if (driveLog.isEmpty()) {
+                // It couldn't be written, so this is all there is.
+                out.write("\n##### Current log\n")
+                writeHidden(readLogcat(emptyList()).lineSequence())
+            }
         }
         file
     } catch (err: Throwable) {
@@ -101,8 +103,9 @@ object LogExport {
             .map { it.packageName }
             .filterTo(HashSet()) { LogNames.isPrivate(it, context.packageName) }
 
-    private fun readLogcat(): String {
-        val process = ProcessBuilder("logcat", "-d", "-v", "threadtime", "-t", MAX_LINES)
+    /** What's in the phone's log buffer from rustauto, by logcat's [filters]. */
+    private fun readLogcat(filters: List<String>): String {
+        val process = ProcessBuilder(listOf("logcat", "-d", "-v", "threadtime", "-t", MAX_LINES) + filters)
             .redirectErrorStream(true)
             .start()
         return process.inputStream.bufferedReader().use { it.readText() }.also { process.waitFor() }

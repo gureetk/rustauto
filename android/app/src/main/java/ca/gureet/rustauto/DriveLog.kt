@@ -23,6 +23,9 @@ import java.io.OutputStream
  */
 object DriveLog {
     private const val TAG = "rustauto"
+
+    /** The tags of rustauto's own lines, and of its crashes. */
+    val OWN_TAGS = listOf(TAG, "rustauto-carhost", "AndroidRuntime")
     private const val DIR = "drive-log"
     private const val CURRENT = "rustauto.log"
     private const val PREVIOUS = "rustauto.1.log"
@@ -73,7 +76,7 @@ object DriveLog {
                 val since = if (first) emptyList() else listOf("-T", "1")
                 first = false
                 val command = listOf("logcat", "-v", "threadtime", "--pid", Process.myPid().toString()) +
-                    since + listOf("$TAG:V", "rustauto-carhost:V", "AndroidRuntime:V", "*:W")
+                    since + OWN_TAGS.map { "$it:V" } + "*:W"
                 val process = ProcessBuilder(command).redirectErrorStream(true).start()
                 process.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { append(dir, it) }
