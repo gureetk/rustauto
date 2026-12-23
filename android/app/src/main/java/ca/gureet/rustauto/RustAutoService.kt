@@ -88,6 +88,9 @@ class RustAutoService : Service() {
     private val waitForCar = WaitForCar()
     private var notificationText = ""
     private var lastStartId = 0
+
+    /** Counts what makes the answer to an earlier [reconnect] too late. */
+    private var reopening = 0
     private var lastFrameUiUpdateMs = 0L
 
     /** The phone's call changed: it may be why the car shows its own screen ([CallReturn]). */
@@ -135,7 +138,10 @@ class RustAutoService : Service() {
             }
             ACTION_START_USB -> onUsbAttached()
             ACTION_RECONNECT -> reconnect()
-            ACTION_STOP -> endActiveSession(Ending.STOP)
+            ACTION_STOP -> {
+                reopening++
+                endActiveSession(Ending.STOP)
+            }
             ACTION_RESTART_PICTURE -> {
                 val current = activeSession
                 if (current == null) {
@@ -163,6 +169,7 @@ class RustAutoService : Service() {
     }
 
     override fun onDestroy() {
+        reopening++
         CallCenter.removeListener(callListener)
         HostSettings.removeListener(this, settingsListener)
         mainHandler.removeCallbacks(callReturnStep)
@@ -267,16 +274,10 @@ class RustAutoService : Service() {
         startForegroundWithText(if (current == null) getString(R.string.waiting_for_car) else notificationText)
         when {
             current == null -> {
-                val problem = UsbConnection.reopen(this)
-                if (problem == null) {
-                    waitForCar.reset()
-                    startUsbSession(waiting = true)
-                    if (activeSession != null) toast(R.string.waiting_for_car_hint)
-                } else {
-                    Log.w(TAG, "Reconnect: $problem")
-                    SessionStatusStore.setLastError(problem)
-                    toast(R.string.reconnect_not_plugged_in)
-                    stopServiceCleanly()
+                val asked = ++reopening
+                UsbConnection.reopen(this) { problem ->
+                    // Unless something else has happened since: Stop, a session, or another Reconnect.
+                    if (asked == reopening && activeSession == null) onReopened(problem)
                 }
             }
             current.isIdle -> toast(R.string.waiting_for_car_hint)
@@ -284,6 +285,19 @@ class RustAutoService : Service() {
                 endActiveSession(Ending.RECONNECT)
                 toast(R.string.waiting_for_car_hint)
             }
+        }
+    }
+
+    private fun onReopened(problem: String?) {
+        if (problem == null) {
+            waitForCar.reset()
+            startUsbSession(waiting = true)
+            if (activeSession != null) toast(R.string.waiting_for_car_hint)
+        } else {
+            Log.w(TAG, "Reconnect: $problem")
+            SessionStatusStore.setLastError(problem)
+            toast(R.string.reconnect_not_plugged_in)
+            stopServiceCleanly()
         }
     }
 
