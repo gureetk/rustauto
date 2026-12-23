@@ -88,8 +88,9 @@ class PhoneScreen(
 
     /**
      * What the rail's clock shows during a call while this screen is closed:
-     * the call's time, or empty while it rings, dials or is on hold. Null
-     * without a call, or while the screen shows it.
+     * the call's time, or empty while it rings, dials or is on hold, or when
+     * its answer time isn't known. Null without a call, or while the screen
+     * shows it.
      */
     val railChip: String?
         get() {
