@@ -24,7 +24,7 @@ use rustls::CertificateError;
 use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{Error, SessionError, TlsError};
-use aap_core::framing::{Message, MessageFlags};
+use aap_core::framing::{FrameDecoder, Message, MessageFlags, Reassembler};
 use aap_core::runner::{run_session, run_session_with_shutdown};
 use aap_core::sensor::SensorKind;
 use aap_core::session::{
@@ -34,7 +34,7 @@ use aap_core::session::{
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
 use aap_core::transport::{Transport, TransportConfig, new_shared_tls};
-use aap_core::writer::{OutgoingMessage, Priority};
+use aap_core::writer::{OutgoingMessage, Priority, QueueLimits, WriterQueue};
 
 use common::{
     CH_AUDIO, CH_INPUT, CH_SENSOR, CH_VENDOR, CH_VIDEO, ECDSA_V1_CERT, ECDSA_V1_KEY, FakeHeadUnit,
@@ -2773,10 +2773,15 @@ fn video_focus(focus_mode: i32, unrequested: bool) -> SessionInput {
 
 /// Drives a session to `Ready` with video focused and a window of one frame.
 fn drive_unit_to_streaming(session: &mut Session, now: Instant) {
+    drive_unit_to_streaming_with_window(session, now, 1);
+}
+
+/// Like [`drive_unit_to_streaming`], with a window of `max_unacked` frames.
+fn drive_unit_to_streaming_with_window(session: &mut Session, now: Instant, max_unacked: u32) {
     drive_unit_to_ready(session, now);
     let setup = video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
         media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
-        max_unacked: 1,
+        max_unacked,
         configs: vec![0],
     }));
     for input in [setup, video_focus(1, false)] {
@@ -2925,4 +2930,123 @@ fn unit_restart_video_restarts_the_stream_and_leaves_the_session_alone() {
         .handle(frame(3), t0 + RESTART_GAP)
         .expect("first frame of the new stream");
     assert_eq!(sent_messages(&out).len(), 1);
+}
+
+fn video_frame(timestamp_us: u64, codec_config: bool) -> SessionInput {
+    SessionInput::VideoFrame {
+        data: Bytes::from_static(&[0, 0, 0, 1, 0x65]),
+        timestamp_us,
+        codec_config,
+    }
+}
+
+/// What the head unit receives, in order, when all of `outputs` is queued
+/// before the writer gets to any of it (a slow link).
+fn wire_order(outputs: &[SessionOutput]) -> Vec<String> {
+    let queue = WriterQueue::new(QueueLimits::default());
+    let handle = queue.handle();
+    for msg in sent_messages(outputs) {
+        // Only the order matters here, so skip encryption.
+        let mut msg = msg.clone();
+        msg.flags = MessageFlags::new(msg.flags.control, false);
+        handle.send(msg).expect("queue message");
+    }
+    let writer = thread::spawn(move || {
+        let mut wire = Vec::new();
+        queue.run(&mut wire, new_shared_tls()).expect("writer");
+        wire
+    });
+    assert!(handle.flush(TEST_TIMEOUT));
+    handle.close();
+    let wire = writer.join().expect("writer thread");
+
+    let mut frames = FrameDecoder::new();
+    frames.push(&wire);
+    let mut messages = Reassembler::new(1 << 20);
+    let mut names = Vec::new();
+    while let Some(frame) = frames.next_frame().expect("frame") {
+        let Some(msg) = messages.push(frame).expect("message") else {
+            continue;
+        };
+        names.push(if msg.channel == CH_VIDEO {
+            match av::decode(&msg.payload).expect("AV message") {
+                AvMessage::StartIndication(start) => format!("start {}", start.session),
+                AvMessage::StopIndication(_) => "stop".to_owned(),
+                AvMessage::MediaIndication { .. } => "headers".to_owned(),
+                AvMessage::MediaWithTimestamp { timestamp_us, .. } => {
+                    format!("frame {timestamp_us}")
+                }
+                other => format!("{other:?}"),
+            }
+        } else {
+            match control::decode(&msg.payload).expect("control message") {
+                ControlMessage::ShutdownRequest(_) => "goodbye".to_owned(),
+                other => format!("{other:?}"),
+            }
+        });
+    }
+    names
+}
+
+#[test]
+fn unit_old_frames_never_land_in_the_stream_after_a_focus_change() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_streaming_with_window(&mut session, t0, 4);
+
+    let mut out = Vec::new();
+    for input in [
+        video_frame(1, false),
+        video_frame(2, false),
+        video_frame(3, false),
+        // The car takes the screen (a call), then gives it back.
+        video_focus(2, true),
+        video_focus(1, true),
+        video_frame(100, true),
+        video_frame(101, false),
+    ] {
+        out.extend(session.handle(input, t0).expect("input"));
+    }
+    assert_eq!(
+        wire_order(&out),
+        [
+            "frame 1",
+            "frame 2",
+            "frame 3",
+            "stop",
+            "start 2",
+            "headers",
+            "frame 101"
+        ]
+    );
+}
+
+#[test]
+fn unit_no_frame_follows_the_goodbye() {
+    let t0 = Instant::now();
+    let streaming = || {
+        let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+        drive_unit_to_streaming_with_window(&mut session, t0, 4);
+        let mut out = Vec::new();
+        for n in 1..=3 {
+            out.extend(session.handle(video_frame(n, false), t0).expect("frame"));
+        }
+        (session, out)
+    };
+
+    // The phone ends the session.
+    let (mut session, mut out) = streaming();
+    out.extend(session.handle(SessionInput::Shutdown, t0).expect("quit"));
+    assert_eq!(
+        wire_order(&out),
+        ["frame 1", "frame 2", "frame 3", "stop", "goodbye"]
+    );
+
+    // The session ends on an error, which sends only the goodbye.
+    let (session, mut out) = streaming();
+    out.push(SessionOutput::Send(session.goodbye().expect("goodbye")));
+    assert_eq!(
+        wire_order(&out),
+        ["frame 1", "frame 2", "frame 3", "goodbye"]
+    );
 }
