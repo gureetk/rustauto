@@ -19,6 +19,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.messages.MessageSettings
 import ca.gureet.rustauto.messages.MessagingReader
 import ca.gureet.rustauto.messages.NotificationFeed
@@ -61,11 +62,15 @@ class MediaListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null || sbn.packageName == packageName) return
-        if (NotificationFeed.watching && sbn.notification.flags and Notification.FLAG_ONGOING_EVENT == 0) {
-            // What each app posts during a session, to see why a message didn't show. No message text.
-            Log.i("rustauto", "messages: notification from ${sbn.packageName}: ${MessagingReader.describe(sbn)}")
+        val messaging = MessagingReader.isMessaging(sbn, packageName)
+        // An app can post messages without MessagingStyle, which rustauto can't show.
+        val message = messaging || sbn.notification.category == Notification.CATEGORY_MESSAGE
+        if (message && NotificationFeed.watching && sbn.notification.flags and Notification.FLAG_ONGOING_EVENT == 0) {
+            // What messaging apps post during a session, to see why a message didn't show. No message text, and
+            // nothing about other apps' notifications.
+            Log.i("rustauto", "messages: notification from ${LogNames.app(sbn.packageName)}: ${MessagingReader.describe(sbn)}")
         }
-        if (!MessagingReader.isMessaging(sbn, packageName)) return
+        if (!messaging) return
         MessageSettings.rememberApp(this, sbn.packageName)
         NotificationFeed.posted(sbn, rankingMap)
     }
@@ -200,7 +205,7 @@ class MediaWatcher(
             current?.unregisterCallback(callback)
             controller = chosen
             chosen?.registerCallback(callback, main)
-            Log.i(TAG, "media session: ${chosen?.packageName ?: "none"}")
+            Log.i(TAG, "media session: ${chosen?.let { LogNames.app(it.packageName) } ?: "none"}")
         }
         publish()
     }

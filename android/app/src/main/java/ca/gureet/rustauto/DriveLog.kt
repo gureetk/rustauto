@@ -18,7 +18,8 @@ import java.io.OutputStream
  * rustauto's own tags, and other tags (codecs, the system) from warnings up.
  * Lines go to [CURRENT], which rolls over to [PREVIOUS] at [MAX_BYTES], so
  * at most twice that is kept. The lines are the same ones logcat holds, which
- * never include names, numbers or message text.
+ * never include people's names, numbers or message text; [LogExport] takes
+ * out the app names Android's own lines can hold.
  */
 object DriveLog {
     private const val TAG = "rustauto"

@@ -173,7 +173,7 @@ cards leave clear. Background in
    ```sh
    adb logcat -s rustauto rustauto-carhost
    ```
-   Look for `app called navigationStarted`, `turn card: maneuver …` and
+   Look for `app called navigationStarted`, `guidance: turn card, ETA card` and
    `visible area …, stable area …`.
 
 ## Split-screen dashboard (Milestone 4)
@@ -301,11 +301,11 @@ replies. Background in
    adb logcat -s rustauto
    ```
    Look for `messages: watching notifications, listener connected` when
-   the car connects, then `messages: notification from <app>: template
-   MessagingStyle, …, actions [...]` for each notification that comes in
-   (never the message text), `messages: new message from …`, `messages: tap
+   the car connects, then `messages: notification from app 3: template
+   MessagingStyle, …, actions [...]` for each message that comes in
+   (never its text), `messages: new message from …`, `messages: tap
    …`, `messages: reading aloud (… characters)` and `messages: reply sent to
-   …`. `messages: skipped a notification from <app>: …` says why one didn't
+   …`. `messages: skipped a notification from app 3: …` says why one didn't
    show, and `gave no reply action … so no Reply` why Reply is missing:
    Signal and Molly leave out Reply and Mark read while the app is locked,
    when **Notifications › Show** isn't "Name and message", and for message
@@ -347,9 +347,9 @@ in [`docs/media-host.md`](../docs/media-host.md).
    ```sh
    adb logcat -s rustauto
    ```
-   Look for `media apps: …`, `media screen: open, …`, `media app <package>:
-   connected, root …` (or `refused rustauto`, `connected but its tree is
-   empty`, `no answer`), `… items in …`, `media screen tap: …`, and `media
+   Look for `media apps: …`, `media screen: open, …`, `media app 3:
+   connected` (or `refused rustauto`, `connected but its tree is
+   empty`, `no answer`), `… items`, `media screen tap: …`, and `media
    app check: …` from the settings check.
 
 ## The Material 3 car screen (Milestone 8)

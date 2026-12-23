@@ -128,8 +128,8 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
   `onStableAreaChanged`), after every surface handoff and whenever it
   changes. On the DHU at 800x480 and 160 dpi that's `Rect(304, 0, 800, 480)`
   while the cards show. With no cards it's the whole surface.
-- Logs (`rustauto-carhost`): `turn card: …` when the maneuver or text
-  changes, and `visible area …, stable area …` when the areas change.
+- Logs (`rustauto-carhost`): `guidance: …` when a card appears or goes
+  (not the turns, which would say where you went), and `visible area …, stable area …` when the areas change.
 
 Not drawn yet: the app's action strip and map buttons (they need touch),
 junction images, and other templates such as route previews and lists.

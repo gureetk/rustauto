@@ -15,6 +15,7 @@ import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
+import ca.gureet.rustauto.LogNames
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -93,7 +94,7 @@ class MessagingReader(private val context: Context) {
             parse(sbn, notification, ranking)
         } catch (e: RuntimeException) {
             // Another app's notification must never take the session down.
-            Log.w(TAG, "messages: couldn't read a notification from ${sbn.packageName}", e)
+            Log.w(TAG, "messages: couldn't read a notification from ${LogNames.app(sbn.packageName)}", e)
             null
         }
     }
@@ -111,7 +112,7 @@ class MessagingReader(private val context: Context) {
         if (reply == null) {
             // Signal and Molly leave it out while locked, when notifications hide messages, and for message
             // requests. Android Auto would skip the conversation; rustauto shows it and reads it, without Reply.
-            Log.i(TAG, "messages: ${sbn.packageName} gave no reply action (${actions.size} actions), so no Reply")
+            Log.i(TAG, "messages: ${LogNames.app(sbn.packageName)} gave no reply action (${actions.size} actions), so no Reply")
         }
         val markRead = actions.firstOrNull { it.semanticAction == NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ }
 
@@ -156,7 +157,7 @@ class MessagingReader(private val context: Context) {
     }
 
     private fun skipped(sbn: StatusBarNotification, why: String): ReadConversation? {
-        Log.i(TAG, "messages: skipped a notification from ${sbn.packageName}: $why")
+        Log.i(TAG, "messages: skipped a notification from ${LogNames.app(sbn.packageName)}: $why")
         return null
     }
 
@@ -238,7 +239,7 @@ class MessagingReader(private val context: Context) {
         } catch (e: PackageManager.NameNotFoundException) {
             null
         } catch (e: RuntimeException) {
-            Log.w(TAG, "messages: couldn't load $packageName's icon", e)
+            Log.w(TAG, "messages: couldn't load ${LogNames.app(packageName)}'s icon", e)
             null
         }
         icons[packageName] = icon

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
@@ -49,7 +50,7 @@ class SwitchingScene(
 
     private fun switchTo(app: VideoSourceChoice.CarApp) {
         if (stopped || switching) return
-        Log.i(TAG, "switching car app to ${app.component.flattenToShortString()}")
+        Log.i(TAG, "switching car app to ${LogNames.component(app.component)}")
         switching = true
         val old = current
         old.stop {

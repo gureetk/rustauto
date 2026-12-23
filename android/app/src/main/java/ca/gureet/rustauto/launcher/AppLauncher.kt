@@ -19,6 +19,7 @@ import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.carhost.CarApps
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
@@ -214,6 +215,15 @@ class AppLauncher(
         return true
     }
 
+    /** A tile, for the log. */
+    private fun describe(entry: LauncherEntry): String = when (entry) {
+        is LauncherEntry.CarApp -> "car ${LogNames.app(entry.component.packageName)}"
+        is LauncherEntry.MediaApp -> "media ${LogNames.app(entry.packageName)}"
+        is LauncherEntry.MessagingApp -> "messaging ${LogNames.app(entry.packageName)}"
+        is LauncherEntry.Phone -> "phone"
+        is LauncherEntry.CarScreen -> "car screen"
+    }
+
     /** A finger's move or release, in visible-area pixels. A tap is a release on the tile it pressed, without scrolling. */
     fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val current = layout ?: return
@@ -226,7 +236,7 @@ class AppLauncher(
                 if (scroller.flinging) main.postDelayed(flingStep, DragScroll.FRAME_MS)
                 tapped?.let { index ->
                     val entry = entries.getOrNull(index) ?: return@let
-                    Log.i(TAG, "launcher: picked ${entry.label}")
+                    Log.i(TAG, "launcher: picked ${describe(entry)}")
                     onPick(entry, current.tile(index)?.icon)
                 }
             }
