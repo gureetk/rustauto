@@ -22,7 +22,7 @@ object RustAuto {
     /**
      * Binds `127.0.0.1:port`, accepts one head-unit TCP connection, and runs an
      * AAP session. With [wheelKeys] it asks the head unit for its steering
-     * wheel's media, call and voice keys ([RustAutoCallback.onKey]).
+     * wheel's media and call keys ([RustAutoCallback.onKey]).
      *
      * @return opaque non-zero handle on success, or `0` on failure.
      */

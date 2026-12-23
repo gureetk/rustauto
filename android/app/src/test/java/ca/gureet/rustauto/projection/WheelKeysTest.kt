@@ -39,10 +39,10 @@ class WheelKeysTest {
     }
 
     @Test
-    fun theVoiceKeyOpensTheAssistant() {
+    fun theVoiceKeyAndTheKnobAreLeftToTheCar() {
         val keys = WheelKeys()
-        assertEquals(WheelAction.VOICE, press(keys, KeyEvent.KEYCODE_SEARCH))
-        assertEquals(WheelAction.VOICE, press(keys, KeyEvent.KEYCODE_VOICE_ASSIST))
+        assertNull(press(keys, KeyEvent.KEYCODE_SEARCH))
+        assertNull(press(keys, KeyEvent.KEYCODE_VOICE_ASSIST))
         assertNull(press(keys, KeyEvent.KEYCODE_DPAD_CENTER))
     }
 

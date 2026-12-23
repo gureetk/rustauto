@@ -16,8 +16,6 @@ enum class WheelAction {
     HANG_UP,
     /** Opens the phone screen, or closes it when nothing's on. */
     PHONE,
-    /** Opens the phone's voice assistant. */
-    VOICE,
 }
 
 /**
@@ -30,7 +28,7 @@ enum class WheelAction {
  * - Call answers a ringing call, else opens the phone screen. End call
  *   hangs up or declines; with no call it does nothing.
  * - The voice key (Search, which most head units send, or Voice assist)
- *   opens the assistant.
+ *   isn't bound: it stays with the car's own assistant.
  *
  * Each press acts once, on the way down: a key the car repeats while held,
  * or marks as a long press, doesn't act again until it comes up.
@@ -72,7 +70,6 @@ class WheelKeys {
         }
         KeyEvent.KEYCODE_CALL -> if (call == CallState.RINGING) WheelAction.ANSWER else WheelAction.PHONE
         KeyEvent.KEYCODE_ENDCALL -> if (call != null) WheelAction.HANG_UP else null
-        KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_VOICE_ASSIST -> WheelAction.VOICE
         else -> null
     }
 }
