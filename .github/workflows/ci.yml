@@ -79,14 +79,35 @@ jobs:
         # The runner image sets ANDROID_NDK_ROOT; cargo-ndk picks it up.
         run: cargo ndk -t arm64-v8a -o android/app/src/main/jniLibs build --release -p aap-jni
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      # Android only updates an app when both builds have the same signature.
+      # Gradle signs debug builds with this file, and makes a new key when it
+      # is missing. GitHub withholds secrets from Dependabot's pull requests
+      # and from forks, so those builds still get a throwaway key.
+      - name: Use the fixed test build key
+        id: key
+        env:
+          TEST_BUILD_KEY: ${{ secrets.TEST_BUILD_KEY }}
+        run: |
+          if [ -z "$TEST_BUILD_KEY" ]; then
+            echo "::notice::TEST_BUILD_KEY isn't available, so this APK is signed with a throwaway key and can't update an installed build."
+            echo "suffix=-throwaway-key" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keystore="${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"
+          mkdir -p "$(dirname "$keystore")"
+          printf '%s' "$TEST_BUILD_KEY" | base64 -d > "$keystore"
+          keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey
       - name: Build debug APK and run unit tests
         working-directory: android
         run: ./gradlew assembleDebug testDebugUnitTest
-      # Debug builds are signed with the runner's throwaway debug key. Handy
-      # for installing a test build without a local Android SDK.
+      - name: Show which key signed the APK
+        run: |
+          apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$apksigner" verify --print-certs android/app/build/outputs/apk/debug/app-debug.apk
+      # Handy for installing a test build without a local Android SDK.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: rustauto-debug-apk
+          name: rustauto-debug-apk${{ steps.key.outputs.suffix }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
