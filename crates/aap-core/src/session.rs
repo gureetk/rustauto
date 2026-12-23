@@ -244,6 +244,52 @@ pub enum CloseCause {
     ProtocolError(Arc<SessionError>),
 }
 
+/// What kind of ending a [`CloseCause`] is, for the app to act on. The text of
+/// the cause is only for display and logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionEnd {
+    /// Something went wrong.
+    Failed,
+    /// The phone ended it, whether or not the head unit answered the goodbye.
+    PhoneStopped,
+    /// The head unit said goodbye.
+    CarStopped,
+    /// The cable came out, or the car was switched off.
+    Disconnected,
+    /// The head unit started over on the same connection.
+    StartedOver,
+}
+
+impl SessionEnd {
+    /// The number the app gets, the same as in `SessionEnd.kt`.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Failed => 0,
+            Self::PhoneStopped => 1,
+            Self::CarStopped => 2,
+            Self::Disconnected => 3,
+            Self::StartedOver => 4,
+        }
+    }
+}
+
+impl CloseCause {
+    /// What kind of ending this is.
+    #[must_use]
+    pub const fn end(&self) -> SessionEnd {
+        match self {
+            Self::LocalShutdown | Self::ShutdownTimeout => SessionEnd::PhoneStopped,
+            Self::PeerShutdown { .. } => SessionEnd::CarStopped,
+            Self::Transport(CloseReason::Disconnected | CloseReason::Eof) => {
+                SessionEnd::Disconnected
+            }
+            Self::Transport(CloseReason::StartedOver) => SessionEnd::StartedOver,
+            _ => SessionEnd::Failed,
+        }
+    }
+}
+
 impl fmt::Display for CloseCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -2491,6 +2537,43 @@ mod tests {
             channel_descriptor_field_numbers(&resp),
             vec![vec![1, 3, 21]]
         );
+    }
+
+    #[test]
+    fn only_real_failures_end_as_failed() {
+        let ends = [
+            (CloseCause::LocalShutdown, SessionEnd::PhoneStopped),
+            (CloseCause::ShutdownTimeout, SessionEnd::PhoneStopped),
+            (
+                CloseCause::PeerShutdown { reason: 1 },
+                SessionEnd::CarStopped,
+            ),
+            (
+                CloseCause::Transport(CloseReason::Disconnected),
+                SessionEnd::Disconnected,
+            ),
+            (
+                CloseCause::Transport(CloseReason::Eof),
+                SessionEnd::Disconnected,
+            ),
+            (
+                CloseCause::Transport(CloseReason::StartedOver),
+                SessionEnd::StartedOver,
+            ),
+            (CloseCause::PingTimeout, SessionEnd::Failed),
+            (CloseCause::AuthFailed { status: -3 }, SessionEnd::Failed),
+            (
+                CloseCause::Transport(CloseReason::NoTlsSession),
+                SessionEnd::Failed,
+            ),
+            (
+                CloseCause::ProtocolError(Arc::new(SessionError::VideoNotReady)),
+                SessionEnd::Failed,
+            ),
+        ];
+        for (cause, end) in ends {
+            assert_eq!(cause.end(), end, "{cause}");
+        }
     }
 
     #[test]

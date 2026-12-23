@@ -46,6 +46,8 @@ use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use aap_core::session::SessionEnd;
+use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use jni::errors::Error as JniError;
 use jni::objects::{JByteArray, JByteBuffer, JObject, JString};
@@ -321,27 +323,28 @@ impl HostEvents for JniEvents {
         });
     }
 
-    fn on_frame_rejected(&mut self, reason: &str) {
+    fn on_frame_rejected(&mut self, reason: &VideoRejectReason) {
         self.invoke("onFrameRejected", |env, cb| {
-            let jreason = JString::from_str(env, reason)?;
+            let is_error = matches!(reason, VideoRejectReason::WindowFull { .. });
+            let jreason = JString::from_str(env, reason.to_string())?;
             env.call_method(
                 cb,
                 jni_str!("onFrameRejected"),
-                jni_sig!((reason: JString) -> void),
-                &[JValue::Object(&jreason)],
+                jni_sig!((is_error: jboolean, reason: JString) -> void),
+                &[JValue::Bool(is_error), JValue::Object(&jreason)],
             )?;
             Ok(())
         });
     }
 
-    fn on_closed(&mut self, cause: &str) {
+    fn on_closed(&mut self, end: SessionEnd, cause: &str) {
         self.invoke("onClosed", |env, cb| {
             let jcause = JString::from_str(env, cause)?;
             env.call_method(
                 cb,
                 jni_str!("onClosed"),
-                jni_sig!((cause: JString) -> void),
-                &[JValue::Object(&jcause)],
+                jni_sig!((end: jint, cause: JString) -> void),
+                &[JValue::Int(end.code()), JValue::Object(&jcause)],
             )?;
             Ok(())
         });
