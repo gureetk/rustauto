@@ -33,10 +33,6 @@ internal class AppContent(private val context: Context) {
     }
     private var iconFailures = 0
 
-    fun clearCache() {
-        resourceIcons.clear()
-    }
-
     /**
      * The text and its shorter variants, longest first, as plain strings.
      * Distance and duration spans are written out; icon spans are dropped.

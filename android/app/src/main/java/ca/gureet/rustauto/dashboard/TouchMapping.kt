@@ -32,8 +32,9 @@ enum class TouchMode {
  * those are shifted by the margin, not scaled ([setVideoFrame]). [mode]
  * can force either reading, to test a car. A tap is a press and a release
  * on the same button; a press that slides off the button does
- * nothing, as on a phone. Only the first finger counts; anything else is for
- * the car app in Milestone 5.
+ * nothing, as on a phone. Only the first finger counts; gestures on
+ * the map go to the car app through
+ * [ca.gureet.rustauto.template.MapGestures].
  *
  * Pure Kotlin, unit tested on the JVM. Main thread only.
  */

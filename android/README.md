@@ -435,9 +435,7 @@ Background in
      in; Now Playing is on the album art; closing fades it out.
    - Turn the phone's animations off (Developer options, Animator duration
      scale: off): every transition becomes a short fade.
-4. Logs: `adb logcat -s rustauto rustauto-carhost`. `dashboard: first
-   paint … ms`, `dashboard: … paints, slowest … ms` and `media screen: …
-   paints, slowest … ms` show the paint cost on the phone.
+4. Logs: `adb logcat -s rustauto rustauto-carhost`.
 
 ## Architecture notes
 

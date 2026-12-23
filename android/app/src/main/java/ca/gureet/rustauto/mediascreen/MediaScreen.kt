@@ -69,9 +69,6 @@ class MediaScreen(
     var isOpen = false
         private set
 
-    /** The package of the app the screen is connected to, if any. */
-    val packageName: String? get() = host?.app?.packageName
-
     /**
      * Opens the screen. [playingPackage] is the app playing on the phone, if
      * rustauto knows it; that app is shown if it's a media app. Otherwise the

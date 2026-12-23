@@ -191,10 +191,6 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     /** The frame [dirty] clipped the next paint for; that paint draws it, not a newer one. */
     private var clipFor: MessageFrame? = null
 
-    private var paints = 0
-    private var paintNanos = 0L
-    private var slowestNanos = 0L
-
     /**
      * The next time the panel opens, it grows out of [tile] (a messaging
      * app's launcher icon) instead of sliding in. Main thread, before [show].
@@ -285,7 +281,6 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val current = clipFor ?: frame.get()
         clipFor = null
         val now = SystemClock.uptimeMillis()
-        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         height = canvas.height
         if (current != null) {
@@ -299,25 +294,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             }
         }
         painted.set(current)
-        recordPaint(SystemClock.elapsedRealtimeNanos() - start, canvas)
     }
-
-    /** Logs the first paint, then a summary every [PAINTS_PER_LOG] paints, like the dashboard. */
-    private fun recordPaint(nanos: Long, canvas: Canvas) {
-        paints++
-        paintNanos += nanos
-        slowestNanos = max(slowestNanos, nanos)
-        val name = part.name.lowercase()
-        if (paints == 1) {
-            Log.i(TAG, "messages $name: first paint ${ms(nanos)} ms at ${canvas.width}x${canvas.height}")
-        } else if (paints % PAINTS_PER_LOG == 0) {
-            Log.i(TAG, "messages $name: $PAINTS_PER_LOG paints, average ${ms(paintNanos / PAINTS_PER_LOG)} ms, slowest ${ms(slowestNanos)} ms")
-            paintNanos = 0L
-            slowestNanos = 0L
-        }
-    }
-
-    private fun ms(nanos: Long): String = "%.1f".format(nanos / 1_000_000f)
 
     // ------------------------------------------------------------------ banner
 
@@ -1026,7 +1003,6 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
 
     private companion object {
         const val TAG = "rustauto"
-        const val PAINTS_PER_LOG = 60
         const val ICON_UNITS = 24f
         const val ICON_STROKE = 2f
 

@@ -90,9 +90,6 @@ class MediaPainter : CanvasLayer.Painter {
         }
     }
 
-    private var paints = 0
-    private var slowestNanos = 0L
-
     /** Sets what to paint next, or null for nothing. Any thread. */
     fun show(next: MediaFrame?) {
         frame.set(next)
@@ -138,7 +135,6 @@ class MediaPainter : CanvasLayer.Painter {
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
-        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (current != null) {
             lastLayout = current.layout
@@ -150,12 +146,6 @@ class MediaPainter : CanvasLayer.Painter {
             }
         }
         painted.set(current)
-        val nanos = SystemClock.elapsedRealtimeNanos() - start
-        slowestNanos = max(slowestNanos, nanos)
-        if (++paints % PAINTS_PER_LOG == 0) {
-            Log.i(TAG, "media screen: $PAINTS_PER_LOG paints, slowest ${"%.1f".format(slowestNanos / 1_000_000f)} ms")
-            slowestNanos = 0L
-        }
     }
 
     private fun paintFrame(canvas: Canvas, f: MediaFrame) {
@@ -863,7 +853,6 @@ class MediaPainter : CanvasLayer.Painter {
         const val TAG = "rustauto"
         const val GLYPH_UNITS = 24f
         const val DISABLED_ALPHA = 100
-        const val PAINTS_PER_LOG = 120
 
         const val CORNER_DP = 28f
 

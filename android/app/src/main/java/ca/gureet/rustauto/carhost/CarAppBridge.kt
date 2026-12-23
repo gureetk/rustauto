@@ -68,7 +68,8 @@ import kotlin.math.min
  * hasn't sent its first template [START_TIMEOUT_MS] after binding is
  * reported as not answering; if it answers later after all, it carries on.
  *
- * Not here yet: touch on the map, and more than one app at a time.
+ * Gestures on the map go to the app too ([sendMapGesture]). One bridge hosts
+ * one app; switching apps makes a new one.
  *
  * Main thread only. Binder callbacks are posted to the main thread.
  */

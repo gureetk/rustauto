@@ -295,9 +295,6 @@ data class MediaLayout(
         const val NARROW_COLUMN_DP = 300f
         const val SEEK_TOUCH_DP = 28f
 
-        /** At most this many of the app's custom actions show, beside the transport buttons. */
-        const val MAX_CUSTOM = 2
-
         const val MESSAGE_MAX_DP = 520f
         const val MESSAGE_TITLE_DP = 22f
         const val MESSAGE_TEXT_DP = 16f

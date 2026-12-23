@@ -126,9 +126,6 @@ class MessageScreen(
     /** A banner is showing in the music player's place (the player shrinks beside it). */
     val bannerShowing: Boolean get() = view == null && bannerKey != null && bannerLayout != null
 
-    /** The banner or the panel is showing. */
-    val showing: Boolean get() = view != null || (bannerKey != null && bannerLayout != null)
-
     /** Unread conversations, for the rail's badge. */
     val unreadCount: Int get() = inbox.unread.size
 

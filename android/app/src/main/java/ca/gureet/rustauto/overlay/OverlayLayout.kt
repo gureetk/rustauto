@@ -66,7 +66,6 @@ data class OverlayLayout(
         const val DISTANCE_TEXT_DP = 40f
         const val DISTANCE_LINE_DP = 44f
         const val ROAD_TEXT_DP = 22f
-        const val ROAD_LINE_DP = 28f
 
         const val TURN_HEIGHT_DP = 108f
 
@@ -90,9 +89,6 @@ data class OverlayLayout(
         /** Size of the compact card, used when the map is narrower than [COMPACT_BELOW_DP]. */
         const val COMPACT_SCALE = 0.85f
         const val COMPACT_BELOW_DP = 400f
-
-        /** Nothing to show. */
-        fun empty(density: Float): OverlayLayout = OverlayLayout(density, null, null, null, null)
 
         /**
          * Stacks [parts] into one card whose top left is ([left], [top]),

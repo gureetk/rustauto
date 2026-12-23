@@ -105,8 +105,7 @@ data class DashboardFrame(
  * Painted on the compositor's GL thread, only when the frame changes: at
  * most once a second while music plays (the progress bar and clock), and
  * otherwise when something on it changes. The head unit only decodes the
- * video, so none of this costs it anything. Paint times are logged once a
- * minute or so to keep an eye on the phone's side.
+ * video, so none of this costs it anything.
  */
 class DashboardPainter : CanvasLayer.Painter {
     private val frame = AtomicReference<DashboardFrame?>(null)
@@ -134,10 +133,6 @@ class DashboardPainter : CanvasLayer.Painter {
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
     private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
     private val bold = Typeface.create(Typeface.DEFAULT, 700, false)
-
-    private var paints = 0
-    private var paintNanos = 0L
-    private var slowestNanos = 0L
 
     /** Sets what to paint next. Any thread. */
     fun show(next: DashboardFrame?) {
@@ -193,7 +188,6 @@ class DashboardPainter : CanvasLayer.Painter {
 
     override fun paint(canvas: Canvas) {
         val current = frame.get()
-        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         if (current != null) {
             try {
@@ -204,28 +198,7 @@ class DashboardPainter : CanvasLayer.Painter {
             }
         }
         painted.set(current)
-        recordPaint(SystemClock.elapsedRealtimeNanos() - start, canvas)
     }
-
-    /** Logs the first paint, then a summary every [PAINTS_PER_LOG] paints. */
-    private fun recordPaint(nanos: Long, canvas: Canvas) {
-        paints++
-        paintNanos += nanos
-        slowestNanos = max(slowestNanos, nanos)
-        if (paints == 1) {
-            Log.i(TAG, "dashboard: first paint ${ms(nanos)} ms at ${canvas.width}x${canvas.height}")
-        } else if (paints % PAINTS_PER_LOG == 0) {
-            Log.i(
-                TAG,
-                "dashboard: $PAINTS_PER_LOG paints, average ${ms(paintNanos / PAINTS_PER_LOG)} ms, " +
-                    "slowest ${ms(slowestNanos)} ms",
-            )
-            paintNanos = 0L
-            slowestNanos = 0L
-        }
-    }
-
-    private fun ms(nanos: Long): String = "%.1f".format(nanos / 1_000_000f)
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
@@ -753,7 +726,6 @@ class DashboardPainter : CanvasLayer.Painter {
         const val ICON_UNITS = 24f
         const val ICON_STROKE = 2f
         const val DISABLED_ALPHA = 100
-        const val PAINTS_PER_LOG = 60
 
         /** One more frame after a resize's end, so its last step is painted. */
         const val FRAME_MS = 17L

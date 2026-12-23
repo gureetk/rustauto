@@ -10,7 +10,6 @@ class PlaybackPositionTest {
         assertEquals(60_000, p.at(1_000))
         assertEquals(62_500, p.at(3_500))
         assertEquals(90_000, p.at(1_000_000))
-        assertEquals(1f, p.fraction(1_000_000), 0f)
     }
 
     @Test
@@ -23,7 +22,6 @@ class PlaybackPositionTest {
     fun speedAndMissingDurationAreHandled() {
         val p = PlaybackPosition(0, 0, 2f, playing = true, durationMs = 0)
         assertEquals(20_000, p.at(10_000))
-        assertEquals(0f, p.fraction(10_000), 0f)
         // A clock that went backwards doesn't move the track back.
         assertEquals(0, p.at(-5_000))
     }

@@ -351,8 +351,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays
   (progress bar), once a minute for the clock, and on taps, track changes
-  and navigation updates. It logs `dashboard: first paint … ms` and then
-  `dashboard: 60 paints, average … ms, slowest … ms`.
+  and navigation updates.
 - Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
   800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 
@@ -614,8 +613,6 @@ per video frame and only while something moves (`theme/Motion.kt`).
   of the buffer from the last frame), instead of the whole screen. A press
   or a new message that lands between choosing the line and painting it
   waits for the next frame, which is painted whole.
-- Logs: `messages banner: …` and `messages panel: … paints, average … ms,
-  slowest … ms`, like the dashboard's.
 - Play/Pause and Previous/Next shrink to 94% under the finger, with the
   tone over them.
 - Not animated yet: the split/full switch (the player and map snap to the

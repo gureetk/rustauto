@@ -39,9 +39,8 @@ data class CarTheme(
     /** End navigation, unread badges. */
     val error: Int,
     val onError: Int,
-    /** Widget shadows: a tight key shadow and a soft ambient one. */
+    /** The widgets' shadow. */
     val keyShadow: Int,
-    val ambientShadow: Int,
     /** Laid over a pressed button: 8% of [onSurface]. */
     val pressed: Int,
 ) {
@@ -62,7 +61,6 @@ data class CarTheme(
             error = 0xFFF2B8B5.toInt(),
             onError = 0xFF410002.toInt(),
             keyShadow = 0x80000000.toInt(),
-            ambientShadow = 0x40000000,
             pressed = 0x14ECECEE,
         )
 
@@ -82,7 +80,6 @@ data class CarTheme(
             error = 0xFFB3261E.toInt(),
             onError = 0xFFFFFFFF.toInt(),
             keyShadow = 0x40000000,
-            ambientShadow = 0x1F000000,
             pressed = 0x141A1A1C,
         )
 

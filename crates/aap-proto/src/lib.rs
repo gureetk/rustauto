@@ -6,7 +6,6 @@
 //! - [`wifi`]: the main AAP protocol (control, AV, input, sensor, navigation,
 //!   media and Wi-Fi channels). The upstream package is named
 //!   `androidauto.wifi`, but it covers the whole protocol.
-//! - [`bluetooth`]: the Bluetooth channel used for wireless setup.
 
 #![allow(
     missing_docs,
@@ -20,11 +19,6 @@
 /// Main AAP protocol messages (`androidauto.wifi` package).
 pub mod wifi {
     include!(concat!(env!("OUT_DIR"), "/androidauto.wifi.rs"));
-}
-
-/// Bluetooth channel messages (`androidauto.bluetooth` package).
-pub mod bluetooth {
-    include!(concat!(env!("OUT_DIR"), "/androidauto.bluetooth.rs"));
 }
 
 #[cfg(test)]
