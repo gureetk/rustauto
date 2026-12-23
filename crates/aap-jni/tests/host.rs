@@ -377,6 +377,14 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         );
     }
 
+    // All four frames are confirmed before the restart, so that the full window
+    // it waits for below is the restart's own.
+    wait_for_event(
+        &ev_rx,
+        &mut seen,
+        |ev| matches!(ev, RecordedEvent::VideoWindow(w) if *w == max_unacked),
+    );
+
     // Restart picture: STOP and a request for the screen, then START with a
     // new session id, and the callbacks that make the app build a new
     // encoder. The session stays up.
