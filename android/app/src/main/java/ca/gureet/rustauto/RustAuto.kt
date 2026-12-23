@@ -20,13 +20,15 @@ object RustAuto {
     external fun nativeImportIdentity(cert: ByteArray, key: ByteArray, label: String): String?
 
     /**
-     * Binds `127.0.0.1:port`, accepts one head-unit TCP connection, and runs an
-     * AAP session. With [wheelKeys] it asks the head unit for its steering
-     * wheel's media, call and voice keys ([RustAutoCallback.onKey]).
+     * Waits for Google's Desktop Head Unit on the abstract socket `rustauto`,
+     * which only `adb` can connect to (`adb forward tcp:5277
+     * localabstract:rustauto`), and runs an AAP session with it. With
+     * [wheelKeys] it asks the head unit for its steering wheel's media, call
+     * and voice keys ([RustAutoCallback.onKey]).
      *
      * @return opaque non-zero handle on success, or `0` on failure.
      */
-    external fun nativeStartTcp(port: Int, wheelKeys: Boolean, callback: RustAutoCallback): Long
+    external fun nativeStartDesk(wheelKeys: Boolean, callback: RustAutoCallback): Long
 
     /**
      * Takes sole ownership of a detached USB accessory `fd` obtained from
@@ -42,7 +44,7 @@ object RustAuto {
     /**
      * Runs an AAP session on the USB connection of [nativeOpenUsb]. If one
      * ran on it before, this one waits for the head unit to start over.
-     * [wheelKeys] as for [nativeStartTcp].
+     * [wheelKeys] as for [nativeStartDesk].
      *
      * @return opaque non-zero handle on success, or `0` on failure. Either
      * way the connection stays open.

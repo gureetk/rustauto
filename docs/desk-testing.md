@@ -113,13 +113,15 @@ H.264 encoder + `aap-jni` + `aap-core`) against the same DHU on your PC:
 
 1. Build and install the Android app (see [`android/README.md`](../android/README.md))
    and import your certificate and key PEM files in the app.
-2. Make sure `rustauto-desk` is not running on port `5277`, then forward port
-   `5277` to the phone over `adb`:
+2. Make sure `rustauto-desk` is not running on port `5277`, then forward that
+   port to rustauto's socket on the phone over `adb`:
    ```sh
-   adb forward tcp:5277 tcp:5277
+   adb forward tcp:5277 localabstract:rustauto
    ```
-3. In the **rustauto** app on the phone, tap **Start desk mode** (listens on
-   `127.0.0.1:5277` on the phone).
+3. In the **rustauto** app on the phone, tap **Start desk mode**. The socket
+   only accepts `adb`, so no other app on the phone can pose as a car. Before
+   December 2026 it was a TCP port: if the DHU doesn't connect, check that
+   `adb forward --list` says `localabstract:rustauto`.
 4. Start the DHU on your PC:
    ```sh
    $ANDROID_HOME/extras/google/auto/desktop-head-unit

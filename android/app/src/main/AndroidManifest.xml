@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <!-- Prerequisite for foregroundServiceType="connectedDevice" on Android 14+. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <!-- Needed for the localhost 127.0.0.1:5277 TCP socket in desk mode. -->
+    <!-- Pictures that music apps give as web addresses (see media/MediaArt). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- The rail's Wi-Fi or mobile signal; granted on install. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
