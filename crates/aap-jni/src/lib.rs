@@ -18,7 +18,7 @@
 //!   closes `fd` once and the USB accessory driver is never left in `EBUSY`.
 //!   The connection outlives the sessions on it; `nativeIsUsbOpen()` says
 //!   whether it still works. Both may be called from any thread.
-//! - `nativeStartTcp(port, callback)` and `nativeStartUsb(callback)` return an
+//! - `nativeStartDesk(callback)` and `nativeStartUsb(callback)` return an
 //!   opaque non-zero `jlong` handle (`Box<SessionHost>`) on success or `0` on
 //!   failure.
 //! - `nativeSubmitVideo(handle, buffer, offset, size, ptsUs, codecConfig)` and
@@ -38,6 +38,8 @@
 //!   JNI calls.
 
 pub mod android_log;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod desk;
 pub mod host;
 
 #[cfg(unix)]
@@ -489,69 +491,79 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeImportIdentity<'caller>
     })
 }
 
-/// Binds `127.0.0.1:port`, accepts one TCP connection, and runs an AAP session.
+/// Waits for Google's Desktop Head Unit on the abstract socket
+/// [`desk::DESK_SOCKET_NAME`], which only `adb` can connect to, and runs an AAP
+/// session with it.
 ///
 /// Returns a non-zero session handle on success or `0` on failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartDesk<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
-    port: jint,
     wheel_keys: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
-        let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
-            let Ok(port_u16) = u16::try_from(port) else {
-                tracing::error!(port, "nativeStartTcp called with out-of-range port");
-                return Ok(0);
-            };
-            if port_u16 == 0 {
-                tracing::error!("nativeStartTcp called with port 0");
-                return Ok(0);
-            }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = (&mut unowned_env, &callback, wheel_keys);
+            tracing::error!("nativeStartDesk is only supported on Linux and Android");
+            return 0;
+        }
 
-            let events = match prepare_jni_events(env, &callback) {
-                Ok(events) => events,
-                Err(err) => {
-                    tracing::error!(error = %err, "nativeStartTcp invalid callback");
-                    return Ok(0);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
+                let events = match prepare_jni_events(env, &callback) {
+                    Ok(events) => events,
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk invalid callback");
+                        return Ok(0);
+                    }
+                };
+
+                let (identities, identity_index) = match lock_identities().snapshot_for_session() {
+                    Ok(snap) => snap,
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk failed");
+                        return Ok(0);
+                    }
+                };
+
+                let config = SessionConfig {
+                    identity_index,
+                    keycodes: wheel_keycodes(wheel_keys),
+                    ..host_config()
+                };
+
+                let listener =
+                    match desk::DeskListener::bind(desk::DESK_SOCKET_NAME, &desk::ADB_UIDS) {
+                        Ok(listener) => listener,
+                        Err(err) => {
+                            tracing::error!(error = %err, "desk mode: can't listen for adb");
+                            return Ok(0);
+                        }
+                    };
+                match SessionHost::start_desk(
+                    listener,
+                    identities,
+                    config,
+                    events,
+                    Some(rotation_hook()),
+                ) {
+                    Ok(host) => Ok(host_to_handle(host)),
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk failed");
+                        Ok(0)
+                    }
                 }
-            };
+            });
 
-            let (identities, identity_index) = match lock_identities().snapshot_for_session() {
-                Ok(snap) => snap,
-                Err(err) => {
-                    tracing::error!(error = %err, "nativeStartTcp failed");
-                    return Ok(0);
-                }
-            };
-
-            let config = SessionConfig {
-                identity_index,
-                keycodes: wheel_keycodes(wheel_keys),
-                ..host_config()
-            };
-
-            match SessionHost::start_tcp(
-                port_u16,
-                identities,
-                config,
-                events,
-                Some(rotation_hook()),
-            ) {
-                Ok(host) => Ok(host_to_handle(host)),
-                Err(err) => {
-                    tracing::error!(port = port_u16, error = %err, "nativeStartTcp failed");
-                    Ok(0)
-                }
-            }
-        });
-
-        outcome.resolve::<jni::errors::LogErrorAndDefault>()
+            outcome.resolve::<jni::errors::LogErrorAndDefault>()
+        }
     }))
     .unwrap_or_else(|_| {
-        tracing::error!("panic caught in nativeStartTcp");
+        tracing::error!("panic caught in nativeStartDesk");
         0
     })
 }
@@ -859,7 +871,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRestartVideo<'caller>(
     }));
 }
 
-/// Frees a [`SessionHost`] handle allocated by `nativeStartTcp` or
+/// Frees a [`SessionHost`] handle allocated by `nativeStartDesk` or
 /// `nativeStartUsb` exactly once.
 ///
 /// Caller must ensure no concurrent `nativeSubmitVideo` or `nativeStop` calls

@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Foreground service (`foregroundServiceType="connectedDevice"`) owning at most
- * one active AAP session (TCP desk mode or USB), its [VideoEncoder], and the
+ * one active AAP session (desk mode or USB), its [VideoEncoder], and the
  * [Scene] that decides what the car screen shows (the chosen car app, or the
  * test pattern).
  *
@@ -128,10 +128,9 @@ class RustAutoService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
         when (intent?.action) {
-            ACTION_START_TCP -> {
-                val port = intent.getIntExtra(EXTRA_TCP_PORT, DEFAULT_DESK_PORT)
-                startForegroundWithText("Starting desk mode on 127.0.0.1:$port...")
-                startTcpSession(port)
+            ACTION_START_DESK -> {
+                startForegroundWithText(getString(R.string.desk_starting))
+                startDeskSession()
             }
             ACTION_START_USB -> onUsbAttached()
             ACTION_RECONNECT -> reconnect()
@@ -183,9 +182,9 @@ class RustAutoService : Service() {
         super.onDestroy()
     }
 
-    private fun startTcpSession(port: Int) {
+    private fun startDeskSession() {
         if (activeSession != null) {
-            Log.w(TAG, "Ignoring startTcpSession: a session is already active")
+            Log.w(TAG, "Ignoring startDeskSession: a session is already active")
             return
         }
         if (!ensureIdentityLoaded()) {
@@ -195,27 +194,26 @@ class RustAutoService : Service() {
 
         // Build the session (handle, encoder, callback) BEFORE the native start
         // call: Rust may deliver callbacks on its event thread before
-        // nativeStartTcp returns.
+        // nativeStartDesk returns.
         val session = newSession(usbConnection = null)
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartTcp(port, HostSettings.wheelKeys(this), callback)
+            RustAuto.nativeStartDesk(HostSettings.wheelKeys(this), callback)
         } catch (err: Throwable) {
-            Log.e(TAG, "nativeStartTcp threw", err)
+            Log.e(TAG, "nativeStartDesk threw", err)
             0L
         }
         if (rawHandle == 0L) {
-            val msg = "Failed to bind desk TCP port $port (check certificate and port availability)"
-            Log.e(TAG, msg)
-            failStart(session, msg)
+            Log.e(TAG, "Could not start desk mode")
+            failStart(session, getString(R.string.desk_failed))
             return
         }
 
         session.handle.attach(rawHandle)
         activeSession = session
 
-        val stateText = "Listening on 127.0.0.1:$port"
+        val stateText = getString(R.string.desk_waiting)
         SessionStatusStore.update {
             it.copy(
                 isRunning = true,
@@ -805,21 +803,18 @@ class RustAutoService : Service() {
         /** Upper bound on waiting for the car app to let go of its surface. */
         private const val SCENE_STOP_TIMEOUT_MS = 1_000L
 
-        const val DEFAULT_DESK_PORT = 5277
-        const val ACTION_START_TCP = "ca.gureet.rustauto.action.START_TCP"
+        const val ACTION_START_DESK = "ca.gureet.rustauto.action.START_DESK"
         const val ACTION_START_USB = "ca.gureet.rustauto.action.START_USB"
         const val ACTION_RECONNECT = "ca.gureet.rustauto.action.RECONNECT"
         const val ACTION_STOP = "ca.gureet.rustauto.action.STOP"
         const val ACTION_RESTART_PICTURE = "ca.gureet.rustauto.action.RESTART_PICTURE"
-        const val EXTRA_TCP_PORT = "ca.gureet.rustauto.extra.TCP_PORT"
 
         /** Where a [ACTION_RESTART_PICTURE] was asked for, for the log. */
         const val EXTRA_FROM = "ca.gureet.rustauto.extra.FROM"
 
-        fun startDeskMode(context: Context, port: Int = DEFAULT_DESK_PORT) {
+        fun startDeskMode(context: Context) {
             val intent = Intent(context, RustAutoService::class.java).apply {
-                action = ACTION_START_TCP
-                putExtra(EXTRA_TCP_PORT, port)
+                action = ACTION_START_DESK
             }
             context.startForegroundService(intent)
         }

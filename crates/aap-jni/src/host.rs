@@ -6,7 +6,10 @@
 
 use std::fmt;
 use std::io;
-use std::net::{SocketAddr, TcpListener};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::net::Shutdown;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
@@ -25,12 +28,18 @@ use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity}
 #[cfg(unix)]
 pub use aap_core::transport::UsbLink;
 use aap_core::transport::{CloseReason, Transport, TransportConfig, new_shared_tls};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use aap_core::transport::{SharedTls, TransportHandle};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use thiserror::Error;
 
-/// Poll interval for non-blocking `accept()` in TCP desk mode so [`SessionHost::stop`]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use crate::desk::DeskListener;
+
+/// Poll interval for non-blocking `accept()` in desk mode so [`SessionHost::stop`]
 /// interrupts listening promptly.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Local shutdown timeout matching `rustauto-desk` so stopping always finishes
@@ -65,16 +74,6 @@ pub enum HostError {
     /// Underlying TLS backend configuration error.
     #[error(transparent)]
     Tls(#[from] TlsError),
-
-    /// Failed to bind the localhost TCP listener for desk mode.
-    #[error("failed to bind TCP listener on {addr}: {source}")]
-    Bind {
-        /// Listen address that could not be bound.
-        addr: SocketAddr,
-        /// Underlying OS I/O error.
-        #[source]
-        source: io::Error,
-    },
 
     /// Failed to start the blocking transport threads.
     #[error("failed to start transport: {0}")]
@@ -339,7 +338,6 @@ pub type AuthRejectionHook = Box<dyn FnOnce(usize) + Send>;
 pub struct SessionHost {
     stop: Arc<AtomicBool>,
     events: EventSender,
-    local_addr: Option<SocketAddr>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -347,34 +345,24 @@ impl fmt::Debug for SessionHost {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SessionHost")
             .field("stopped", &self.stop.load(Ordering::Acquire))
-            .field("local_addr", &self.local_addr)
             .field("has_worker", &self.worker.is_some())
             .finish()
     }
 }
 
 impl SessionHost {
-    /// Binds `127.0.0.1:port`, accepts one TCP head-unit connection, and runs
-    /// an AAP session over [`Transport::spawn_tcp`]. `on_auth_rejected` is
-    /// called if the head unit rejects the presented certificate.
-    ///
-    /// Pass `port == 0` in tests to bind an ephemeral localhost port and inspect
-    /// it via [`Self::local_addr`].
-    pub fn start_tcp<E: HostEvents>(
-        port: u16,
+    /// Waits for one head unit on `listener` and runs an AAP session with it.
+    /// `on_auth_rejected` is called if the head unit rejects the presented
+    /// certificate.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn start_desk<E: HostEvents>(
+        listener: DeskListener,
         identities: Vec<PhoneIdentity>,
         config: SessionConfig,
         events: E,
         on_auth_rejected: Option<AuthRejectionHook>,
     ) -> Result<Self, HostError> {
         let backend = build_backend(identities, config.identity_index)?;
-        let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let listener = TcpListener::bind(bind_addr).map_err(|source| HostError::Bind {
-            addr: bind_addr,
-            source,
-        })?;
-        let local_addr = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
         let (event_tx, event_rx) = event_channel();
@@ -386,9 +374,8 @@ impl SessionHost {
         let worker = thread::Builder::new()
             .name("rustauto-session".to_owned())
             .spawn(move || {
-                run_tcp_worker(
+                run_desk_worker(
                     listener,
-                    local_addr,
                     backend,
                     config,
                     app_tx,
@@ -403,7 +390,6 @@ impl SessionHost {
         Ok(Self {
             stop,
             events: event_tx,
-            local_addr: Some(local_addr),
             worker: Some(worker),
         })
     }
@@ -411,8 +397,9 @@ impl SessionHost {
     /// Runs an AAP session on a USB accessory connection. The connection
     /// outlives it: once it's over, or while it's finishing, another session
     /// can be started on the same `link`. That one waits for the head unit to
-    /// start over ([`UsbLink`]), and says so with state `"TlsHandshake"`. `on_auth_rejected` is as for
-    /// [`Self::start_tcp`].
+    /// start over ([`UsbLink`]), and says so with state `"TlsHandshake"`.
+    /// `on_auth_rejected` is called if the head unit rejects the presented
+    /// certificate.
     #[cfg(unix)]
     pub fn start_usb<E: HostEvents>(
         link: &UsbLink,
@@ -468,15 +455,8 @@ impl SessionHost {
         Ok(Self {
             stop,
             events: event_tx,
-            local_addr: None,
             worker: Some(worker),
         })
-    }
-
-    /// Bound TCP listener address for sessions started with [`Self::start_tcp`].
-    #[must_use]
-    pub const fn local_addr(&self) -> Option<SocketAddr> {
-        self.local_addr
     }
 
     /// Submits an H.264 access unit or codec config as
@@ -770,10 +750,33 @@ fn dispatch_session_event<E: HostEvents>(
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn spawn_desk_transport(
+    stream: UnixStream,
+    tls: SharedTls,
+    events: EventSender,
+) -> Result<TransportHandle, TransportError> {
+    let reader = stream.try_clone()?;
+    let closing = stream.try_clone()?;
+    let closer = Box::new(move || {
+        if let Err(err) = closing.shutdown(Shutdown::Both) {
+            tracing::debug!(error = %err, "desk mode: closing the socket failed");
+        }
+    });
+    Transport::spawn_with_closer(
+        reader,
+        stream,
+        tls,
+        TransportConfig::default(),
+        closer,
+        events,
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::too_many_arguments)]
-fn run_tcp_worker(
-    listener: TcpListener,
-    local_addr: SocketAddr,
+fn run_desk_worker(
+    listener: DeskListener,
     backend: Arc<RustlsBackend>,
     config: SessionConfig,
     app_tx: mpsc::Sender<SessionEvent>,
@@ -784,10 +787,9 @@ fn run_tcp_worker(
     on_auth_rejected: Option<AuthRejectionHook>,
 ) {
     tracing::info!(
-        listen = %local_addr,
         identity_index = config.identity_index,
         identities = backend.identities().len(),
-        "listening for head unit TCP connection on {local_addr}"
+        "desk mode: waiting for a head unit over adb"
     );
 
     let stream = loop {
@@ -801,8 +803,8 @@ fn run_tcp_worker(
         }
 
         match listener.accept() {
-            Ok((stream, peer_addr)) => {
-                tracing::info!(peer = %peer_addr, "accepted TCP head unit connection");
+            Ok(stream) => {
+                tracing::info!("desk mode: a head unit connected over adb");
                 break stream;
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -810,7 +812,7 @@ fn run_tcp_worker(
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => {
-                tracing::error!(error = %err, "TCP accept failed");
+                tracing::error!(error = %err, "desk mode: accept failed");
                 let cause = CloseCause::Transport(CloseReason::Io {
                     kind: err.kind(),
                     message: err.to_string(),
@@ -828,29 +830,11 @@ fn run_tcp_worker(
     // second connection cannot queue up while this session runs.
     drop(listener);
 
-    if let Err(err) = stream.set_nonblocking(false) {
-        tracing::error!(error = %err, "failed to configure accepted TCP stream as blocking");
-        let cause = CloseCause::Transport(CloseReason::Io {
-            kind: err.kind(),
-            message: err.to_string(),
-        });
-        let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
-        let _ = app_tx.send(SessionEvent::Closed(cause));
-        drop(app_tx);
-        let _ = event_thread.join();
-        return;
-    }
-
     let tls = new_shared_tls();
-    let handle = match Transport::spawn_tcp(
-        stream,
-        Arc::clone(&tls),
-        TransportConfig::default(),
-        event_tx,
-    ) {
+    let handle = match spawn_desk_transport(stream, Arc::clone(&tls), event_tx) {
         Ok(handle) => handle,
         Err(err) => {
-            tracing::error!(error = %err, "failed to spawn TCP transport");
+            tracing::error!(error = %err, "desk mode: failed to start the transport");
             let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
             let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
             let _ = app_tx.send(SessionEvent::Closed(cause));

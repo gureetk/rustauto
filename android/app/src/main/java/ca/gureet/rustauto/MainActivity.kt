@@ -137,7 +137,7 @@ class MainActivity : AppCompatActivity() {
 
         btnStartDesk.setOnClickListener {
             requestNotificationPermissionIfNeeded()
-            RustAutoService.startDeskMode(this, RustAutoService.DEFAULT_DESK_PORT)
+            RustAutoService.startDeskMode(this)
         }
 
         btnStop.setOnClickListener {

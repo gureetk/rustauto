@@ -147,15 +147,17 @@ MTP, then delete the temporary copies after importing):
 See [`docs/desk-testing.md`](../docs/desk-testing.md) for DHU installation
 details. To test the Android app against the DHU on your PC:
 
-1. Forward TCP port `5277` from the PC to the phone over `adb`:
+1. Forward TCP port `5277` on the PC to rustauto's socket on the phone over
+   `adb`:
    ```sh
-   adb forward tcp:5277 tcp:5277
+   adb forward tcp:5277 localabstract:rustauto
    ```
    (If you previously ran `rustauto-desk` on the PC, stop it first so port
    `5277` is free.)
 2. Open **rustauto** on the phone (after importing your certificate and key) and
-   tap **Start desk mode**. The foreground service binds `127.0.0.1:5277` on
-   the phone and shows `Listening on 127.0.0.1:5277`.
+   tap **Start desk mode**. It shows that it's waiting for the Desktop
+   Head Unit. The socket only accepts `adb`, so no other app on the phone can
+   pose as a car.
 3. On the PC, start Google's Desktop Head Unit:
    ```sh
    $ANDROID_HOME/extras/google/auto/desktop-head-unit
@@ -448,7 +450,7 @@ Background in
   `dup().detachFd()`) and hands the raw fd to `nativeOpenUsb`. Rust closes it
   exactly once, when the accessory is unplugged, and it's never opened twice.
 - `RustAutoService`: `connectedDevice` foreground service enforcing one session
-  at a time across both TCP desk mode and USB accessory mode
+  at a time across both desk mode and USB accessory mode
   (`nativeStartUsb`). After a USB session it waits for the car to start the
   next one, unless the user pressed Stop.
 - `VideoEncoder` + `VideoPacer` + `FrameSchedule`: `MediaCodec` H.264

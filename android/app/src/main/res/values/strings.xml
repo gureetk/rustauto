@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">rustauto</string>
-    <string name="desk_hint">Desk test: run "adb forward tcp:5277 tcp:5277" on your PC, tap Start desk mode, then start the DHU.</string>
+    <string name="desk_hint">Desk test: run "adb forward tcp:5277 localabstract:rustauto" on your PC, tap Start desk mode, then start the DHU.</string>
     <string name="btn_import_cert">Import certificate</string>
     <string name="btn_start_desk">Start desk mode</string>
+    <string name="desk_starting">Starting desk mode</string>
+    <string name="desk_waiting">Desk mode: waiting for the Desktop Head Unit</string>
+    <string name="desk_failed">Desk mode couldn\'t start. If it was just stopped, wait a few seconds and try again. The exported log says why.</string>
     <string name="btn_stop">Stop</string>
     <string name="restart_picture">Restart picture</string>
     <string name="show_on_car">Show rustauto on the car</string>
