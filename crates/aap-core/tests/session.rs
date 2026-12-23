@@ -972,6 +972,118 @@ fn unit_negative_ping_timeout_and_mismatched_pong_ignored() {
 }
 
 #[test]
+fn unit_ready_ignores_unexpected_and_malformed_head_unit_messages() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, t0);
+
+    // A known control message that makes no sense once Ready.
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+                    status: wifi::status::Enum::Ok as i32,
+                }),
+            )),
+            t0,
+        )
+        .expect("unexpected message is ignored while Ready");
+    assert!(out.is_empty());
+
+    // A ping request whose protobuf body is garbage.
+    let out = session
+        .handle(
+            SessionInput::Message(Message {
+                channel: CONTROL_CHANNEL_ID,
+                flags: MessageFlags::new(false, true),
+                payload: Bytes::from_static(&[0x00, 0x0b, 0xFF, 0xFF, 0xFF, 0xFF]),
+            }),
+            t0,
+        )
+        .expect("malformed message is ignored while Ready");
+    assert!(out.is_empty());
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // The session still answers pings afterwards.
+    let out = session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::PingRequest(wifi::PingRequest { timestamp: 42 }),
+            )),
+            t0,
+        )
+        .expect("ping");
+    assert!(matches!(
+        control::decode(&sent_messages(&out).first().expect("pong").payload),
+        Ok(ControlMessage::PingResponse(wifi::PingResponse {
+            timestamp: 42
+        }))
+    ));
+}
+
+#[test]
+fn unit_unanswered_ping_does_not_close_while_head_unit_keeps_sending() {
+    let t0 = Instant::now();
+    let cfg = test_config();
+    let mut session = Session::new(cfg.clone(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, t0);
+
+    let t_ping = t0 + cfg.ping_interval;
+    let out = session
+        .handle(SessionInput::Tick, t_ping)
+        .expect("send ping");
+    assert_eq!(sent_messages(&out).len(), 1);
+
+    // The head unit never answers our ping but keeps pinging us.
+    let t_heard = t_ping + cfg.ping_timeout - Duration::from_millis(500);
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::PingRequest(wifi::PingRequest { timestamp: 9 }),
+            )),
+            t_heard,
+        )
+        .expect("head unit ping");
+
+    let t_deadline = t_ping + cfg.ping_timeout;
+    let out = session
+        .handle(SessionInput::Tick, t_deadline)
+        .expect("deadline tick");
+    assert!(close_causes(&out).is_empty());
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // The next tick pings again.
+    let out = session
+        .handle(SessionInput::Tick, t_deadline + Duration::from_millis(10))
+        .expect("re-ping");
+    assert!(matches!(
+        control::decode(&sent_messages(&out).first().expect("ping").payload),
+        Ok(ControlMessage::PingRequest(_))
+    ));
+
+    // Silence for a whole timeout still closes the session.
+    let out = session
+        .handle(
+            SessionInput::Tick,
+            t_deadline + Duration::from_millis(10) + cfg.ping_timeout,
+        )
+        .expect("timeout tick");
+    assert!(matches!(
+        close_causes(&out).as_slice(),
+        [CloseCause::PingTimeout]
+    ));
+}
+
+#[test]
 fn unit_negative_channel_open_fail_non_video_vs_video() {
     let t0 = Instant::now();
 
