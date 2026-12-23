@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">rustauto</string>
     <string name="desk_hint">Desk test: run "adb forward tcp:5277 tcp:5277" on your PC, tap Start desk mode, then start the DHU.</string>
     <string name="btn_import_cert">Import certificate</string>
@@ -33,7 +33,8 @@
     <string name="status_app_waiting">%1$s: waiting for the car</string>
     <string name="status_reconnecting">Reconnecting…</string>
     <string name="status_stopping">Stopping…</string>
-    <string name="status_video">%1$dx%2$d, %3$d fps, %4$d dpi, shows %5$dx%6$d, up to %7$d unconfirmed</string>
+    <!-- dpi and fps are units, which are written the same for any number. -->
+    <string name="status_video" tools:ignore="PluralsCandidate">%1$dx%2$d, %3$d fps, %4$d dpi, shows %5$dx%6$d, up to %7$d unconfirmed</string>
     <string name="status_video_paused">%1$s (paused)</string>
     <string name="usb_starting">Starting a session over USB…</string>
     <string name="usb_connecting">Plugged in, waiting for the car</string>
