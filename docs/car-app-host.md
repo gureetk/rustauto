@@ -314,6 +314,12 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   ends it, and the next one answers. After three sessions in a row that each
   lasted less than 10 seconds rustauto stops waiting (`WaitForCar`).
 
+  A head unit that goes quiet while connecting, up to and including its
+  answer to the video setup, ends the session 15 seconds after its
+  `VERSION_REQUEST`, and rustauto waits for the next one. Waiting for that
+  request has no limit. Neither has the request for the car's screen, because
+  the driver may have chosen the car's own: that's only logged.
+
   Reconnect to the car, in the phone app and its notification, does the same
   by hand: it says goodbye if a session is running, then waits. Use it when
   the car's screen is stuck and asking for it back doesn't help. It also
@@ -324,7 +330,10 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 
   Log: `USB connection 1: opened`, `USB link: waiting for the head unit to
   start over`, `USB link: the head unit started over; ending its last
-  session` and `USB link: skipped 480 bytes left over from the last session`.
+  session`, `USB link: skipped 480 bytes left over from the last session`,
+  `head unit stopped answering while connecting (no service list within 15 s)`
+  and `the head unit hasn't answered the request for its screen for 5 s; still
+  waiting`.
 - Drawing cost: the dashboard is painted on the phone (the head unit only
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays
