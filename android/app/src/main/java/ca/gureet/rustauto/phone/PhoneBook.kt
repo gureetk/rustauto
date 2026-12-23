@@ -45,6 +45,9 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
     private val worker = Executors.newSingleThreadExecutor()
     private val names = mutableMapOf<String, String?>()
 
+    /** [contacts] by number. Built on [worker], replaced on the main thread. */
+    private var index = NameIndex(emptyList()) { _, _ -> false }
+
     var contacts: List<Contact> = emptyList()
         private set
     var recents: List<RecentCall> = emptyList()
@@ -62,10 +65,18 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         worker.execute {
             val loadedContacts = if (readContacts) safely("contacts") { loadContacts() } else emptyList()
             val loadedRecents = if (readLog) safely("call history") { loadRecents() } else emptyList()
+            val country = countryIso()
+            val loadedIndex = NameIndex(loadedContacts) { contact, number -> sameNumber(contact, number, country) }
+            // Matched here so the list draws without comparing numbers. The
+            // ones not found are left to nameFor, which asks the provider.
+            val found = loadedRecents.map { it.number }.distinct()
+                .mapNotNull { number -> loadedIndex.nameFor(number)?.let { number to it } }
             main.post {
                 contacts = loadedContacts
                 recents = loadedRecents
+                index = loadedIndex
                 names.clear()
+                names.putAll(found)
                 onChanged()
             }
         }
@@ -75,18 +86,21 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
      * The contact name for [address], if it's in [contacts]; otherwise the
      * contacts provider's own lookup runs in the background, which matches
      * numbers however they're written (+1 and the area code or not), and
-     * [onChanged] fires if it finds one. Main thread; cached per number.
+     * [onChanged] fires if it finds one. An address that isn't a plain
+     * number is compared with [contacts] in the background too. Main
+     * thread; cached per number.
      */
     fun nameFor(address: String?): String? {
         val number = CallerNumber.of(address) ?: return null
         if (number in names) return names[number]
-        val country = countryIso()
-        val found = contacts.firstOrNull { sameNumber(it.number, number, country) }?.name
+        val index = index
+        val quick = index.isQuick(number)
+        val found = if (quick) index.nameFor(number) else null
         names[number] = found
         if (found == null && canReadContacts) {
             worker.execute {
                 val looked = try {
-                    lookUp(number)
+                    (if (quick) null else index.nameFor(number)) ?: lookUp(number)
                 } catch (e: RuntimeException) {
                     null
                 }
@@ -110,7 +124,7 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         return null
     }
 
-    /** The country numbers are read in: the network's or SIM's, else the phone's region setting. */
+    /** The country numbers are read in: the network's or SIM's, else the phone's region setting. Worker thread. */
     private fun countryIso(): String {
         val tm = context.getSystemService(TelephonyManager::class.java)
         val iso = try {
