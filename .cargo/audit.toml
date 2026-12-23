@@ -1,0 +1,13 @@
+# Settings for `cargo audit`, which CI runs on both lockfiles.
+
+[advisories]
+ignore = [
+    # time 0.3.45: stack exhaustion when parsing untrusted input in the
+    # RFC 2822 format. Only x509-parser and asn1-rs pull in `time` here, and
+    # they parse ASN.1 timestamps and only format RFC 2822, so the affected
+    # parser is never reached. The fix (time 0.3.47 or later) needs Rust 1.88,
+    # and the workspace declares rust-version 1.85, which holds `time` at
+    # 0.3.45 in Cargo.lock. Remove this entry once rust-version is 1.88 or
+    # later and `cargo update -p time` has been run.
+    "RUSTSEC-2026-0009",
+]
