@@ -56,6 +56,9 @@ data class PhoneLayout(
         inside(h.rect, x, y) && (h.target !is PhoneTarget.Row || list == null || inside(list, x, y))
     }?.target
 
+    /** The list's rows at least partly on screen, by index. */
+    val visibleRows: List<Int> get() = hits.mapNotNull { (it.target as? PhoneTarget.Row)?.index }
+
     fun rectOf(target: PhoneTarget): PixelRect? = hits.firstOrNull { it.target == target }?.rect
 
     companion object {

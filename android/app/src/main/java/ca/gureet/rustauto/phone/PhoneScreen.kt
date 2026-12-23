@@ -311,7 +311,7 @@ class PhoneScreen(
                 }
                 dialWatch.notice != null -> frame.copy(notice = dialWatch.notice)
                 tab == PhoneTab.RECENTS -> frame.copy(
-                    rows = book.recents.map { r ->
+                    rows = visible(l, book.recents) { r ->
                         val name = book.nameFor(r.number) ?: r.name
                         val who = name ?: r.number
                         PhoneRow(
@@ -324,13 +324,17 @@ class PhoneScreen(
                     empty = if (book.canReadCallLog) "No recent calls" else "Allow call log access in rustauto's car screen settings",
                 )
                 tab == PhoneTab.CONTACTS -> frame.copy(
-                    rows = book.contacts.map { PhoneRow(if (it.starred) "★ ${it.name}" else it.name, it.number, avatar = it.name) },
+                    rows = visible(l, book.contacts) { PhoneRow(if (it.starred) "★ ${it.name}" else it.name, it.number, avatar = it.name) },
                     empty = if (book.canReadContacts) "No contacts with a phone number" else "Allow contacts access in rustauto's car screen settings",
                 )
                 else -> frame
             },
         )
     }
+
+    /** Words only the rows of [items] on screen: scrolling does this for every frame. */
+    private fun <T> visible(l: PhoneLayout, items: List<T>, word: (T) -> PhoneRow): Map<Int, PhoneRow> =
+        l.visibleRows.filter { it in items.indices }.associateWith { word(items[it]) }
 
     /** What was last logged about the caller, so each change is logged once. */
     private var loggedCaller: String? = null

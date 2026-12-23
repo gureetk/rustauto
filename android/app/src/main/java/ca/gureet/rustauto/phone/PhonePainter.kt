@@ -35,7 +35,8 @@ data class PhoneFrame(
     val layout: PhoneLayout,
     val theme: CarTheme,
     val pressed: PhoneTarget?,
-    val rows: List<PhoneRow> = emptyList(),
+    /** The rows on screen ([PhoneLayout.visibleRows]), by index. */
+    val rows: Map<Int, PhoneRow> = emptyMap(),
     /** Shown in the list's place when it has no rows (no permission, or nothing there). */
     val empty: String? = null,
     val typed: String = "",
@@ -285,7 +286,7 @@ class PhonePainter : CanvasLayer.Painter {
         val textLeft = pad + avatar + pad
         for (hit in l.hits) {
             val index = (hit.target as? PhoneTarget.Row)?.index ?: continue
-            val row = f.rows.getOrNull(index) ?: continue
+            val row = f.rows[index] ?: continue
             val r = hit.rect
             if (f.pressed == hit.target) {
                 fill.color = t.pressed
