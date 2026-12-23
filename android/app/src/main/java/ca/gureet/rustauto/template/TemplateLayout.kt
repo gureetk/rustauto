@@ -64,7 +64,7 @@ sealed interface TemplateTarget {
  *   the map's top-left corner (the design's search card): the app's Search
  *   action as a search box, and its other actions as chips under it. While
  *   navigating, the strip's icons (Vela's volume) join the map buttons'
- *   pill, its End button goes in the turn card's ETA row ([isEnd]), and any
+ *   pill, its End button goes in the turn card's ETA row ([ButtonRules.isEnd]), and any
  *   titled actions are pills in the top-right corner. The map buttons are
  *   one vertical pill in the bottom-right corner, the app's re-centre
  *   nearest the corner.
@@ -266,18 +266,6 @@ data class TemplateLayout(
         /** Whether a row leaves room for an image at its start. */
         fun hasImage(row: ScreenRow): Boolean = row.image != null || row.marker != null
 
-        /**
-         * The app's End navigation button: a primary icon on a coloured
-         * background (Vela's red X). The turn card draws it in its ETA row.
-         */
-        fun isEnd(action: ScreenAction): Boolean =
-            action.kind == ActionKind.CUSTOM && action.primary && action.background != null &&
-                action.title.isNullOrEmpty() && action.icon != null
-
-        /** The action strip's search action, by its title: Vela's is "Search". */
-        fun isSearch(action: ScreenAction): Boolean = action.title?.contains("search", ignoreCase = true) == true ||
-            (action.title.isNullOrEmpty() && action.icon?.name?.contains("search", ignoreCase = true) == true)
-
         /** A list screen that fits in a card beside the map (Saved, Settings): no search box, keyboard or message. */
         fun compactList(screen: CarScreen): Boolean =
             screen.kind == ScreenKind.FULL && screen.search == null && screen.message == null &&
@@ -302,6 +290,7 @@ data class TemplateLayout(
          * turn card, the mini player), which the strips and the card keep
          * clear of. [toast] is the app's toast text, if one is showing.
          * [appName] goes in the search card's box ("Search Vela Maps").
+         * [rules] say which of the app's buttons are Search and End.
          */
         fun compute(
             screen: CarScreen,
@@ -314,12 +303,13 @@ data class TemplateLayout(
             toast: String? = null,
             appName: String? = null,
             endInCard: Boolean = false,
+            rules: ButtonRules = ButtonRules.NONE,
         ): TemplateLayout {
             val d = density.coerceAtLeast(0.1f)
             val s = scale.coerceAtLeast(0.1f)
             // Full screens have the whole map; only a card beside the map shrinks.
             val content = if (screen.kind == ScreenKind.MAP_WITH_CARD) s * compactFactor(area, d) else s
-            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName, endInCard)
+            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName, endInCard, rules)
             when (screen.kind) {
                 ScreenKind.FULL -> if (compactList(screen)) b.mapWithCard() else b.full()
                 ScreenKind.MAP_WITH_CARD -> b.mapWithCard()
@@ -351,8 +341,9 @@ data class TemplateLayout(
         val state: TemplateState,
         val measure: TextMeasure,
         val appName: String?,
-        /** The turn card draws the app's End button ([isEnd]), so it's left out here. */
+        /** The turn card draws the app's End button ([ButtonRules.isEnd]), so it's left out here. */
         val endInCard: Boolean,
+        val rules: ButtonRules,
     ) {
         var panel: PixelRect? = null
         var card: PixelRect? = null
@@ -465,7 +456,7 @@ data class TemplateLayout(
 
             // The app's home list (its icon, not Back, in the header) with a Search action: the
             // design's search box in place of the title, as on the plain map's search card.
-            val search = screen.actions.firstOrNull { it.drawable && it.kind == ActionKind.CUSTOM && isSearch(it) }
+            val search = screen.actions.firstOrNull { it.drawable && it.kind == ActionKind.CUSTOM && rules.isSearch(it) }
                 ?.takeIf { screen.header?.start?.kind == ActionKind.APP_ICON }
             val h = if (search != null) null else screen.header
             val searchHeight = if (search != null) cpx(SEARCH_BOX_DP) + 2 * cpx(SEARCH_CARD_PADDING_DP) else 0
@@ -531,7 +522,7 @@ data class TemplateLayout(
         fun searchCard(): Boolean {
             val actions = screen.actions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
             if (actions.isEmpty()) return false
-            val search = actions.firstOrNull { isSearch(it) }
+            val search = actions.firstOrNull { rules.isSearch(it) }
             val chips = actions.filter { it !== search }
             val left = area.left + margin
             val top = area.top + margin
@@ -669,7 +660,7 @@ data class TemplateLayout(
          */
         fun strips(leftLimit: Int, exclude: ScreenAction? = null, onePill: Boolean = false) {
             val all = screen.actions
-                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && isEnd(it)) && it !== exclude }
+                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && rules.isEnd(it)) && it !== exclude }
                 .take(MAX_STRIP_ACTIONS)
             val joins = screen.kind == ScreenKind.MAP
             val pillActions = if (joins) all.filter { it.title.isNullOrEmpty() && it.icon != null && !it.primary } else emptyList()

@@ -26,6 +26,8 @@ class TemplateController(
     private val onScreenChanged: () -> Unit,
     /** The app's name, for the search card ("Search Vela Maps"). */
     private val appName: String? = null,
+    /** Which of the app's buttons are its Search and End. */
+    private val rules: ButtonRules = ButtonRules.NONE,
 ) {
     /** Day or night colours, set by the scene before it renders. */
     var theme: CarTheme = CarTheme.NIGHT
@@ -59,7 +61,7 @@ class TemplateController(
 
     /** The app's End navigation button, drawn in the turn card's ETA row instead of over the map. */
     val endAction: ScreenAction?
-        get() = screen?.takeIf { it.kind == ScreenKind.MAP }?.actions?.firstOrNull { TemplateLayout.isEnd(it) }
+        get() = screen?.takeIf { it.kind == ScreenKind.MAP }?.actions?.firstOrNull { rules.isEnd(it) }
 
     /** Taps the app's End navigation button (from the turn card). */
     fun endNavigation() {
@@ -158,7 +160,7 @@ class TemplateController(
         val next = if (s == null || p == null) {
             null
         } else {
-            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast, appName, p.endInCard)
+            TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast, appName, p.endInCard, rules)
         }
         layout = next
         // The layout keeps the scroll inside the list.
