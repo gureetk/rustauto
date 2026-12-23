@@ -285,6 +285,15 @@ impl CloseCause {
             _ => SessionEnd::Failed,
         }
     }
+
+    /// Whether the head unit turned down the phone's certificate, so the next
+    /// session should offer another one ([`next_identity`]).
+    ///
+    /// [`next_identity`]: crate::tls::rustls_backend::next_identity
+    #[must_use]
+    pub const fn certificate_rejected(&self) -> bool {
+        matches!(self, Self::TlsAlert { .. } | Self::AuthFailed { .. })
+    }
 }
 
 impl fmt::Display for CloseCause {
