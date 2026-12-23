@@ -10,6 +10,7 @@
 //! - [`input`]: input channel messages (touch events, key bindings).
 //! - [`sensor`]: sensor channel messages (night mode).
 //! - [`session`]: the session state machine. Pure, no I/O.
+//! - [`events`]: the channel a running session gets messages and commands on.
 //! - [`runner`]: blocking loop wiring a [`transport::Transport`] to a [`session::Session`].
 //! - [`writer`]: single writer with per-priority plaintext queues; encrypts at write time.
 //! - [`transport`]: sole owner of the USB accessory fd; blocking reader and writer threads.
@@ -17,6 +18,7 @@
 pub mod av;
 pub mod control;
 pub mod error;
+pub mod events;
 pub mod framing;
 pub mod input;
 pub mod runner;

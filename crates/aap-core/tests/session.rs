@@ -24,8 +24,9 @@ use rustls::CertificateError;
 use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{Error, SessionError, TlsError};
+use aap_core::events::event_channel;
 use aap_core::framing::{Message, MessageFlags};
-use aap_core::runner::{run_session, run_session_with_shutdown};
+use aap_core::runner::run_session;
 use aap_core::sensor::SensorKind;
 use aap_core::session::{
     AudioStreamType, ChannelState, ChannelType, CloseCause, HeadUnitInfo, Session, SessionConfig,
@@ -39,7 +40,7 @@ use aap_core::writer::{OutgoingMessage, Priority};
 use common::{
     CH_AUDIO, CH_INPUT, CH_SENSOR, CH_VENDOR, CH_VIDEO, ECDSA_V1_CERT, ECDSA_V1_KEY, FakeHeadUnit,
     RSA_V1_CERT, RSA_V1_KEY, TEST_TIMEOUT, TestV1CertVerifier, client_feed, client_take_outgoing,
-    make_tls12_client, parse_first_cert_der, realistic_service_discovery_response,
+    make_tls12_client, parse_first_cert_der, realistic_service_discovery_response, spawn_transport,
 };
 
 fn test_backend() -> Arc<dyn TlsBackend> {
@@ -1327,7 +1328,7 @@ fn spawn_runner_pair(
         .try_clone()
         .expect("clone transport stream");
     let tls = new_shared_tls();
-    let (handle, transport_rx) = Transport::spawn(
+    let (handle, transport_rx) = spawn_transport(
         transport_reader,
         transport_stream,
         Arc::clone(&tls),
@@ -1337,7 +1338,16 @@ fn spawn_runner_pair(
 
     let session = Session::new(cfg, test_backend(), tls);
     let (app_tx, app_rx) = mpsc::channel();
-    let runner_thread = thread::spawn(move || run_session(handle, transport_rx, session, app_tx));
+    let runner_thread = thread::spawn(move || {
+        run_session(
+            handle,
+            transport_rx,
+            session,
+            app_tx,
+            &AtomicBool::new(false),
+            &mut (),
+        )
+    });
 
     let client = make_tls12_client(verifier, sni);
     let hu = FakeHeadUnit::from_unix(peer_stream, client);
@@ -2242,9 +2252,14 @@ fn spawn_tcp_runner_pair(
     let (server_stream, _) = listener.accept().expect("accept TCP connection");
 
     let tls = new_shared_tls();
-    let (handle, transport_rx) =
-        Transport::spawn_tcp(server_stream, Arc::clone(&tls), TransportConfig::default())
-            .expect("spawn_tcp");
+    let (event_tx, transport_rx) = event_channel();
+    let handle = Transport::spawn_tcp(
+        server_stream,
+        Arc::clone(&tls),
+        TransportConfig::default(),
+        event_tx,
+    )
+    .expect("spawn_tcp");
 
     let session = Session::new(cfg, test_backend(), tls);
     let (app_tx, app_rx) = mpsc::channel();
@@ -2253,8 +2268,14 @@ fn spawn_tcp_runner_pair(
     let (done_tx, done_rx) = mpsc::channel();
 
     let runner = thread::spawn(move || {
-        let cause =
-            run_session_with_shutdown(handle, transport_rx, session, app_tx, &shutdown_for_runner);
+        let cause = run_session(
+            handle,
+            transport_rx,
+            session,
+            app_tx,
+            &shutdown_for_runner,
+            &mut (),
+        );
         let _ = done_tx.send(cause);
     });
 
@@ -2388,7 +2409,7 @@ fn integration_peer_hangup_after_version_reports_eof_not_writer_closed() {
             .try_clone()
             .expect("clone transport stream");
         let tls = new_shared_tls();
-        let (handle, transport_rx) = Transport::spawn(
+        let (handle, transport_rx) = spawn_transport(
             transport_reader,
             transport_stream,
             Arc::clone(&tls),
@@ -2397,7 +2418,16 @@ fn integration_peer_hangup_after_version_reports_eof_not_writer_closed() {
         .expect("spawn transport");
         let session = Session::new(test_config(), test_backend(), tls);
         let (app_tx, _app_rx) = mpsc::channel();
-        let runner = thread::spawn(move || run_session(handle, transport_rx, session, app_tx));
+        let runner = thread::spawn(move || {
+            run_session(
+                handle,
+                transport_rx,
+                session,
+                app_tx,
+                &AtomicBool::new(false),
+                &mut (),
+            )
+        });
 
         // Single plaintext frame on channel 0: VERSION_REQUEST 1.7, then hang up.
         peer_stream

@@ -19,8 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
 use aap_core::error::{TlsError, TransportError};
+use aap_core::events::event_channel;
 use aap_core::framing;
-use aap_core::runner::{SessionObserver, command_channel, run_session_with_observer_and_commands};
+use aap_core::runner::{SessionObserver, run_session};
 use aap_core::session::{
     CloseCause, HeadUnitInfo, Session, SessionConfig, SessionEvent, SessionState, VideoConfigInfo,
 };
@@ -322,7 +323,7 @@ pub fn run_desk_server(
 /// [`TcpListener`].
 ///
 /// Accepts one connection at a time, runs `Transport::spawn_tcp` + `Session` +
-/// `run_session_with_observer_and_commands`, logs all diagnostics live, streams
+/// `run_session`, logs all diagnostics live, streams
 /// video if configured, and prints a `SESSION SUMMARY` block after each session.
 /// If a session ends with [`CloseCause::TlsAlert`] or [`CloseCause::AuthFailed`],
 /// the next connection advances to the next identity index (wrapping around).
@@ -399,8 +400,13 @@ pub fn run_desk_listener(
         );
 
         let tls = new_shared_tls();
-        let (handle, transport_rx) =
-            Transport::spawn_tcp(stream, Arc::clone(&tls), TransportConfig::default())?;
+        let (event_tx, event_rx) = event_channel();
+        let handle = Transport::spawn_tcp(
+            stream,
+            Arc::clone(&tls),
+            TransportConfig::default(),
+            event_tx.clone(),
+        )?;
 
         let session_cfg = SessionConfig {
             device_name: config.device_name.clone(),
@@ -424,15 +430,14 @@ pub fn run_desk_listener(
         let client_hello_logged = Arc::new(AtomicBool::new(false));
         let video_stats = Arc::new(Mutex::new(LiveVideoStats::default()));
 
-        let (cmd_rx, video_control, video_thread) = match &config.video {
+        let (video_control, video_thread) = match &config.video {
             Some(video_cfg) => {
-                let (cmd_tx, cmd_rx) = command_channel();
                 let control = VideoControl::new(video_cfg.fps_override);
                 let producer =
-                    spawn_video_producer(Arc::clone(&video_cfg.stream), control.clone(), cmd_tx)?;
-                (Some(cmd_rx), Some(control), Some(producer))
+                    spawn_video_producer(Arc::clone(&video_cfg.stream), control.clone(), event_tx)?;
+                (Some(control), Some(producer))
             }
-            None => (None, None, None),
+            None => (None, None),
         };
 
         let event_ready_flag = Arc::clone(&ready_flag);
@@ -458,15 +463,7 @@ pub fn run_desk_listener(
             client_hello_logged,
             Arc::clone(&video_stats),
         );
-        let cause = run_session_with_observer_and_commands(
-            handle,
-            transport_rx,
-            session,
-            app_tx,
-            Some(stop),
-            cmd_rx,
-            &mut observer,
-        );
+        let cause = run_session(handle, event_rx, session, app_tx, stop, &mut observer);
         let session_end = Instant::now();
 
         if let Some(ref control) = video_control {
