@@ -81,6 +81,40 @@ adb shell run-as ca.gureet.rustauto ls -l files/identities
 adb shell pm clear ca.gureet.rustauto
 ```
 
+## The key that signs test builds
+
+Android installs an update only if it is signed with the same key as the app
+already on the phone. Otherwise you have to uninstall first, which deletes the
+imported certificate, the settings and the saved logs. CI signs its APKs with
+one fixed key, kept in the repository secret `TEST_BUILD_KEY`.
+
+CI names the download `rustauto-debug-apk` when it used that key, and
+`rustauto-debug-apk-throwaway-key` when the secret wasn't available, as on
+Dependabot's pull requests. Don't install that second kind on a phone you use.
+
+To make the key, run this on macOS or Linux:
+
+```sh
+cd ~
+openssl req -x509 -newkey rsa:2048 -nodes -days 10000 \
+  -subj "/CN=rustauto test builds" -keyout rustauto-tmp.pem -out rustauto-tmp.crt
+openssl pkcs12 -export -name androiddebugkey -passout pass:android \
+  -inkey rustauto-tmp.pem -in rustauto-tmp.crt -out rustauto-test-key.p12
+rm rustauto-tmp.pem rustauto-tmp.crt
+base64 < rustauto-test-key.p12 | tr -d '\n' > rustauto-test-key.txt
+```
+
+Save the contents of `rustauto-test-key.txt` as a [new repository
+secret](https://github.com/gureetk/rustauto/settings/secrets/actions/new) named
+`TEST_BUILD_KEY`, then delete that file. Keep a private backup of
+`rustauto-test-key.p12`: GitHub never shows a secret again, and a new key means
+uninstalling once more. Never commit it. The name `androiddebugkey` and the
+password `android` are what Gradle expects of a debug key, so the file itself is
+what has to stay private.
+
+To make builds from your own computer install over CI's, copy
+`rustauto-test-key.p12` to `~/.android/debug.keystore`.
+
 ## Import a phone certificate and private key
 
 rustauto does not bundle or download any certificates or keys. Supply your own
