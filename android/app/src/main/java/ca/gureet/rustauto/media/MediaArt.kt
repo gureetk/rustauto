@@ -1,6 +1,8 @@
 package ca.gureet.rustauto.media
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
@@ -8,6 +10,7 @@ import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
 import ca.gureet.rustauto.mediascreen.ArtKey
@@ -27,7 +30,12 @@ import kotlin.math.roundToInt
  * Media apps hand Android Auto their art as `content://` or
  * `android.resource://` URIs (some as `https://` URLs, some as bitmaps in the
  * item). Apps that grant read access to Android Auto's package alone can't be
- * read by rustauto; their items show a placeholder.
+ * read by rustauto; their items show a placeholder. rustauto opens the
+ * addresses with its own permissions, so some are refused ([ArtSource]), and
+ * web addresses are only loaded for an app that has network access itself.
+ *
+ * A picture that fails to load is tried again while it's still wanted
+ * ([ArtRetry]).
  *
  * [get] may be called from any thread (the painter reads on the GL thread);
  * [request] and [put] on the main thread. [onLoaded] runs on the main thread
@@ -39,7 +47,11 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
     }
     private val pending = HashSet<String>()
-    private val failed = HashSet<String>()
+    private val failures = ArtRetry()
+
+    /** What [request] was last asked for, to try again what failed. Main thread, as is [failures]. */
+    private var wanted: Collection<ArtKey> = emptyList()
+    private val retry = Runnable { request(wanted) }
     private val loader: ExecutorService = Executors.newFixedThreadPool(2) { r ->
         Thread(r, "rustauto-art").apply { isDaemon = true }
     }
@@ -77,16 +89,22 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
         draw(drawable, THUMB_PX)?.let { cache.put(key.value, it) }
     }
 
-    /** Starts loading [keys] that aren't loaded yet. */
+    /**
+     * Starts loading [keys] that aren't loaded yet, and keeps trying the ones
+     * that fail until the next call asks for others. Call it with none when
+     * nothing is on screen.
+     */
     fun request(keys: Collection<ArtKey>) {
         if (stopped) return
+        wanted = keys
+        val now = SystemClock.elapsedRealtime()
         for (key in keys) {
             val value = key.value
-            if (value.startsWith(INLINE) || cache.get(value) != null || value in pending || value in failed) continue
+            if (value.startsWith(INLINE) || cache.get(value) != null || value in pending || failures.waiting(value, now)) continue
             pending += value
             loader.execute {
                 val bitmap = try {
-                    load(value)
+                    load(key)
                 } catch (e: Exception) {
                     Log.d(TAG, "art: couldn't load ${describe(value)}: ${e.javaClass.simpleName}")
                     null
@@ -96,7 +114,13 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
                 }
                 main.post {
                     pending -= value
-                    if (bitmap != null) cache.put(value, bitmap) else failed += value
+                    if (bitmap != null) {
+                        cache.put(value, bitmap)
+                        failures.loaded(value)
+                    } else {
+                        failures.failed(value, SystemClock.elapsedRealtime())
+                        scheduleRetry()
+                    }
                     if (!notifyPosted) {
                         // One repaint for a batch of loads.
                         notifyPosted = true
@@ -108,14 +132,25 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
                 }
             }
         }
+        scheduleRetry()
+    }
+
+    /** Asks again once the first wanted picture that failed is due. */
+    private fun scheduleRetry() {
+        main.removeCallbacks(retry)
+        if (stopped) return
+        val waiting = wanted.map { it.value }.filter { it !in pending && cache.get(it) == null }
+        failures.nextIn(waiting, SystemClock.elapsedRealtime())?.let { main.postDelayed(retry, it) }
     }
 
     fun stop() {
         stopped = true
+        main.removeCallbacks(retry)
         loader.shutdownNow()
     }
 
-    private fun load(value: String): Bitmap? {
+    private fun load(key: ArtKey): Bitmap? {
+        val value = key.value
         if (value.startsWith(RESOURCE)) {
             // res:<package>:<id>, a custom action's icon.
             val parts = value.removePrefix(RESOURCE).split(':')
@@ -127,13 +162,21 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
         val large = value.startsWith(LARGE)
         val uri = Uri.parse(value.removePrefix(LARGE))
         val size = if (large) LARGE_PX else THUMB_PX
-        val bytes = when (uri.scheme?.lowercase()) {
-            "http", "https" -> download(uri.toString())
-            "content", "android.resource", "file" -> context.contentResolver.openInputStream(uri)?.use { read(it) }
-            else -> null
+        val bytes = when (ArtSource.of(uri.scheme, uri.authority, context.packageName)) {
+            ArtSource.WEB -> if (hasNetwork(key.app)) download(uri.toString()) else null
+            ArtSource.PROVIDER -> context.contentResolver.openInputStream(uri)?.use { read(it) }
+            ArtSource.REFUSED -> null
         } ?: return null
         return decode(bytes, size)
     }
+
+    /**
+     * Whether [app] may use the network itself. An app the user cut off (as
+     * GrapheneOS's Network switch does) could otherwise send data out in the
+     * web addresses it gives rustauto.
+     */
+    private fun hasNetwork(app: String?): Boolean = app != null &&
+        context.packageManager.checkPermission(Manifest.permission.INTERNET, app) == PackageManager.PERMISSION_GRANTED
 
     private fun download(url: String): ByteArray? {
         val connection = URI(url).toURL().openConnection() as HttpURLConnection
@@ -222,8 +265,8 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
         private const val BATCH_MS = 60L
         private const val MAX_SOURCES = 200
 
-        /** The key for art at [uri], drawn as a thumbnail or [large]. */
-        fun uri(uri: String, large: Boolean = false): ArtKey = ArtKey(if (large) LARGE + uri else uri)
+        /** The key for art at [uri], which the media app [app] gave, drawn as a thumbnail or [large]. */
+        fun uri(uri: String, app: String, large: Boolean = false): ArtKey = ArtKey(if (large) LARGE + uri else uri, app)
 
         /** The key for drawable resource [id] in [packageName] (a custom action's icon). */
         fun resource(packageName: String, id: Int): ArtKey = ArtKey("$RESOURCE$packageName:$id")

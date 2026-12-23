@@ -98,6 +98,7 @@ class MediaScreen(
         isOpen = false
         touch.cancel()
         keyboard = false
+        art.request(emptyList())
         layout = null
         painter.show(null)
         Log.i(TAG, "media screen: closed")

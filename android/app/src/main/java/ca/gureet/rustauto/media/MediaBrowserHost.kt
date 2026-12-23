@@ -489,7 +489,7 @@ class MediaBrowserHost(
             MediaMetadata.METADATA_KEY_ART_URI,
             MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI,
         ).firstNotNullOfOrNull { meta.getString(it)?.takeIf { value -> value.isNotBlank() } }
-        return uri?.let { MediaArt.uri(it, large = true) }
+        return uri?.let { MediaArt.uri(it, app.packageName, large = true) }
     }
 
     /** The platform controller for the session the browser hands back. */
@@ -539,7 +539,7 @@ class MediaBrowserHost(
 
     private fun art(d: MediaDescriptionCompat, name: String): ArtKey? {
         d.iconBitmap?.let { return art.put("${app.packageName}/$name", it) }
-        return d.iconUri?.toString()?.takeIf { it.isNotBlank() }?.let { MediaArt.uri(it) }
+        return d.iconUri?.toString()?.takeIf { it.isNotBlank() }?.let { MediaArt.uri(it, app.packageName) }
     }
 
     /** Sends a media key to the app's media button receiver, pressed and released. */
