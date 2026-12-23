@@ -13,6 +13,12 @@ object RustAuto {
     external fun nativeInit()
 
     /**
+     * When the certificate imported as [label] expires, in seconds since the
+     * Unix epoch, or `Long.MIN_VALUE` if nothing was imported under that name.
+     */
+    external fun nativeCertificateNotAfter(label: String): Long
+
+    /**
      * Imports and validates a PEM certificate chain and matching private key.
      *
      * @return `null` on success, or a human-readable error message on failure.

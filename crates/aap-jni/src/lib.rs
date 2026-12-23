@@ -12,6 +12,7 @@
 //! - `nativeImportIdentity(cert, key, label)` may be called from any thread
 //!   before starting a session. Re-importing with the same `label` replaces the
 //!   existing identity in place; distinct labels append additional identities.
+//! - `nativeCertificateNotAfter(label)` may be called from any thread.
 //! - `nativeOpenUsb(fd)` **always** takes ownership of `fd` (when `fd >= 0`)
 //!   and keeps it as the process's one USB accessory connection, so that Rust
 //!   closes `fd` once and the USB accessory driver is never left in `EBUSY`.
@@ -391,6 +392,34 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeInit<'caller>(
     let _ = catch_unwind(AssertUnwindSafe(|| {
         android_log::init_logging();
     }));
+}
+
+/// When the certificate imported as `label` expires, in seconds since the Unix
+/// epoch, or `Long.MIN_VALUE` if nothing was imported under that name.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeCertificateNotAfter<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    label: JString<'caller>,
+) -> jlong {
+    catch_unwind(AssertUnwindSafe(|| {
+        let outcome = unowned_env.with_env(|env| -> Result<jlong, JniError> {
+            let label = label.try_to_string(env)?;
+            Ok(lock_identities().not_after(&label).unwrap_or(jlong::MIN))
+        });
+        match outcome.into_outcome() {
+            jni::Outcome::Ok(seconds) => seconds,
+            jni::Outcome::Err(err) => {
+                tracing::error!(error = %err, "JNI error in nativeCertificateNotAfter");
+                jlong::MIN
+            }
+            jni::Outcome::Panic(_) => {
+                tracing::error!("panic caught in nativeCertificateNotAfter");
+                jlong::MIN
+            }
+        }
+    }))
+    .unwrap_or(jlong::MIN)
 }
 
 /// Imports and validates a PEM certificate chain and private key.

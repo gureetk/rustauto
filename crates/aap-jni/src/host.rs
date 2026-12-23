@@ -218,6 +218,16 @@ impl IdentityStore {
         &self.identities
     }
 
+    /// When the leaf certificate imported as `label` expires, in seconds since
+    /// the Unix epoch, or `None` if there's no such identity.
+    #[must_use]
+    pub fn not_after(&self, label: &str) -> Option<i64> {
+        self.identities
+            .iter()
+            .find(|identity| identity.label() == label)
+            .map(|identity| identity.cert_info().validity.not_after)
+    }
+
     /// Clears all imported identities and resets the rotation cursor.
     pub fn clear(&mut self) {
         self.identities.clear();
@@ -899,6 +909,10 @@ mod tests {
     const RSA_V1_KEY: &[u8] = include_bytes!("../../aap-core/tests/fixtures/rsa_v1_key.pem");
     const ECDSA_V1_CERT: &[u8] = include_bytes!("../../aap-core/tests/fixtures/ecdsa_v1_cert.pem");
     const ECDSA_V1_KEY: &[u8] = include_bytes!("../../aap-core/tests/fixtures/ecdsa_v1_key.pem");
+    const EXPIRED_V1_CERT: &[u8] =
+        include_bytes!("../../aap-core/tests/fixtures/expired_v1_cert.pem");
+    const EXPIRED_V1_KEY: &[u8] =
+        include_bytes!("../../aap-core/tests/fixtures/expired_v1_key.pem");
     const MISMATCHED_KEY: &[u8] =
         include_bytes!("../../aap-core/tests/fixtures/mismatched_key.pem");
 
@@ -950,6 +964,25 @@ mod tests {
         assert_eq!(resolve_fps(VideoFps::Fps60), 60);
         assert_eq!(resolve_fps(VideoFps::Unknown(0)), DEFAULT_VIDEO_FPS);
         assert_eq!(resolve_fps(VideoFps::Unknown(99)), DEFAULT_VIDEO_FPS);
+    }
+
+    #[test]
+    fn not_after_is_the_expiry_of_the_certificate_with_that_label() {
+        let mut store = IdentityStore::new();
+        assert_eq!(store.not_after("phone"), None);
+
+        store
+            .import_pem(EXPIRED_V1_CERT, EXPIRED_V1_KEY, "phone".to_owned())
+            .expect("import");
+        // 2021-01-01T00:00:00Z, as `openssl x509 -enddate` gives it.
+        assert_eq!(store.not_after("phone"), Some(1_609_459_200));
+        assert_eq!(store.not_after("other"), None);
+
+        // The next import under the same label takes its place.
+        store
+            .import_pem(RSA_V1_CERT, RSA_V1_KEY, "phone".to_owned())
+            .expect("import");
+        assert!(store.not_after("phone") > Some(1_609_459_200));
     }
 
     #[test]
