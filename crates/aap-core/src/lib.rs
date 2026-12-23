@@ -28,4 +28,5 @@ pub mod tls;
 pub mod transport;
 pub mod video;
 pub mod video_stats;
+mod wire_fields;
 pub mod writer;

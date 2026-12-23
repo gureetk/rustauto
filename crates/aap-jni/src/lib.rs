@@ -46,7 +46,7 @@ use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use aap_core::session::SessionEnd;
+use aap_core::session::{SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use jni::errors::Error as JniError;
@@ -59,8 +59,8 @@ use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
 #[cfg(unix)]
 use crate::host::UsbLink;
 use crate::host::{
-    HostConfig, HostEvents, IdentityStore, KeyPress, SessionHost, TouchInput, TouchPointer,
-    VideoStart,
+    HostEvents, IdentityStore, KeyPress, SessionHost, TouchInput, TouchPointer, VideoStart,
+    host_config,
 };
 
 /// Return codes for `nativeSubmitVideo`.
@@ -498,10 +498,10 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartTcp<'caller>(
                 }
             };
 
-            let config = HostConfig {
+            let config = SessionConfig {
                 identity_index,
                 keycodes: wheel_keycodes(wheel_keys),
-                ..HostConfig::default()
+                ..host_config()
             };
 
             match SessionHost::start_tcp(
@@ -616,10 +616,10 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                     }
                 };
 
-                let config = HostConfig {
+                let config = SessionConfig {
                     identity_index,
                     keycodes: wheel_keycodes(wheel_keys),
-                    ..HostConfig::default()
+                    ..host_config()
                 };
 
                 let usb = lock_usb();

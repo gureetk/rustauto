@@ -1,5 +1,5 @@
 //! End-to-end integration tests for the video channel over real blocking
-//! `Transport` (`UnixStream` + TLS 1.2 + `run_session_with_commands`) against
+//! `Transport` (`UnixStream` + TLS 1.2 + `run_session`) against
 //! the scripted `FakeHeadUnit`.
 
 mod common;
