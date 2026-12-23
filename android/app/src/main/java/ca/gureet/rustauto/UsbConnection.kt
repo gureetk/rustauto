@@ -33,7 +33,9 @@ object UsbConnection {
     }
 
     private val opener = Executors.newSingleThreadExecutor { Thread(it, "rustauto-usb-open") }
-    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Made on first use, because unit tests have no main looper. */
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     /** Which connection this is, counted since the app started; 0 before the first. */
     @Volatile
