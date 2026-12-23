@@ -55,6 +55,16 @@ const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 // the DHU answers all of them within milliseconds.
 const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
+// How long the whole setup may take, from the head unit's version request to
+// its answer to the video setup. More than the 10 s under which the app counts
+// a session as short and, after three in a row, stops waiting for the car
+// (`WaitForCar.kt`).
+const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
+
+// How long the head unit may leave the request for its screen unanswered
+// before that is logged.
+const VIDEO_FOCUS_WARNING: Duration = Duration::from_secs(5);
+
 // How long the video window may stay full before it is reported as stalled.
 const VIDEO_STALL_WARNING: Duration = Duration::from_secs(2);
 
@@ -212,6 +222,11 @@ pub enum CloseCause {
         /// Raw `media_status` from `AVChannelSetupResponse`.
         status: i32,
     },
+    /// Head unit asked for a session but didn't get through the setup in time.
+    SetupTimeout {
+        /// What the head unit still had to do.
+        waiting_for: &'static str,
+    },
     /// No `PING_RESPONSE` arrived within `ping_timeout`.
     PingTimeout,
     /// Head unit initiated shutdown via `SHUTDOWN_REQUEST`.
@@ -256,6 +271,11 @@ impl fmt::Display for CloseCause {
             Self::VideoSetupFailed { channel, status } => {
                 write!(f, "video channel {channel} setup failed (status={status})")
             }
+            Self::SetupTimeout { waiting_for } => write!(
+                f,
+                "head unit stopped answering while connecting (no {waiting_for} within {} s)",
+                SETUP_TIMEOUT.as_secs()
+            ),
             Self::PingTimeout => f.write_str("keepalive ping timed out"),
             Self::PeerShutdown { reason } => {
                 write!(f, "head unit requested shutdown (reason={reason})")
@@ -742,8 +762,15 @@ pub struct Session {
     /// When the head unit last sent anything other than a `PING_RESPONSE`.
     last_heard_at: Option<Instant>,
     shutdown_deadline: Option<Instant>,
+    /// When the setup has to be over. `None` before the head unit's version
+    /// request, which may take as long as it likes, and once setup is done.
+    setup_deadline: Option<Instant>,
     /// When to stop waiting for unanswered `CHANNEL_OPEN_REQUEST`s.
     channel_open_deadline: Option<Instant>,
+    /// Since when the request for the head unit's screen has been unanswered,
+    /// and whether that was already logged.
+    video_focus_asked_since: Option<Instant>,
+    video_focus_silence_logged: bool,
     /// Since when the video window has been full, and whether that stall was
     /// already logged.
     video_full_since: Option<Instant>,
@@ -785,7 +812,10 @@ impl Session {
             pending_ping: None,
             last_heard_at: None,
             shutdown_deadline: None,
+            setup_deadline: None,
             channel_open_deadline: None,
+            video_focus_asked_since: None,
+            video_focus_silence_logged: false,
             video_full_since: None,
             video_stall_logged: false,
             video_stats: VideoStats::default(),
@@ -1035,8 +1065,8 @@ impl Session {
         now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         match self.state {
-            SessionState::AwaitingVersion => self.on_message_awaiting_version(msg),
-            SessionState::TlsHandshake => self.on_message_tls_handshake(msg),
+            SessionState::AwaitingVersion => self.on_message_awaiting_version(msg, now),
+            SessionState::TlsHandshake => self.on_message_tls_handshake(msg, now),
             SessionState::AwaitingAuthComplete => self.on_message_awaiting_auth_complete(msg),
             SessionState::ServiceDiscovery => self.on_message_service_discovery(msg, now),
             SessionState::OpeningChannels | SessionState::Ready => {
@@ -1090,6 +1120,7 @@ impl Session {
     fn on_message_awaiting_version(
         &mut self,
         msg: framing::Message,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if msg.channel != CONTROL_CHANNEL_ID {
             let id = peek_msg_id(&msg.payload)?;
@@ -1109,7 +1140,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         match decoded {
             ControlMessage::VersionRequest { major, minor } => {
-                Ok(self.answer_version_request(major, minor))
+                Ok(self.answer_version_request(major, minor, now))
             }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1122,7 +1153,14 @@ impl Session {
         }
     }
 
-    fn answer_version_request(&mut self, major: u16, minor: u16) -> Vec<SessionOutput> {
+    fn answer_version_request(
+        &mut self,
+        major: u16,
+        minor: u16,
+        now: Instant,
+    ) -> Vec<SessionOutput> {
+        // A head unit that asks again is starting over, and gets the full time.
+        self.setup_deadline = now.checked_add(SETUP_TIMEOUT);
         let mut outputs = Vec::new();
         let answer = match major {
             0 => NEWEST_LEGACY_VERSION,
@@ -1154,6 +1192,7 @@ impl Session {
     fn on_message_tls_handshake(
         &mut self,
         msg: framing::Message,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if msg.channel != CONTROL_CHANNEL_ID || msg.flags.encrypted {
             let id = peek_msg_id(&msg.payload)?;
@@ -1171,7 +1210,7 @@ impl Session {
             // a request that had been waiting for a while.
             ControlMessage::VersionRequest { major, minor } if !self.tls_installed => {
                 tracing::info!("the head unit asks for the version again; answering again");
-                return Ok(self.answer_version_request(major, minor));
+                return Ok(self.answer_version_request(major, minor, now));
             }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1841,6 +1880,63 @@ impl Session {
         }
     }
 
+    /// Logs once when the head unit has left the request for its screen
+    /// unanswered for [`VIDEO_FOCUS_WARNING`]. The session carries on: the
+    /// driver may have chosen the car's own screen.
+    fn check_video_focus(&mut self, now: Instant) {
+        let Some(video) = self
+            .video
+            .as_ref()
+            .filter(|v| v.state() == VideoState::AwaitingFocus)
+        else {
+            self.video_focus_asked_since = None;
+            self.video_focus_silence_logged = false;
+            return;
+        };
+        let since = *self.video_focus_asked_since.get_or_insert(now);
+        let waited = now.saturating_duration_since(since);
+        if !self.video_focus_silence_logged && waited >= VIDEO_FOCUS_WARNING {
+            self.video_focus_silence_logged = true;
+            tracing::warn!(
+                channel = video.channel(),
+                "the head unit hasn't answered the request for its screen for {} s; still waiting",
+                waited.as_secs()
+            );
+        }
+    }
+
+    /// What the setup is waiting for the head unit to do, or `None` when it
+    /// hasn't started or is done. It's done when the head unit has answered
+    /// the video setup, which can be before or after `Ready`.
+    fn setup_waiting_for(&self) -> Option<&'static str> {
+        match self.state {
+            SessionState::TlsHandshake => Some("secure handshake"),
+            SessionState::AwaitingAuthComplete => Some("sign-in result"),
+            SessionState::ServiceDiscovery => Some("service list"),
+            SessionState::OpeningChannels | SessionState::Ready => match &self.video {
+                Some(video) => (video.state() == VideoState::AwaitingSetupResponse)
+                    .then_some("answer to the video setup"),
+                None => (self.state == SessionState::OpeningChannels)
+                    .then_some("answer to opening the video channel"),
+            },
+            SessionState::AwaitingVersion | SessionState::ShuttingDown | SessionState::Closed => {
+                None
+            }
+        }
+    }
+
+    /// Ends the session when the head unit went quiet during the setup, so
+    /// that the app can wait for it to start again.
+    fn check_setup_deadline(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        let Some(waiting_for) = self.setup_waiting_for() else {
+            self.setup_deadline = None;
+            return;
+        };
+        if self.setup_deadline.is_some_and(|deadline| now >= deadline) {
+            self.close_with_goodbye(CloseCause::SetupTimeout { waiting_for }, outputs);
+        }
+    }
+
     /// Stops waiting for channels that never answered `CHANNEL_OPEN_REQUEST`.
     /// Without video there is nothing to show, so that still ends the
     /// session; any other silent channel is written off and the session
@@ -1880,6 +1976,7 @@ impl Session {
                 outputs.extend(restarted);
             }
         }
+        self.check_video_focus(now);
         self.check_video_stall(now);
         self.log_video_stats(now);
         match self.state {
@@ -1946,6 +2043,7 @@ impl Session {
             | SessionState::ServiceDiscovery
             | SessionState::Closed => {}
         }
+        self.check_setup_deadline(now, &mut outputs);
         outputs
     }
 
@@ -2038,6 +2136,7 @@ impl Session {
         self.pending_ping = None;
         self.next_ping_at = None;
         self.shutdown_deadline = None;
+        self.setup_deadline = None;
         self.channel_open_deadline = None;
         self.transition_to(SessionState::Closed, outputs);
         outputs.push(SessionOutput::Event(SessionEvent::Closed(cause.clone())));
