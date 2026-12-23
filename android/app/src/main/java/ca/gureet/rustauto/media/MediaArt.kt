@@ -71,6 +71,9 @@ class MediaArt(private val context: Context, private val onLoaded: () -> Unit) {
         return key
     }
 
+    /** Whether [key] is a bitmap from [put] that the cache has let go of; [request] can't load it again. */
+    fun dropped(key: ArtKey): Boolean = key.value.startsWith(INLINE) && cache.get(key.value) == null
+
     /** Keeps an icon [drawable] under [key] (app icons), drawn once at the thumbnail size. */
     fun putDrawable(key: ArtKey, drawable: Drawable) {
         if (cache.get(key.value) != null) return
