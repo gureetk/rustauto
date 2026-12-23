@@ -8,6 +8,8 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.text.Layout
+import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
@@ -42,6 +44,8 @@ data class PhoneFrame(
     /** The caller's name for their round initial, or null for a person glyph. */
     val callAvatar: String? = null,
     val muted: Boolean = false,
+    /** The message shown for [PhoneView.Notice]. */
+    val notice: DialNotice? = null,
 )
 
 /**
@@ -216,7 +220,53 @@ class PhonePainter : CanvasLayer.Painter {
                 l.number?.let { drawKeypad(canvas, f, it) }
             }
             is PhoneView.InCall -> drawCall(canvas, f, view, now)
+            PhoneView.Notice -> drawNotice(canvas, f)
         }
+    }
+
+    /** The notice's title and detail, wrapped and centred, over its OK button. */
+    private fun drawNotice(canvas: Canvas, f: PhoneFrame) {
+        val l = f.layout
+        val t = f.theme
+        val notice = f.notice ?: return
+        val area = l.caller ?: return
+        val gap = l.px(12f)
+        // Every word matters here, so on a small card the text shrinks until it all fits.
+        var scale = 1f
+        var title = wrapped(notice.title, l.px(NOTICE_TITLE_DP), t.onSurface, area.width)
+        var detail = wrapped(notice.detail, l.px(NOTICE_DETAIL_DP), t.onSurfaceVariant, area.width)
+        while (title.height + gap + detail.height > area.height && scale > MIN_NOTICE_SCALE) {
+            scale -= 0.1f
+            title = wrapped(notice.title, l.px(NOTICE_TITLE_DP) * scale, t.onSurface, area.width)
+            detail = wrapped(notice.detail, l.px(NOTICE_DETAIL_DP) * scale, t.onSurfaceVariant, area.width)
+        }
+        canvas.save()
+        canvas.translate(area.left.toFloat(), area.top + (area.height - title.height - gap - detail.height) / 2f)
+        title.draw(canvas)
+        canvas.translate(0f, title.height + gap)
+        detail.draw(canvas)
+        canvas.restore()
+
+        val ok = l.rectOf(PhoneTarget.DismissNotice) ?: return
+        rect.set(rectOf(ok))
+        fill.color = t.surfaceTonal
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fill)
+        if (f.pressed == PhoneTarget.DismissNotice) {
+            fill.color = t.pressed
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fill)
+        }
+        text.color = t.onSurface
+        text.textSize = l.px(24f)
+        drawLine(canvas, "OK", ok, center = true)
+    }
+
+    private fun wrapped(value: String, size: Float, color: Int, width: Int): StaticLayout {
+        val paint = TextPaint(text)
+        paint.textSize = size
+        paint.color = color
+        return StaticLayout.Builder.obtain(value, 0, value.length, paint, width.coerceAtLeast(1))
+            .setAlignment(Layout.Alignment.ALIGN_CENTER)
+            .build()
     }
 
     private fun drawList(canvas: Canvas, f: PhoneFrame, list: PixelRect) {
@@ -419,6 +469,11 @@ class PhonePainter : CanvasLayer.Painter {
         /** A list row's round initial, and the caller's on the call screen. */
         const val AVATAR_DP = 40f
         const val CALL_AVATAR_DP = 88f
+
+        /** A notice's title and detail, and how far they may shrink to fit. */
+        const val NOTICE_TITLE_DP = 36f
+        const val NOTICE_DETAIL_DP = 24f
+        const val MIN_NOTICE_SCALE = 0.5f
 
         /** One beat of the ringing pulse, how far a ring swells past the button (of its radius), and how strong it starts. */
         const val PULSE_MS = 1600L
