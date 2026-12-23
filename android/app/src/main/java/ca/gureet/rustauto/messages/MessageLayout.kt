@@ -57,9 +57,9 @@ data class BannerLayout(
     val unit: Float,
 ) {
     fun hitTest(x: Int, y: Int, slop: Int): MessageTarget? = when {
-        contains(read, x, y, slop) -> MessageTarget.BannerRead
-        contains(reply, x, y, slop) -> MessageTarget.BannerReply
-        contains(frame, x, y, 0) -> MessageTarget.BannerOpen
+        read.contains(x, y, slop) -> MessageTarget.BannerRead
+        reply.contains(x, y, slop) -> MessageTarget.BannerReply
+        frame.contains(x, y) -> MessageTarget.BannerOpen
         else -> null
     }
 }
@@ -367,12 +367,10 @@ data class MessageLayout(
 
     /** What's under ([x], [y]), allowing [slop] pixels around buttons; [MessageTarget.Panel] elsewhere on the panel. */
     fun hitTest(x: Int, y: Int, slop: Int): MessageTarget? {
-        val button = targets.filter { contains(it.second, x, y, slop) }
-            .minByOrNull { distance(it.second, x, y) }
-            ?.first
+        val button = PixelRect.nearest(targets, x, y, slop) { it.second }?.first
         if (button != null) return button
-        if (contains(frame, x, y, 0)) return MessageTarget.Panel
-        column?.let { if (contains(it, x, y, 0)) return MessageTarget.Panel }
+        if (frame.contains(x, y)) return MessageTarget.Panel
+        column?.let { if (it.contains(x, y)) return MessageTarget.Panel }
         return null
     }
 
@@ -557,15 +555,5 @@ data class MessageLayout(
                 sendingBar = bar,
             )
         }
-
-        private fun distance(r: PixelRect, x: Int, y: Int): Long {
-            val dx = (x - (r.left + r.width / 2)).toLong()
-            val dy = (y - (r.top + r.height / 2)).toLong()
-            return dx * dx + dy * dy
-        }
     }
 }
-
-internal fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-    r.width > 0 && r.height > 0 &&
-        x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop

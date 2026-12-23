@@ -10,6 +10,7 @@ import android.graphics.drawable.Drawable
 import android.service.media.MediaBrowserService
 import android.util.Log
 import ca.gureet.rustauto.LogNames
+import ca.gureet.rustauto.theme.AppDetails
 import org.xmlpull.v1.XmlPullParser
 
 /** A media app with a `MediaBrowserService`, as Android Auto lists it. */
@@ -66,17 +67,12 @@ object MediaApps {
                 continue
             }
             if (!isAutoMediaApp(pm, app)) continue
-            val label = try {
-                pm.getApplicationLabel(app).toString()
-            } catch (e: RuntimeException) {
-                pkg
-            }
             val icon = try {
                 pm.getApplicationIcon(app)
             } catch (e: RuntimeException) {
                 null
             }
-            found += MediaApp(ComponentName(pkg, service.name), label, icon)
+            found += MediaApp(ComponentName(pkg, service.name), AppDetails.label(pm, app), icon)
         }
         return found.sortedBy { it.label.lowercase() }
     }

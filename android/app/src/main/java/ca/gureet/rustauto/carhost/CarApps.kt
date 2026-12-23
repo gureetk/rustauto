@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import ca.gureet.rustauto.theme.AppDetails
 
 /** An installed app that offers a `CarAppService`. */
 data class CarAppInfo(
@@ -43,11 +44,6 @@ object CarApps {
     }
 
     /** The app's name for messages, or its package name if it's gone. */
-    fun label(context: Context, component: ComponentName): String {
-        val pm = context.packageManager
-        return runCatching {
-            @Suppress("DEPRECATION")
-            pm.getApplicationInfo(component.packageName, 0).loadLabel(pm).toString()
-        }.getOrNull()?.ifBlank { null } ?: component.packageName
-    }
+    fun label(context: Context, component: ComponentName): String =
+        AppDetails.label(context, component.packageName)?.ifBlank { null } ?: component.packageName
 }

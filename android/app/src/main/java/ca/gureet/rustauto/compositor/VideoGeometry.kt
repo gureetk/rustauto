@@ -4,6 +4,25 @@ package ca.gureet.rustauto.compositor
 data class PixelRect(val left: Int, val top: Int, val width: Int, val height: Int) {
     val right: Int get() = left + width
     val bottom: Int get() = top + height
+
+    /** Whether ([x], [y]) is in it, or within [slop] pixels of its edges. An empty rectangle contains nothing. */
+    fun contains(x: Int, y: Int, slop: Int = 0): Boolean =
+        width > 0 && height > 0 &&
+            x >= left - slop && x < right + slop && y >= top - slop && y < bottom + slop
+
+    /** How far ([x], [y]) is from the centre, squared: for comparing only. */
+    private fun distanceToCentre(x: Int, y: Int): Long {
+        val dx = (x - (left + width / 2)).toLong()
+        val dy = (y - (top + height / 2)).toLong()
+        return dx * dx + dy * dy
+    }
+
+    companion object {
+        /** Of the [items] whose [rectOf] is within [slop] pixels of ([x], [y]), the one whose centre is nearest. */
+        fun <T> nearest(items: List<T>, x: Int, y: Int, slop: Int, rectOf: (T) -> PixelRect): T? = items
+            .filter { rectOf(it).contains(x, y, slop) }
+            .minByOrNull { rectOf(it).distanceToCentre(x, y) }
+    }
 }
 
 /**

@@ -234,14 +234,12 @@ data class DashboardLayout(
      */
     fun hitTest(x: Int, y: Int, withPlayer: Boolean, railOnly: Boolean = false): Control? {
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        val button = hits(withPlayer && !railOnly)
-            .filter { contains(it.rect, x, y, slop) && !(railOnly && it.control == Control.END_NAVIGATION) }
-            .minByOrNull { distanceToCentre(it.rect, x, y) }
-            ?.control
+        val hits = hits(withPlayer && !railOnly).filter { !(railOnly && it.control == Control.END_NAVIGATION) }
+        val button = PixelRect.nearest(hits, x, y, slop) { it.rect }?.control
         if (button != null || railOnly) return button
         val slots = player ?: return null
         val shown = !slots.mini || withPlayer
-        return if (shown && contains(slots.frame, x, y, 0)) Control.OPEN_PLAYER else null
+        return if (shown && slots.frame.contains(x, y)) Control.OPEN_PLAYER else null
     }
 
     companion object {
@@ -688,15 +686,6 @@ data class DashboardLayout(
                 PixelRect(rail.left, rail.top + pad, rail.width, clockLength)
             }
             return clock to hits
-        }
-
-        private fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-            x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop
-
-        private fun distanceToCentre(r: PixelRect, x: Int, y: Int): Long {
-            val dx = (x - (r.left + r.width / 2)).toLong()
-            val dy = (y - (r.top + r.height / 2)).toLong()
-            return dx * dx + dy * dy
         }
     }
 }

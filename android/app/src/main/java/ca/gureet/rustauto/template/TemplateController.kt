@@ -5,7 +5,10 @@ import android.os.Looper
 import android.util.Log
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.projection.SceneScreen
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.Frames
+import ca.gureet.rustauto.theme.ListTouch
 
 /**
  * The car app's own screen on the car screen. Keeps the screen the app's
@@ -28,9 +31,9 @@ class TemplateController(
     private val appName: String? = null,
     /** Which of the app's buttons are its Search and End. */
     private val rules: ButtonRules = ButtonRules.NONE,
-) {
+) : SceneScreen {
     /** Day or night colours, set by the scene before it renders. */
-    var theme: CarTheme = CarTheme.NIGHT
+    override var theme: CarTheme = CarTheme.NIGHT
 
     private data class Placement(
         val area: PixelRect,
@@ -41,7 +44,7 @@ class TemplateController(
     )
 
     private val main = Handler(Looper.getMainLooper())
-    private val touch = TemplateTouch()
+    private val touch = ListTouch<TemplateTarget>(Frames.OnMain(), maxScroll = { layout?.maxScroll }, onScroll = { relayout() })
     private var screen: CarScreen? = null
     private var state = TemplateState()
     private var placement: Placement? = null
@@ -80,6 +83,7 @@ class TemplateController(
             val search = next?.search
             state = TemplateState(query = search?.initialText.orEmpty(), keyboard = search?.showKeyboard == true)
             touch.cancel()
+            touch.reset()
             lastVisible = null
         } else {
             // Once the app's own selection matches the driver's choice, the app's wins again.
@@ -109,28 +113,21 @@ class TemplateController(
     }
 
     /** A finger went down at ([x], [y]) in visible-area pixels. Returns false if it's not on the screen's cards or buttons. */
-    fun press(x: Int, y: Int): Boolean {
+    override fun press(x: Int, y: Int, timeMs: Long): Boolean {
         val current = layout ?: return false
-        val mine = touch.press(x, y, current)
-        if (mine) render()
-        return mine
+        val target = current.hitTest(x, y) ?: return false
+        touch.press(y, timeMs, target.takeIf { it != TemplateTarget.Surface }, scrolls = current.scrollsAt(x, y))
+        render()
+        return true
     }
 
     /** The finger that [press] took moved ([TouchMapping.ACTION_DRAG]) or came up ([TouchMapping.ACTION_RELEASE]). */
-    fun onTouch(action: Int, x: Int, y: Int) {
+    override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val current = layout ?: return
         when (action) {
-            TouchMapping.ACTION_DRAG -> {
-                val dy = touch.drag(x, y, current)
-                if (dy != 0) {
-                    state = state.copy(scroll = state.scroll + dy)
-                    relayout()
-                } else {
-                    render()
-                }
-            }
+            TouchMapping.ACTION_DRAG -> if (touch.drag(y, timeMs, current.px(1f), current.hitTest(x, y))) relayout() else render()
             TouchMapping.ACTION_RELEASE -> {
-                val tapped = touch.release(x, y, current)
+                val tapped = touch.release(timeMs, current.px(1f), current.hitTest(x, y))
                 render()
                 tapped?.let { tap(it) }
             }
@@ -138,17 +135,18 @@ class TemplateController(
     }
 
     /** Forgets the finger (a second one landed, or the layout changed). */
-    fun cancel() {
+    override fun cancel() {
         touch.cancel()
         render()
     }
 
-    fun stop() {
+    override fun stop() {
+        touch.cancel()
         main.removeCallbacks(hideToast)
     }
 
     /** Hands the painter what to draw now. */
-    fun render() {
+    override fun render() {
         val s = screen
         val l = layout
         painter.show(if (s == null || l == null) null else TemplateFrame(s, l, state, touch.pressed, toast.takeIf { l.toast != null }, theme))
@@ -157,6 +155,7 @@ class TemplateController(
     private fun relayout() {
         val s = screen
         val p = placement
+        state = state.copy(scroll = touch.offset)
         val next = if (s == null || p == null) {
             null
         } else {
@@ -164,7 +163,10 @@ class TemplateController(
         }
         layout = next
         // The layout keeps the scroll inside the list.
-        if (next != null && next.scroll != state.scroll) state = state.copy(scroll = next.scroll)
+        if (next != null) {
+            touch.clamp(next.maxScroll)
+            state = state.copy(scroll = next.scroll)
+        }
         reportVisibleRows(s, next)
         render()
     }
@@ -238,7 +240,8 @@ class TemplateController(
             else -> {
                 val next = Keyboard.type(state.query, key)
                 if (next != state.query) {
-                    state = state.copy(query = next, scroll = 0)
+                    state = state.copy(query = next)
+                    touch.reset()
                     perform(TemplateTap.SearchChanged(search.handle, next))
                 }
             }

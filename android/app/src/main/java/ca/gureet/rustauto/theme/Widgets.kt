@@ -1,7 +1,5 @@
 package ca.gureet.rustauto.theme
 
-import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
@@ -9,10 +7,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.Drawable
 import android.util.Log
-import ca.gureet.rustauto.LogNames
 import kotlin.math.roundToInt
 
 /**
@@ -114,61 +109,5 @@ class ArtBackdrop {
         const val SATURATION = 1.15f
         /** How far past the card the art reaches before it's cut off. */
         const val BLEED = 1.25f
-    }
-}
-
-/**
- * Apps' launcher icons as circles, the same shape for every app, cached by
- * package and size. Main thread (it asks the package manager).
- */
-class AppIcons(private val context: Context) {
-    private val cache = HashMap<String, Bitmap?>()
-
-    /** [packageName]'s icon as a [size]-pixel circle, or null if it can't be loaded. */
-    fun circle(packageName: String?, size: Int): Bitmap? {
-        if (packageName == null || size <= 0) return null
-        val key = "$packageName@$size"
-        if (cache.containsKey(key)) return cache[key]
-        val icon = try {
-            circle(context.packageManager.getApplicationIcon(packageName), size)
-        } catch (e: PackageManager.NameNotFoundException) {
-            null
-        } catch (e: RuntimeException) {
-            Log.w("rustauto", "couldn't load ${LogNames.app(packageName)}'s icon", e)
-            null
-        }
-        cache[key] = icon
-        return icon
-    }
-
-    companion object {
-        /**
-         * Draws [drawable] as a [size]-pixel circle. An adaptive icon's layers
-         * are drawn at 1.5 times the size, as launchers do (108 dp layers
-         * showing their middle 72 dp), and cut to a circle; any other icon is
-         * drawn at the size and cut the same way, so every app gets the same
-         * shape whatever the phone's icon shape setting.
-         */
-        fun circle(drawable: Drawable, size: Int): Bitmap {
-            val square = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(square)
-            if (drawable is AdaptiveIconDrawable) {
-                val extra = size / 4
-                for (layer in listOfNotNull(drawable.background, drawable.foreground)) {
-                    layer.setBounds(-extra, -extra, size + extra, size + extra)
-                    layer.draw(canvas)
-                }
-            } else {
-                drawable.setBounds(0, 0, size, size)
-                drawable.draw(canvas)
-            }
-            // A circle filled with the square, so the edge is antialiased.
-            val round = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            paint.shader = BitmapShader(square, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            Canvas(round).drawCircle(size / 2f, size / 2f, size / 2f, paint)
-            square.recycle()
-            return round
-        }
     }
 }

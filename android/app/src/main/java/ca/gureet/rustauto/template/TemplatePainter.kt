@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
@@ -15,12 +14,15 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.Log
-import androidx.core.graphics.PathParser
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
-import ca.gureet.rustauto.overlay.AppImage
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.Glyph
+import ca.gureet.rustauto.theme.IconPainter
 import ca.gureet.rustauto.theme.WidgetCards
+import ca.gureet.rustauto.theme.baselineIn
+import ca.gureet.rustauto.theme.drawTextLine
+import ca.gureet.rustauto.theme.toRectF
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
@@ -59,11 +61,11 @@ class TemplatePainter : CanvasLayer.Painter {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val icons = IconPainter()
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val rect = RectF()
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
-    private val icons = IconCache()
+    private val images = IconCache()
 
     // Used by the layout on the main thread, separate from the painting paints.
     private val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = medium }
@@ -102,8 +104,8 @@ class TemplatePainter : CanvasLayer.Painter {
         val l = f.layout
         val screen = f.screen
         val corner = l.px(CORNER_DP)
-        l.panel?.let { panel -> cards.draw(canvas, rectOf(panel), corner, t, l.density * l.scale) }
-        l.card?.let { card -> cards.draw(canvas, rectOf(card), corner, t, l.density * l.scale) }
+        l.panel?.let { panel -> cards.draw(canvas, panel.toRectF(), corner, t, l.density * l.scale) }
+        l.card?.let { card -> cards.draw(canvas, card.toRectF(), corner, t, l.density * l.scale) }
 
         // The card's contents are drawn at its own scale, smaller on a small map.
         val inner = l.forContent().let { if (it === l) f else f.copy(layout = it) }
@@ -115,18 +117,18 @@ class TemplatePainter : CanvasLayer.Painter {
         if (l.card != null) l.searchAction?.let { drawSearchAction(canvas, inner.layout, it, l.searchHint, f.pressed) }
         l.actionCard?.let { card ->
             // The search card: the app's Search as a search box, its other actions as tonal chips.
-            cards.draw(canvas, rectOf(card), corner, t, l.density * l.scale)
+            cards.draw(canvas, card.toRectF(), corner, t, l.density * l.scale)
             l.searchAction?.let { drawSearchAction(canvas, l, it, l.searchHint, f.pressed) }
             for (slot in l.strip) drawChip(canvas, l, slot, f.pressed)
         }
         if (l.actionCard == null) {
-            l.stripPill?.let { pill -> cards.draw(canvas, rectOf(pill), min(pill.width, pill.height) / 2f, t, l.density * l.scale) }
+            l.stripPill?.let { pill -> cards.draw(canvas, pill.toRectF(), min(pill.width, pill.height) / 2f, t, l.density * l.scale) }
             for (slot in l.strip) {
                 val inPill = l.stripPill?.let { contains(it, slot.rect) } == true
                 if (inPill) drawPillButton(canvas, l, slot, f.pressed) else drawMapButton(canvas, l, slot, f.pressed)
             }
         }
-        l.mapPill?.let { pill -> cards.draw(canvas, rectOf(pill), pill.width / 2f, t, l.density * l.scale) }
+        l.mapPill?.let { pill -> cards.draw(canvas, pill.toRectF(), pill.width / 2f, t, l.density * l.scale) }
         for (slot in l.mapStrip) drawPillButton(canvas, l, slot, f.pressed)
         l.keyboard?.let { drawKeyboard(canvas, f, it) }
         val toast = f.toast
@@ -164,7 +166,7 @@ class TemplatePainter : CanvasLayer.Painter {
 
     /** The search card's box: the search glyph and "Search Vela Maps", a tap opens the app's search. */
     private fun drawSearchAction(canvas: Canvas, l: TemplateLayout, slot: ButtonSlot, hint: String?, pressed: TemplateTarget?) {
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val radius = r.height() / 2f
         fill.color = t.surfaceTonal
         canvas.drawRoundRect(r, radius, radius, fill)
@@ -174,17 +176,17 @@ class TemplatePainter : CanvasLayer.Painter {
         }
         val iconSize = l.px(24f)
         val iconX = r.left + l.px(18f) + iconSize / 2f
-        drawGlyph(canvas, Glyph.SEARCH, iconX, r.centerY(), iconSize, t.onSurfaceVariant)
+        icons.draw(canvas, Glyph.SEARCH, iconX, r.centerY(), iconSize, t.onSurfaceVariant)
         text.typeface = medium
         text.textSize = l.px(19f)
         text.color = t.onSurfaceVariant
-        drawLine(canvas, hint ?: "Search", iconX + iconSize / 2f + l.px(12f), r.right - l.px(16f), r.top, r.height(), center = false)
+        canvas.drawTextLine(text, hint ?: "Search", iconX + iconSize / 2f + l.px(12f), r.right - l.px(16f), r.top, r.height(), center = false)
     }
 
     /** A chip in the search card: tonal, with the action's icon and (when there's room) its title. */
     private fun drawChip(canvas: Canvas, l: TemplateLayout, slot: ButtonSlot, pressed: TemplateTarget?) {
         val action = slot.action
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val radius = r.height() / 2f
         val alpha = if (action.enabled) 255 else DISABLED_ALPHA
         fill.color = action.background ?: if (action.primary) t.accent else t.surfaceTonal
@@ -214,14 +216,14 @@ class TemplatePainter : CanvasLayer.Painter {
             drawActionIcon(canvas, action, x + iconSize / 2f, r.centerY(), iconSize, onColor, alpha)
             x += iconSpace
         }
-        canvas.drawText(shown, x, baseline(r.top, r.height()), text)
+        canvas.drawText(shown, x, text.baselineIn(r.top, r.height()), text)
         text.alpha = 255
     }
 
     /** A button inside a pill card (the map buttons): just its icon, and a round highlight when pressed. */
     private fun drawPillButton(canvas: Canvas, l: TemplateLayout, slot: ButtonSlot, pressed: TemplateTarget?) {
         val action = slot.action
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         if (pressed == TemplateTarget.Button(action)) {
             fill.color = t.pressed
             canvas.drawCircle(r.centerX(), r.centerY(), min(r.width(), r.height()) / 2f, fill)
@@ -240,13 +242,13 @@ class TemplatePainter : CanvasLayer.Painter {
             text.typeface = medium
             text.textSize = l.px(if (f.layout.card != null) 20f else TemplateLayout.HEADER_TEXT_DP)
             text.color = t.onSurface
-            drawLine(canvas, title, area.left.toFloat(), area.right.toFloat(), area.top.toFloat(), area.height.toFloat(), center = false)
+            canvas.drawTextLine(text, title, area.left.toFloat(), area.right.toFloat(), area.top.toFloat(), area.height.toFloat(), center = false)
         }
     }
 
     /** A header button: a glyph or icon with no background, unless pressed or titled. */
     private fun drawHeaderButton(canvas: Canvas, l: TemplateLayout, slot: ButtonSlot, pressed: TemplateTarget?) {
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val isPressed = pressed == TemplateTarget.Button(slot.action)
         if (slot.showTitle) {
             drawPill(canvas, l, slot, background = t.surfaceTonal, isPressed = isPressed, shadow = false)
@@ -261,7 +263,7 @@ class TemplatePainter : CanvasLayer.Painter {
 
     private fun drawSearchBox(canvas: Canvas, f: TemplateFrame, box: PixelRect) {
         val l = f.layout
-        val r = rectOf(box)
+        val r = box.toRectF()
         val radius = r.height() / 2f
         fill.color = t.surfaceTonal
         canvas.drawRoundRect(r, radius, radius, fill)
@@ -271,7 +273,7 @@ class TemplatePainter : CanvasLayer.Painter {
         }
         val iconSize = l.px(24f)
         val iconX = r.left + l.px(14f) + iconSize / 2f
-        drawGlyph(canvas, Glyph.SEARCH, iconX, r.centerY(), iconSize, t.onSurfaceVariant)
+        icons.draw(canvas, Glyph.SEARCH, iconX, r.centerY(), iconSize, t.onSurfaceVariant)
         val left = iconX + iconSize / 2f + l.px(10f)
         val right = r.right - l.px(16f)
         text.typeface = Typeface.DEFAULT
@@ -280,7 +282,7 @@ class TemplatePainter : CanvasLayer.Painter {
         if (query.isEmpty()) {
             text.color = t.onSurfaceVariant
             val hint = f.screen.search?.hint ?: "Search"
-            drawLine(canvas, hint, left, right, r.top, r.height(), center = false)
+            canvas.drawTextLine(text, hint, left, right, r.top, r.height(), center = false)
         } else {
             text.color = t.onSurface
             // Long queries show their end, where the driver is typing.
@@ -290,7 +292,7 @@ class TemplatePainter : CanvasLayer.Painter {
             } else {
                 TextUtils.ellipsize(query.reversed(), text, width, TextUtils.TruncateAt.END).toString().reversed()
             }
-            drawLine(canvas, shown, left, right, r.top, r.height(), center = false)
+            canvas.drawTextLine(text, shown, left, right, r.top, r.height(), center = false)
         }
         if (f.state.keyboard) {
             val caretX = left + if (query.isEmpty()) 0f else min(text.measureText(query), right - left - l.px(4f))
@@ -321,7 +323,7 @@ class TemplatePainter : CanvasLayer.Painter {
             return
         }
         canvas.save()
-        canvas.clipRect(rectOf(area))
+        canvas.clipRect(area.toRectF())
         val last = l.rows.lastOrNull()
         for (slot in l.rows) {
             if (slot.rect.bottom <= area.top || slot.rect.top >= area.bottom) continue
@@ -338,13 +340,13 @@ class TemplatePainter : CanvasLayer.Painter {
     private fun drawRow(canvas: Canvas, f: TemplateFrame, list: ScreenList, slot: RowSlot, divider: Boolean) {
         val l = f.layout
         val row = slot.row
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val pad = l.px(TemplateLayout.ROW_PADDING_DP)
         if (row.section) {
             text.typeface = medium
             text.textSize = l.px(14f)
             text.color = t.onSurfaceVariant
-            drawLine(canvas, row.title, r.left + pad, r.right - pad, r.top + r.height() * 0.35f, r.height() * 0.65f, center = false)
+            canvas.drawTextLine(text, row.title, r.left + pad, r.right - pad, r.top + r.height() * 0.35f, r.height() * 0.65f, center = false)
             return
         }
         val selected = list.selectable && l.selected == row.index
@@ -395,12 +397,12 @@ class TemplatePainter : CanvasLayer.Painter {
                 text.color = t.onSurfaceVariant
                 val label = row.decoration.toString()
                 val w = text.measureText(label)
-                canvas.drawText(label, right - w, baseline(r.top, r.height()), text)
+                canvas.drawText(label, right - w, text.baselineIn(r.top, r.height()), text)
                 right -= w + l.px(12f)
             }
             row.browsable -> {
                 val size = l.px(24f)
-                drawGlyph(canvas, Glyph.CHEVRON, right - size / 2f, r.centerY(), size, t.onSurfaceVariant, alpha)
+                icons.draw(canvas, Glyph.CHEVRON, right - size / 2f, r.centerY(), size, t.onSurfaceVariant, alpha)
                 right -= size + l.px(8f)
             }
         }
@@ -413,14 +415,14 @@ class TemplatePainter : CanvasLayer.Painter {
         text.textSize = l.px(TemplateLayout.ROW_TITLE_TEXT_DP)
         text.color = t.onSurface
         text.alpha = alpha
-        drawLine(canvas, row.title, left, right, y, titleLine, center = false)
+        canvas.drawTextLine(text, row.title, left, right, y, titleLine, center = false)
         y += titleLine
         text.typeface = Typeface.DEFAULT
         text.textSize = l.px(TemplateLayout.ROW_TEXT_DP)
         text.color = t.onSurfaceVariant
         text.alpha = alpha
         for (line in texts) {
-            drawLine(canvas, line, left, right, y, textLine, center = false)
+            canvas.drawTextLine(text, line, left, right, y, textLine, center = false)
             y += textLine
         }
         text.alpha = 255
@@ -441,7 +443,7 @@ class TemplatePainter : CanvasLayer.Painter {
         val l = f.layout
         val row = slot.row
         val route = row.route ?: return
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val selected = l.selected == row.index
         val inset = l.px(6f)
         rect.set(r.left + inset, r.top + inset / 2f, r.right - inset, r.bottom - inset / 2f)
@@ -483,14 +485,14 @@ class TemplatePainter : CanvasLayer.Painter {
         // The chosen route's time in the accent, as the design's ETA.
         text.color = if (selected) t.accent else t.onSurface
         text.alpha = alpha
-        drawLine(canvas, route.headline, left, right, y, titleLine, center = false)
+        canvas.drawTextLine(text, route.headline, left, right, y, titleLine, center = false)
         y += titleLine
         if (detail.isNotEmpty()) {
             text.typeface = Typeface.DEFAULT
             text.textSize = l.px(TemplateLayout.ROW_TEXT_DP)
             text.color = t.onSurfaceVariant
             text.alpha = alpha
-            drawLine(canvas, detail, left, right, y, textLine, center = false)
+            canvas.drawTextLine(text, detail, left, right, y, textLine, center = false)
         }
         text.alpha = 255
     }
@@ -525,7 +527,7 @@ class TemplatePainter : CanvasLayer.Painter {
         text.textSize = l.px(16f)
         text.color = t.onAccentChip
         val shown = TextUtils.ellipsize(label, text, size * 0.8f, TextUtils.TruncateAt.END).toString()
-        canvas.drawText(shown, cx - text.measureText(shown) / 2f, baseline(cy - size / 2f, size), text)
+        canvas.drawText(shown, cx - text.measureText(shown) / 2f, text.baselineIn(cy - size / 2f, size), text)
     }
 
     private fun drawMessage(canvas: Canvas, l: TemplateLayout, message: ScreenMessage, area: PixelRect) {
@@ -563,7 +565,7 @@ class TemplatePainter : CanvasLayer.Painter {
         text.typeface = Typeface.DEFAULT
         text.textSize = l.px(16f)
         text.color = t.onSurfaceVariant
-        drawLine(canvas, "Loading…", area.left.toFloat(), area.right.toFloat(), cy + radius + l.px(8f), l.px(24f), center = true)
+        canvas.drawTextLine(text, "Loading…", area.left.toFloat(), area.right.toFloat(), cy + radius + l.px(8f), l.px(24f), center = true)
     }
 
     private fun drawScrollbar(canvas: Canvas, l: TemplateLayout, area: PixelRect) {
@@ -592,7 +594,7 @@ class TemplatePainter : CanvasLayer.Painter {
 
     private fun drawPill(canvas: Canvas, l: TemplateLayout, slot: ButtonSlot, background: Int, isPressed: Boolean, shadow: Boolean) {
         val action = slot.action
-        val r = rectOf(slot.rect)
+        val r = slot.rect.toRectF()
         val radius = r.height() / 2f
         val alpha = if (action.enabled) 255 else DISABLED_ALPHA
         if (shadow && background == t.surface) {
@@ -627,13 +629,13 @@ class TemplatePainter : CanvasLayer.Painter {
         val contentWidth = iconSpace + text.measureText(shown)
         var x = r.centerX() - contentWidth / 2f
         if (arrow) {
-            drawGlyph(canvas, Glyph.NAVIGATE, x + iconSize / 2f, r.centerY(), iconSize, onColor, alpha)
+            icons.draw(canvas, Glyph.NAVIGATE, x + iconSize / 2f, r.centerY(), iconSize, onColor, alpha)
             x += iconSpace
         } else if (hasIcon) {
             drawActionIcon(canvas, action, x + iconSize / 2f, r.centerY(), iconSize, onColor, alpha)
             x += iconSpace
         }
-        canvas.drawText(shown, x, baseline(r.top, r.height()), text)
+        canvas.drawText(shown, x, text.baselineIn(r.top, r.height()), text)
         text.alpha = 255
     }
 
@@ -657,8 +659,8 @@ class TemplatePainter : CanvasLayer.Painter {
                 }
                 drawImage(canvas, icon.drawable, cx, cy, size, tint, alpha, tintIfDark = action.kind != ActionKind.APP_ICON)
             }
-            action.kind == ActionKind.BACK -> drawGlyph(canvas, Glyph.BACK, cx, cy, size, color, alpha)
-            action.kind == ActionKind.PAN -> drawGlyph(canvas, Glyph.PAN, cx, cy, size, color, alpha)
+            action.kind == ActionKind.BACK -> icons.draw(canvas, Glyph.BACK, cx, cy, size, color, alpha)
+            action.kind == ActionKind.PAN -> icons.draw(canvas, Glyph.PAN, cx, cy, size, color, alpha)
             action.kind == ActionKind.APP_ICON -> {
                 fill.color = t.accentChip
                 canvas.drawCircle(cx, cy, size / 2f, fill)
@@ -671,7 +673,7 @@ class TemplatePainter : CanvasLayer.Painter {
         // The keys sit on the panel card itself.
         val corner = l.px(12f)
         for (key in l.keys) {
-            val r = rectOf(key.rect)
+            val r = key.rect.toRectF()
             val background = when (key.key) {
                 Key.Search -> t.accent
                 Key.Backspace, Key.Mode -> specialKey()
@@ -690,28 +692,28 @@ class TemplatePainter : CanvasLayer.Painter {
                     text.typeface = Typeface.DEFAULT
                     text.textSize = min(l.px(22f), r.height() * 0.5f)
                     text.color = onColor
-                    drawLine(canvas, k.text, r.left, r.right, r.top, r.height(), center = true)
+                    canvas.drawTextLine(text, k.text, r.left, r.right, r.top, r.height(), center = true)
                 }
-                Key.Backspace -> drawGlyph(canvas, Glyph.BACKSPACE, r.centerX(), r.centerY(), glyphSize, onColor)
-                Key.Search -> drawGlyph(canvas, Glyph.SEARCH, r.centerX(), r.centerY(), glyphSize, onColor)
+                Key.Backspace -> icons.draw(canvas, Glyph.BACKSPACE, r.centerX(), r.centerY(), glyphSize, onColor)
+                Key.Search -> icons.draw(canvas, Glyph.SEARCH, r.centerX(), r.centerY(), glyphSize, onColor)
                 Key.Space -> {
                     text.typeface = Typeface.DEFAULT
                     text.textSize = min(l.px(16f), r.height() * 0.4f)
                     text.color = t.onSurfaceVariant
-                    drawLine(canvas, "space", r.left, r.right, r.top, r.height(), center = true)
+                    canvas.drawTextLine(text, "space", r.left, r.right, r.top, r.height(), center = true)
                 }
                 Key.Mode -> {
                     text.typeface = medium
                     text.textSize = min(l.px(16f), r.height() * 0.4f)
                     text.color = onColor
-                    drawLine(canvas, if (f.state.numbers) "ABC" else "?123", r.left, r.right, r.top, r.height(), center = true)
+                    canvas.drawTextLine(text, if (f.state.numbers) "ABC" else "?123", r.left, r.right, r.top, r.height(), center = true)
                 }
             }
         }
     }
 
     private fun drawToast(canvas: Canvas, l: TemplateLayout, area: PixelRect, value: String) {
-        val r = rectOf(area)
+        val r = area.toRectF()
         val radius = r.height() / 2f
         // Inverse colours, as Material's snackbar.
         cards.shadow(canvas, r, radius, t, l.density * l.scale)
@@ -721,7 +723,7 @@ class TemplatePainter : CanvasLayer.Painter {
         text.textSize = l.px(TemplateLayout.TOAST_TEXT_DP)
         text.color = t.surface or 0xFF000000.toInt()
         val pad = l.px(TemplateLayout.TOAST_PADDING_DP)
-        drawLine(canvas, value, r.left + pad, r.right - pad, r.top, r.height(), center = true)
+        canvas.drawTextLine(text, value, r.left + pad, r.right - pad, r.top, r.height(), center = true)
     }
 
     /**
@@ -740,33 +742,13 @@ class TemplatePainter : CanvasLayer.Painter {
         alpha: Int,
         tintIfDark: Boolean,
     ) {
-        val icon = icons.get(drawable, size.roundToInt()) ?: return
+        val icon = images.get(drawable, size.roundToInt()) ?: return
         val colour = tint ?: if (tintIfDark && icon.darkAndColourless) t.onSurface else null
         imagePaint.colorFilter = colour?.let { PorterDuffColorFilter(it, PorterDuff.Mode.SRC_IN) }
         imagePaint.alpha = alpha
         canvas.drawBitmap(icon.bitmap, cx - icon.bitmap.width / 2f, cy - icon.bitmap.height / 2f, imagePaint)
         imagePaint.alpha = 255
         imagePaint.colorFilter = null
-    }
-
-    private fun drawGlyph(canvas: Canvas, glyph: Glyph, cx: Float, cy: Float, size: Float, color: Int, alpha: Int = 255) {
-        val scale = size / GLYPH_UNITS
-        canvas.save()
-        canvas.translate(cx - size / 2f, cy - size / 2f)
-        canvas.scale(scale, scale)
-        glyphFill.color = color
-        glyphFill.alpha = alpha * Color.alpha(color) / 255
-        canvas.drawPath(glyph.path, glyphFill)
-        canvas.restore()
-    }
-
-    /** One line, ellipsized to fit between [left] and [right], centred vertically in a [height] line at [top]. */
-    private fun drawLine(canvas: Canvas, value: String, left: Float, right: Float, top: Float, height: Float, center: Boolean) {
-        val width = right - left
-        if (width <= 0f || value.isEmpty()) return
-        val shown = TextUtils.ellipsize(value, text, width, TextUtils.TruncateAt.END).toString()
-        val x = if (center) left + (width - text.measureText(shown)) / 2f else left
-        canvas.drawText(shown, x, baseline(top, height), text)
     }
 
     /** Wrapped, centred text in [area], vertically centred. */
@@ -786,13 +768,6 @@ class TemplatePainter : CanvasLayer.Painter {
             .setMaxLines(maxLines)
             .setEllipsize(TextUtils.TruncateAt.END)
             .build()
-
-    private fun baseline(top: Float, height: Float): Float {
-        val metrics = text.fontMetrics
-        return top + (height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
-    }
-
-    private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
 
     /** The app's images drawn into bitmaps once per size, so scrolling doesn't redraw every icon. GL thread. */
     private class IconCache {
@@ -829,32 +804,8 @@ class TemplatePainter : CanvasLayer.Painter {
         }
     }
 
-    /** rustauto's own 24-unit glyphs (Material shapes). */
-    private enum class Glyph(data: String) {
-        BACK("M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"),
-        CHEVRON("M10 6L8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"),
-        SEARCH(
-            "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16" +
-                "c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5z" +
-                "M9.5 14C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z",
-        ),
-        BACKSPACE(
-            "M22 3H7c-0.69 0-1.23 0.35-1.59 0.88L0 12l5.41 8.11c0.36 0.53 0.9 0.89 1.59 0.89h15c1.1 0 2-0.9 2-2V5c0-1.1-0.9-2-2-2z" +
-                "M22 19H7.07L2.4 12l4.66-7H22v14z" +
-                "M10.41 17L14 13.41 17.59 17 19 15.59 15.41 12 19 8.41 17.59 7 14 10.59 10.41 7 9 8.41 12.59 12 9 15.59z",
-        ),
-        PAN("M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"),
-
-        /** Material's navigation arrow, for Go. */
-        NAVIGATE("M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"),
-        ;
-
-        val path: Path = PathParser.createPathFromPathData(data).apply { fillType = Path.FillType.EVEN_ODD }
-    }
-
     private companion object {
         const val TAG = "rustauto"
-        const val GLYPH_UNITS = 24f
         const val CORNER_DP = 28f
         const val TOGGLE_WIDTH_DP = 44f
         const val ROUTE_TIME_DP = 22f

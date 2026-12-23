@@ -17,8 +17,11 @@ import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.CardMotion
+import ca.gureet.rustauto.theme.IconPainter
 import ca.gureet.rustauto.theme.Motion
 import ca.gureet.rustauto.theme.WidgetCards
+import ca.gureet.rustauto.theme.drawTextLine
+import ca.gureet.rustauto.theme.toRectF
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.min
@@ -64,6 +67,7 @@ class PhonePainter : CanvasLayer.Painter {
     private val frame = AtomicReference<PhoneFrame?>(null)
     private val painted = AtomicReference<PhoneFrame?>(null)
     private val cards = WidgetCards()
+    private val icons = IconPainter()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
@@ -190,13 +194,13 @@ class PhonePainter : CanvasLayer.Painter {
 
     private fun tabRect(l: PhoneLayout, tab: PhoneTab): RectF? {
         val r = l.rectOf(PhoneTarget.Tab(tab)) ?: return null
-        return rectOf(inset(r, l.px(4f).toInt()))
+        return inset(r, l.px(4f).toInt()).toRectF()
     }
 
     private fun paintFrame(canvas: Canvas, f: PhoneFrame, now: Long) {
         val l = f.layout
         val t = f.theme
-        cards.draw(canvas, rectOf(l.area), l.px(CORNER_DP), t, l.px(1f))
+        cards.draw(canvas, l.area.toRectF(), l.px(CORNER_DP), t, l.px(1f))
         text.typeface = medium
         when (val view = l.view) {
             is PhoneView.Browse -> {
@@ -210,12 +214,12 @@ class PhonePainter : CanvasLayer.Painter {
                     val selected = tab == view.tab
                     if (!selected && f.pressed == hit.target) {
                         fill.color = t.pressed
-                        rect.set(rectOf(inset(hit.rect, l.px(4f).toInt())))
+                        rect.set(inset(hit.rect, l.px(4f).toInt()).toRectF())
                         canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fill)
                     }
                     text.color = if (selected) t.onSurface else t.onSurfaceVariant
                     text.textSize = l.px(20f)
-                    drawLine(canvas, TAB_LABELS.getValue(tab), hit.rect, center = true)
+                    canvas.drawTextLine(text, TAB_LABELS.getValue(tab), hit.rect, center = true)
                 }
                 l.list?.let { drawList(canvas, f, it) }
                 l.number?.let { drawKeypad(canvas, f, it) }
@@ -249,7 +253,7 @@ class PhonePainter : CanvasLayer.Painter {
         canvas.restore()
 
         val ok = l.rectOf(PhoneTarget.DismissNotice) ?: return
-        rect.set(rectOf(ok))
+        rect.set(ok.toRectF())
         fill.color = t.surfaceTonal
         canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, fill)
         if (f.pressed == PhoneTarget.DismissNotice) {
@@ -258,7 +262,7 @@ class PhonePainter : CanvasLayer.Painter {
         }
         text.color = t.onSurface
         text.textSize = l.px(24f)
-        drawLine(canvas, "OK", ok, center = true)
+        canvas.drawTextLine(text, "OK", ok, center = true)
     }
 
     private fun wrapped(value: String, size: Float, color: Int, width: Int): StaticLayout {
@@ -276,11 +280,11 @@ class PhonePainter : CanvasLayer.Painter {
         if (f.rows.isEmpty()) {
             text.color = t.onSurfaceVariant
             text.textSize = l.px(18f)
-            drawLine(canvas, f.empty.orEmpty(), list, center = true)
+            canvas.drawTextLine(text, f.empty.orEmpty(), list, center = true)
             return
         }
         canvas.save()
-        canvas.clipRect(rectOf(list))
+        canvas.clipRect(list.toRectF())
         val pad = l.px(16f)
         val avatar = l.px(AVATAR_DP)
         val textLeft = pad + avatar + pad
@@ -290,17 +294,17 @@ class PhonePainter : CanvasLayer.Painter {
             val r = hit.rect
             if (f.pressed == hit.target) {
                 fill.color = t.pressed
-                canvas.drawRect(rectOf(r), fill)
+                canvas.drawRect(r.toRectF(), fill)
             }
             drawAvatar(canvas, row.avatar, r.left + pad + avatar / 2f, r.top + r.height / 2f, avatar / 2f, t)
             val textWidth = (r.width - textLeft - pad).toInt()
             text.color = if (row.missed) t.error else t.onSurface
             text.textSize = l.px(20f)
             val half = r.height / 2
-            drawLine(canvas, row.title, PixelRect((r.left + textLeft).toInt(), r.top + half / 4, textWidth, half), center = false)
+            canvas.drawTextLine(text, row.title, PixelRect((r.left + textLeft).toInt(), r.top + half / 4, textWidth, half), center = false)
             text.color = t.onSurfaceVariant
             text.textSize = l.px(15f)
-            drawLine(canvas, row.subtitle, PixelRect((r.left + textLeft).toInt(), r.top + half, textWidth, half * 3 / 4), center = false)
+            canvas.drawTextLine(text, row.subtitle, PixelRect((r.left + textLeft).toInt(), r.top + half, textWidth, half * 3 / 4), center = false)
             fill.color = t.outline
             canvas.drawRect(r.left + textLeft, r.bottom - l.px(1f), r.right - pad, r.bottom.toFloat(), fill)
         }
@@ -317,7 +321,7 @@ class PhonePainter : CanvasLayer.Painter {
             val right = backspace?.left ?: number.right
             // The end of a long number matters most: show its last digits.
             val shown = TextUtils.ellipsize(f.typed, text, (right - number.left).toFloat(), TextUtils.TruncateAt.START).toString()
-            drawLine(canvas, shown, PixelRect(number.left, number.top, right - number.left, number.height), center = true)
+            canvas.drawTextLine(text, shown, PixelRect(number.left, number.top, right - number.left, number.height), center = true)
             if (backspace != null && f.typed.isNotEmpty()) {
                 pressedCircle(canvas, f, PhoneTarget.Backspace, backspace)
                 drawIcon(canvas, PhoneIcon.BACKSPACE, backspace, l.px(28f), t.onSurfaceVariant)
@@ -331,7 +335,7 @@ class PhonePainter : CanvasLayer.Painter {
             pressedCircle(canvas, f, hit.target, r)
             text.color = t.onSurface
             text.textSize = min(r.height * 0.42f, l.px(30f))
-            drawLine(canvas, digit.toString(), r, center = true)
+            canvas.drawTextLine(text, digit.toString(), r, center = true)
         }
         l.rectOf(PhoneTarget.Dial)?.let { button(canvas, f, PhoneTarget.Dial, it, PhoneIcon.GREEN, PhoneIcon.CALL, Color.WHITE) }
     }
@@ -343,7 +347,7 @@ class PhonePainter : CanvasLayer.Painter {
         if (view.keypad && !view.ringing) {
             text.color = t.onSurface
             text.textSize = l.px(22f)
-            drawLine(canvas, f.callTitle + "  ·  " + f.callSubtitle, caller, center = true)
+            canvas.drawTextLine(text, f.callTitle + "  ·  " + f.callSubtitle, caller, center = true)
             drawKeypad(canvas, f, PixelRect(caller.left, caller.top, caller.width, 0))
         } else {
             val titleHeight = l.px(48f).toInt()
@@ -360,10 +364,10 @@ class PhonePainter : CanvasLayer.Painter {
             }
             text.color = t.onSurface
             text.textSize = l.px(36f)
-            drawLine(canvas, f.callTitle, PixelRect(caller.left, top, caller.width, titleHeight), center = true)
+            canvas.drawTextLine(text, f.callTitle, PixelRect(caller.left, top, caller.width, titleHeight), center = true)
             text.color = t.onSurfaceVariant
             text.textSize = l.px(20f)
-            drawLine(canvas, f.callSubtitle, PixelRect(caller.left, top + titleHeight, caller.width, subtitleHeight), center = true)
+            canvas.drawTextLine(text, f.callSubtitle, PixelRect(caller.left, top + titleHeight, caller.width, subtitleHeight), center = true)
         }
         for (hit in l.hits) {
             when (hit.target) {
@@ -407,8 +411,7 @@ class PhonePainter : CanvasLayer.Painter {
         if (name == null || initial == null) {
             fill.color = t.surfaceTonal
             canvas.drawCircle(cx, cy, radius, fill)
-            fill.color = t.onSurfaceVariant
-            PhoneIcon.PERSON.draw(canvas, cx, cy, radius * 1.15f, fill)
+            icons.draw(canvas, PhoneIcon.PERSON, cx, cy, radius * 1.15f, t.onSurfaceVariant)
             return
         }
         fill.color = AVATAR_COLOURS[Math.floorMod(name.hashCode(), AVATAR_COLOURS.size)]
@@ -439,23 +442,10 @@ class PhonePainter : CanvasLayer.Painter {
         canvas.drawCircle(r.left + r.width / 2f, r.top + r.height / 2f, min(r.width, r.height) / 2f, fill)
     }
 
-    private fun drawIcon(canvas: Canvas, icon: PhoneIcon, r: PixelRect, size: Float, color: Int) {
-        fill.color = color
-        icon.draw(canvas, r.left + r.width / 2f, r.top + r.height / 2f, size, fill)
-    }
-
-    private fun drawLine(canvas: Canvas, value: String, area: PixelRect, center: Boolean) {
-        if (area.width <= 0 || value.isEmpty()) return
-        val shown = TextUtils.ellipsize(value, text, area.width.toFloat(), TextUtils.TruncateAt.END).toString()
-        val m = text.fontMetrics
-        val baseline = area.top + (area.height - (m.descent - m.ascent)) / 2f - m.ascent
-        val x = if (center) area.left + (area.width - text.measureText(shown)) / 2f else area.left.toFloat()
-        canvas.drawText(shown, x, baseline, text)
-    }
+    private fun drawIcon(canvas: Canvas, icon: PhoneIcon, r: PixelRect, size: Float, color: Int) =
+        icons.draw(canvas, icon, r.left + r.width / 2f, r.top + r.height / 2f, size, color)
 
     private fun inset(r: PixelRect, by: Int) = PixelRect(r.left + by, r.top + by, (r.width - 2 * by).coerceAtLeast(1), (r.height - 2 * by).coerceAtLeast(1))
-
-    private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
 
     private fun withAlpha(color: Int, alpha: Float): Int = ((alpha.coerceIn(0f, 1f) * 255).toInt() shl 24) or (color and 0x00FFFFFF)
 

@@ -79,8 +79,8 @@ data class LauncherLayout(
 ) {
     /** The tile at ([x], [y]), if any: only where the grid shows it. */
     fun hitTest(x: Int, y: Int): Int? {
-        if (!inside(grid, x, y)) return null
-        return tiles.firstOrNull { inside(it.rect, x, y) }?.index
+        if (!grid.contains(x, y)) return null
+        return tiles.firstOrNull { it.rect.contains(x, y) }?.index
     }
 
     /** Tile [index], if it's on screen. */
@@ -145,7 +145,5 @@ data class LauncherLayout(
             }
             return LauncherLayout(area, title, grid, tiles, unit, s, maxScroll, contentHeight)
         }
-
-        private fun inside(r: PixelRect, x: Int, y: Int) = x >= r.left && x < r.right && y >= r.top && y < r.bottom
     }
 }

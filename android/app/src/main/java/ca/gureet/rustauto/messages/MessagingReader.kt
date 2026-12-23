@@ -4,11 +4,7 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -16,8 +12,8 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import ca.gureet.rustauto.LogNames
-import kotlin.math.max
-import kotlin.math.roundToInt
+import ca.gureet.rustauto.theme.AppDetails
+import ca.gureet.rustauto.theme.fitWithin
 
 /** A messaging app's reply and mark-as-read actions for one conversation. */
 class ConversationActions(
@@ -82,10 +78,7 @@ class ReadConversation(
  *
  * Message text is only held in memory for the session; nothing is saved.
  */
-class MessagingReader(private val context: Context) {
-    private val labels = HashMap<String, String>()
-    private val icons = HashMap<String, Bitmap?>()
-
+class MessagingReader(private val context: Context, private val apps: AppDetails) {
     /** Parses [sbn], or null when it isn't a conversation rustauto can show. */
     fun read(sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?): ReadConversation? {
         if (!isMessaging(sbn, context.packageName)) return null
@@ -139,12 +132,12 @@ class MessagingReader(private val context: Context) {
         val title = style.conversationTitle?.toString()?.ifBlank { null }
             ?: messages.lastOrNull { !it.fromMe }?.sender
             ?: notification.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-            ?: appLabel(sbn.packageName)
+            ?: apps.label(sbn.packageName)
 
         val conversation = Conversation(
             key = sbn.key,
             packageName = sbn.packageName,
-            appLabel = appLabel(sbn.packageName),
+            appLabel = apps.label(sbn.packageName),
             title = title,
             group = group,
             messages = messages,
@@ -196,64 +189,7 @@ class MessagingReader(private val context: Context) {
             Log.w(TAG, "messages: couldn't load a conversation picture", e)
             null
         }
-        return drawable?.let { toBitmap(it) }
-    }
-
-    /** [drawable] as a software bitmap at most [size] pixels on its longer side. */
-    private fun toBitmap(drawable: Drawable, size: Int = AVATAR_PX): Bitmap? {
-        if (drawable is BitmapDrawable) {
-            val source = drawable.bitmap ?: return null
-            return scaleDown(source, size)
-        }
-        val w = drawable.intrinsicWidth.takeIf { it > 0 } ?: size
-        val h = drawable.intrinsicHeight.takeIf { it > 0 } ?: size
-        val scale = size.toFloat() / max(w, h)
-        val bw = (w * minOf(scale, 1f)).roundToInt().coerceAtLeast(1)
-        val bh = (h * minOf(scale, 1f)).roundToInt().coerceAtLeast(1)
-        val bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
-        drawable.setBounds(0, 0, bw, bh)
-        drawable.draw(canvas)
-        return bitmap
-    }
-
-    private fun scaleDown(source: Bitmap, size: Int): Bitmap? {
-        // The car screen is painted in software, which can't draw hardware bitmaps.
-        val soft = if (source.config == Bitmap.Config.HARDWARE) source.copy(Bitmap.Config.ARGB_8888, false) ?: return null else source
-        val largest = max(soft.width, soft.height)
-        if (largest <= size) return soft
-        val scale = size.toFloat() / largest
-        return Bitmap.createScaledBitmap(
-            soft,
-            (soft.width * scale).roundToInt().coerceAtLeast(1),
-            (soft.height * scale).roundToInt().coerceAtLeast(1),
-            true,
-        )
-    }
-
-    /** The app's icon, small, for the badge on a conversation's picture; cached per package. */
-    fun appIcon(packageName: String): Bitmap? {
-        if (icons.containsKey(packageName)) return icons[packageName]
-        val icon = try {
-            toBitmap(context.packageManager.getApplicationIcon(packageName), ICON_PX)
-        } catch (e: PackageManager.NameNotFoundException) {
-            null
-        } catch (e: RuntimeException) {
-            Log.w(TAG, "messages: couldn't load ${LogNames.app(packageName)}'s icon", e)
-            null
-        }
-        icons[packageName] = icon
-        return icon
-    }
-
-    /** The app's name, such as "Signal", cached per package. */
-    fun appLabel(packageName: String): String = labels.getOrPut(packageName) {
-        try {
-            val pm = context.packageManager
-            pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
-        } catch (e: PackageManager.NameNotFoundException) {
-            packageName
-        }
+        return drawable?.fitWithin(AVATAR_PX)
     }
 
     companion object {
@@ -310,8 +246,5 @@ class MessagingReader(private val context: Context) {
 
         /** Conversation pictures are kept at most this big. */
         const val AVATAR_PX = 160
-
-        /** App icons for the badge are kept this big. */
-        const val ICON_PX = 64
     }
 }

@@ -1,10 +1,10 @@
 package ca.gureet.rustauto.messages
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.util.Log
 import ca.gureet.rustauto.media.MediaApps
+import ca.gureet.rustauto.theme.AppDetails
 
 /** A messaging app for the launcher. */
 data class MessagingApp(val packageName: String, val label: String)
@@ -38,7 +38,7 @@ object MessagingApps {
         for (app in installed) {
             if (app.packageName == own || !app.enabled) continue
             if (!MediaApps.declares(pm, app, MediaApps.USES_NOTIFICATION, unreadable = false)) continue
-            found[app.packageName] = MessagingApp(app.packageName, label(pm, app))
+            found[app.packageName] = MessagingApp(app.packageName, AppDetails.label(pm, app))
         }
         for (pkg in MessageSettings.seenApps(context)) {
             if (pkg == own || pkg in found) continue
@@ -49,14 +49,8 @@ object MessagingApps {
                 // Uninstalled since.
                 continue
             }
-            if (app.enabled) found[pkg] = MessagingApp(pkg, label(pm, app))
+            if (app.enabled) found[pkg] = MessagingApp(pkg, AppDetails.label(pm, app))
         }
         return found.values.sortedBy { it.label.lowercase() }
-    }
-
-    private fun label(pm: PackageManager, app: ApplicationInfo): String = try {
-        pm.getApplicationLabel(app).toString()
-    } catch (e: RuntimeException) {
-        app.packageName
     }
 }
