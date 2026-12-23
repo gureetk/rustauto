@@ -5,6 +5,8 @@
 /fuzz/coverage
 *.pem
 *.key
+*.p12
+*.keystore
 !crates/aap-core/tests/fixtures/*.pem
 !crates/aap-core/tests/fixtures/*.key
 .idea/
