@@ -577,7 +577,13 @@ class CarAppScene(
                 touch.mapY(rawY, current.height),
                 timeMs,
             )
-            TouchOwner.CLOCK -> if (action == TouchMapping.ACTION_RELEASE) togglePhoneScreen()
+            // Lifting anywhere else does nothing, as with the rail's buttons.
+            TouchOwner.CLOCK -> if (
+                action == TouchMapping.ACTION_RELEASE &&
+                inside(current.clock, touch.mapX(rawX, current.width), touch.mapY(rawY, current.height))
+            ) {
+                togglePhoneScreen()
+            }
             TouchOwner.MESSAGES -> messages.onTouch(
                 action,
                 touch.mapX(rawX, current.width),

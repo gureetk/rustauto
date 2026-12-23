@@ -72,7 +72,7 @@ class MessageScreen(
     private var sendFailed = false
 
     // The finger.
-    private var pressed: MessageTarget? = null
+    private var pressed: MessagePress? = null
     private var pressedBanner = false
 
     private val bannerTick = object : Runnable {
@@ -484,15 +484,16 @@ class MessageScreen(
         render()
     }
 
-    private fun tap(target: MessageTarget) {
+    private fun tap(press: MessagePress) {
+        val target = press.target
         Log.i(TAG, "messages: tap ${describe(target)}")
-        val key = view?.key
+        val key = press.key
         when (target) {
-            MessageTarget.BannerOpen -> bannerKey?.let { openThread(it, readNow = true) }
-            MessageTarget.BannerRead -> bannerKey?.let { k ->
+            MessageTarget.BannerOpen -> key?.let { openThread(it, readNow = true) }
+            MessageTarget.BannerRead -> key?.let { k ->
                 if (speaker?.speaking == k) speaker?.stop() else readAloud(k)
             }
-            MessageTarget.BannerReply -> bannerKey?.let { k ->
+            MessageTarget.BannerReply -> key?.let { k ->
                 val read = reads[k]?.takeIf { it.conversation.canReply } ?: return
                 show(MessageView.Replies(k), read)
             }
@@ -513,21 +514,15 @@ class MessageScreen(
                 markRead(key)
                 close(toInbox = fromInbox)
             }
-            is MessageTarget.Suggestion -> {
-                val words = open?.conversation?.suggestions?.getOrNull(target.index)
-                if (key != null && words != null) startSending(key, words)
-            }
-            is MessageTarget.QuickReply -> {
-                val words = quickReplies().getOrNull(target.index)
-                if (key != null && words != null) startSending(key, words)
-            }
+            is MessageTarget.Suggestion, is MessageTarget.QuickReply ->
+                if (key != null && key == view?.key && press.words != null) startSending(key, press.words)
             MessageTarget.Undo -> undo()
             is MessageTarget.Row -> {
-                val list = view as? MessageView.Inbox ?: return
-                val c = rows(list).getOrNull(target.index) ?: return
+                // Gone if the app took the conversation down under the finger.
+                if (view !is MessageView.Inbox || key == null || key !in reads) return
                 fromInbox = true
                 // An unread conversation is read out as it opens, as from the banner.
-                openThread(c.key, readNow = inbox.isUnread(c.key))
+                openThread(key, readNow = inbox.isUnread(key))
             }
             MessageTarget.MarkAllRead -> {
                 val list = view as? MessageView.Inbox ?: return
@@ -557,16 +552,23 @@ class MessageScreen(
     /** A finger went down at ([x], [y]). Returns false if it's not on the banner or the panel. */
     fun press(x: Int, y: Int): Boolean {
         val slop = slop()
-        val banner = bannerLayout?.takeIf { bannerKey != null && view == null }
-        val onBanner = banner?.hitTest(x, y, slop)
-        if (onBanner != null) {
-            pressed = onBanner
+        val shown = bannerKey?.takeIf { view == null }
+        val onBanner = bannerLayout?.takeIf { shown != null }?.hitTest(x, y, slop)
+        if (shown != null && onBanner != null) {
+            pressed = MessagePress.onBanner(onBanner, shown)
             pressedBanner = true
             render()
             return true
         }
         val onPanel = panelLayout?.hitTest(x, y, slop) ?: return false
-        pressed = onPanel
+        val v = view
+        pressed = MessagePress.onPanel(
+            onPanel,
+            v,
+            rows = if (v is MessageView.Inbox) rows(v) else emptyList(),
+            suggestions = open?.conversation?.suggestions.orEmpty(),
+            replies = quickReplies(),
+        )
         pressedBanner = false
         render()
         return true
@@ -577,7 +579,7 @@ class MessageScreen(
         val down = pressed ?: return
         val here = if (pressedBanner) bannerLayout?.hitTest(x, y, slop()) else panelLayout?.hitTest(x, y, slop())
         when (action) {
-            TouchMapping.ACTION_DRAG -> if (here != down) {
+            TouchMapping.ACTION_DRAG -> if (here != down.target) {
                 // Slid off: nothing happens on release, as on a phone.
                 pressed = null
                 render()
@@ -585,7 +587,7 @@ class MessageScreen(
             TouchMapping.ACTION_RELEASE -> {
                 pressed = null
                 render()
-                if (here == down) tap(down)
+                if (here == down.target) tap(down)
             }
         }
     }
@@ -622,7 +624,7 @@ class MessageScreen(
             )
         }
         val panel = panelFrame(speaking)
-        paint(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed, theme))
+        paint(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed?.target, theme))
     }
 
     private fun panelFrame(speaking: String?): PanelFrame? {
