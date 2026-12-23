@@ -563,8 +563,9 @@ class RustAutoService : Service() {
             session.encoder.onVideoWindow(available)
         }
 
-        override fun onFrameRejected(reason: String) {
+        override fun onFrameRejected(isError: Boolean, reason: String) {
             session.encoder.onFrameRejected()
+            if (!isError) return
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.setLastError("Frame rejected: $reason")
@@ -572,10 +573,11 @@ class RustAutoService : Service() {
             }
         }
 
-        override fun onClosed(cause: String) {
+        override fun onClosed(end: Int, cause: String) {
             // Immediately tell encoder to stop drawing/draining on its own threads.
             session.encoder.onClosed()
-            Log.w(TAG, "Session closed: $cause")
+            val sessionEnd = SessionEnd.fromCode(end)
+            Log.w(TAG, "Session closed ($sessionEnd): $cause")
             // The car never started this one, which says nothing about the one before it.
             val waitedInVain = session.waiting && session.startedAt == null
             if (!waitedInVain) {
@@ -584,9 +586,8 @@ class RustAutoService : Service() {
             }
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
-                    val isNormalLocalStop = cause.contains("local shutdown", ignoreCase = true)
                     val error = "${LocalTime.now().format(ERROR_TIME)} $cause"
-                    finishSession(session, STATE_CLOSED, error.takeUnless { isNormalLocalStop || waitedInVain })
+                    finishSession(session, STATE_CLOSED, error.takeIf { sessionEnd.isError && !waitedInVain })
                 }
             }
         }
