@@ -1968,12 +1968,7 @@ impl Session {
                 self.next_ping_at = None;
                 self.shutdown_deadline = now.checked_add(self.config.shutdown_timeout);
 
-                outputs.push(SessionOutput::Send(control_outgoing(
-                    ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
-                        reason: wifi::shutdown_reason::Enum::Quit as i32,
-                    }),
-                    true,
-                )));
+                outputs.push(SessionOutput::Send(shutdown_request()));
                 self.transition_to(SessionState::ShuttingDown, &mut outputs);
             }
         }
@@ -2000,14 +1995,7 @@ impl Session {
             self.state,
             SessionState::ServiceDiscovery | SessionState::OpeningChannels | SessionState::Ready
         )
-        .then(|| {
-            control_outgoing(
-                ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
-                    reason: wifi::shutdown_reason::Enum::Quit as i32,
-                }),
-                true,
-            )
-        })
+        .then(shutdown_request)
     }
 
     /// Like [`Self::close_with`], but tells the head unit first.
@@ -2059,6 +2047,20 @@ fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
         flags: MessageFlags::new(false, encrypted),
         priority: Priority::Control,
         payload: control::encode(&msg),
+    }
+}
+
+/// The goodbye. It goes behind the frames still queued (and the STOP after
+/// them) rather than ahead: the head unit shouldn't get video after it.
+fn shutdown_request() -> OutgoingMessage {
+    OutgoingMessage {
+        priority: Priority::Video,
+        ..control_outgoing(
+            ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+                reason: wifi::shutdown_reason::Enum::Quit as i32,
+            }),
+            true,
+        )
     }
 }
 

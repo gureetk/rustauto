@@ -320,11 +320,7 @@ impl VideoChannel {
         self.current_session_id = None;
         self.in_flight = 0;
         let mut outputs = vec![
-            // Behind the frames still queued, not ahead of them: one arriving
-            // after STOP belongs to no stream.
-            SessionOutput::Send(
-                self.media_msg(&AvMessage::StopIndication(wifi::AvChannelStopIndication {})),
-            ),
+            SessionOutput::Send(self.stop_msg()),
             SessionOutput::Send(self.media_msg(&Self::projected_focus())),
             SessionOutput::Event(SessionEvent::VideoPaused),
         ];
@@ -425,9 +421,7 @@ impl VideoChannel {
     pub fn stop(&mut self) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
         if self.state == VideoState::Focused {
-            outputs.push(SessionOutput::Send(self.control_msg(
-                &AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
-            )));
+            outputs.push(SessionOutput::Send(self.stop_msg()));
             self.state = VideoState::Closed;
             self.current_session_id = None;
             self.in_flight = 0;
@@ -623,7 +617,7 @@ impl VideoChannel {
             session: session_id,
             config: self.config_index,
         });
-        let start_msg = match cause {
+        match cause {
             StartCause::Focus { unrequested } => {
                 tracing::info!(
                     channel = self.channel,
@@ -633,7 +627,6 @@ impl VideoChannel {
                     unrequested,
                     "video focus granted; starting video session {session_id}"
                 );
-                self.control_msg(&start)
             }
             StartCause::Restart => {
                 tracing::info!(
@@ -643,13 +636,13 @@ impl VideoChannel {
                     max_unacked = self.max_unacked,
                     "restarting the picture: starting video session {session_id}"
                 );
-                // In the same queue as the restart's STOP, which must go first.
-                self.media_msg(&start)
             }
-        };
+        }
 
         let mut outputs = vec![
-            SessionOutput::Send(start_msg),
+            // In the same queue as the previous stream's frames and STOP, which
+            // must go first.
+            SessionOutput::Send(self.media_msg(&start)),
             SessionOutput::Event(SessionEvent::VideoStarted {
                 config: self.config.clone(),
                 max_unacked: self.max_unacked,
@@ -680,9 +673,7 @@ impl VideoChannel {
         if was_focused {
             // TODO: verify against DHU: whether STOP_INDICATION should be
             // sent when losing focus on a native VIDEO_FOCUS_INDICATION.
-            outputs.push(SessionOutput::Send(self.control_msg(
-                &AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
-            )));
+            outputs.push(SessionOutput::Send(self.stop_msg()));
         }
         if was_focused || was_awaiting_focus {
             outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
@@ -794,6 +785,14 @@ impl VideoChannel {
         }
     }
 
+    /// `STOP_INDICATION`, behind the frames still queued rather than ahead of
+    /// them: a frame arriving after STOP belongs to no stream, or to the next.
+    fn stop_msg(&self) -> OutgoingMessage {
+        self.media_msg(&AvMessage::StopIndication(wifi::AvChannelStopIndication {}))
+    }
+
+    /// A message that must keep its place among the frames: the frames
+    /// themselves, and the START and STOP around them.
     fn media_msg(&self, msg: &AvMessage) -> OutgoingMessage {
         OutgoingMessage {
             channel: self.channel,
@@ -900,7 +899,7 @@ mod tests {
         let start_sends = sends(&focus_step.outputs);
         assert_eq!(start_sends.len(), 1);
         let start_msg = start_sends.first().expect("start ind");
-        assert_eq!(start_msg.priority, Priority::Control);
+        assert_eq!(start_msg.priority, Priority::Video);
         let AvMessage::StartIndication(start) =
             av::decode(&start_msg.payload).expect("decode start")
         else {
