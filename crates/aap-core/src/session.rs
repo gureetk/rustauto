@@ -31,14 +31,14 @@ use crate::video::{VideoChannel, VideoRejectReason, VideoState};
 use crate::video_stats::VideoStats;
 use crate::writer::{OutgoingMessage, Priority};
 
-// Echo a 1.x request (confirmed with DHU 2.0, which requests 1.7 and accepts
-// 1.7). Newer head units ask for up to 6.1. Google's phone app doesn't refuse
-// those: it answers its own newest version with status 0x0000, and 6.1 is what
-// its 2026 releases answer. See https://github.com/andreknieriem/open-headunit/pull/1220.
+// No version is refused, because Google's phone app doesn't refuse any either.
+// A 1.x request is echoed (confirmed with DHU 2.0, which requests 1.7 and
+// accepts 1.7). A newer one gets 6.1, which is what the phone app's 2026
+// releases answer to 6.1; an older one gets 1.7.
+// See https://github.com/andreknieriem/open-headunit/pull/1220.
 const LEGACY_MAJOR_VERSION: u16 = 1;
+const NEWEST_LEGACY_VERSION: (u16, u16) = (1, 7);
 const NEWEST_VERSION: (u16, u16) = (6, 1);
-// Sent with status 0xFFFF to a request for major 0, which no version has.
-const REFUSAL_VERSION: (u16, u16) = (1, 0);
 
 // Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio,
 // mic and video channels.
@@ -176,13 +176,6 @@ pub enum SessionInput {
 /// Reason a session ended.
 #[derive(Debug, Clone)]
 pub enum CloseCause {
-    /// Head unit requested an unsupported protocol major version.
-    VersionMismatch {
-        /// Major version requested by the head unit.
-        major: u16,
-        /// Minor version requested by the head unit.
-        minor: u16,
-    },
     /// Head unit sent a fatal TLS alert during the handshake.
     ///
     /// Includes `identity_index` so the app can reconnect and retry with the
@@ -239,9 +232,6 @@ pub enum CloseCause {
 impl fmt::Display for CloseCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::VersionMismatch { major, minor } => {
-                write!(f, "version mismatch (head unit requested {major}.{minor})")
-            }
             Self::TlsAlert {
                 identity_index,
                 description,
@@ -1135,34 +1125,28 @@ impl Session {
     fn answer_version_request(&mut self, major: u16, minor: u16) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
         let answer = match major {
-            0 => None,
-            LEGACY_MAJOR_VERSION => Some((major, minor)),
-            _ => Some(NEWEST_VERSION),
+            0 => NEWEST_LEGACY_VERSION,
+            LEGACY_MAJOR_VERSION => (major, minor),
+            _ => NEWEST_VERSION,
         };
-        if let Some((major, minor)) = answer {
-            self.negotiated_version = Some((major, minor));
-            outputs.push(SessionOutput::Send(control_outgoing(
-                ControlMessage::VersionResponse {
-                    major,
-                    minor,
-                    status: VersionStatus::Match,
-                },
-                false,
-            )));
-            if self.state != SessionState::TlsHandshake {
-                self.transition_to(SessionState::TlsHandshake, &mut outputs);
-            }
-        } else {
-            let (refusal_major, refusal_minor) = REFUSAL_VERSION;
-            outputs.push(SessionOutput::Send(control_outgoing(
-                ControlMessage::VersionResponse {
-                    major: refusal_major,
-                    minor: refusal_minor,
-                    status: VersionStatus::Mismatch,
-                },
-                false,
-            )));
-            self.close_with(CloseCause::VersionMismatch { major, minor }, &mut outputs);
+        if answer != (major, minor) {
+            tracing::warn!(
+                "unfamiliar protocol version {major}.{minor}; answering {}.{} and carrying on",
+                answer.0,
+                answer.1
+            );
+        }
+        self.negotiated_version = Some(answer);
+        outputs.push(SessionOutput::Send(control_outgoing(
+            ControlMessage::VersionResponse {
+                major: answer.0,
+                minor: answer.1,
+                status: VersionStatus::Match,
+            },
+            false,
+        )));
+        if self.state != SessionState::TlsHandshake {
+            self.transition_to(SessionState::TlsHandshake, &mut outputs);
         }
         outputs
     }

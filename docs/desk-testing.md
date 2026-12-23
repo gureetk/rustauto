@@ -76,7 +76,7 @@ $ANDROID_HOME/extras/google/auto/desktop-head-unit
 A successful handshake through `Ready` logs each phase in order:
 
 1. `head unit VERSION_REQUEST: 1.<minor>` and `phone VERSION_RESPONSE: 1.<minor> (Match, 0x0000)`.
-   A head unit that requests 6.1 gets 6.1 back
+   No version is refused: anything newer than 1.x gets 6.1 back
 2. `ClientHello:` with `server_name`, offered `cipher_suites`, and `signature_schemes`
 3. `AUTH_COMPLETE: OK (status 0)`
 4. `HeadUnitInfo:` with head unit name/manufacturer/model/car details, every
