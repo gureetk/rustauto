@@ -2173,6 +2173,151 @@ fn unit_audio_channel_open_is_followed_by_a_setup_request() {
     assert!(out.is_empty());
 }
 
+/// Ticks just before and at the end of the 15 s setup limit that started at
+/// `t0`, and returns what the session was waiting for when it closed, and
+/// whether it said goodbye.
+fn expect_setup_timeout(session: &mut Session, t0: Instant) -> (&'static str, bool) {
+    let state = session.state();
+    session
+        .handle(SessionInput::Tick, t0 + Duration::from_millis(14_900))
+        .expect("tick before the limit");
+    assert_ne!(session.state(), SessionState::Closed, "too early: {state}");
+    let out = session
+        .handle(SessionInput::Tick, t0 + Duration::from_secs(15))
+        .expect("tick at the limit");
+    assert_eq!(session.state(), SessionState::Closed);
+    let said_goodbye = sent_messages(&out).iter().any(|m| is_shutdown_request(m));
+    match close_causes(&out).as_slice() {
+        [CloseCause::SetupTimeout { waiting_for }] => (waiting_for, said_goodbye),
+        other => panic!("expected a setup timeout in {state}, got {other:?}"),
+    }
+}
+
+fn version_request() -> SessionInput {
+    SessionInput::Message(incoming_msg(
+        CONTROL_CHANNEL_ID,
+        false,
+        false,
+        &ControlMessage::VersionRequest { major: 1, minor: 7 },
+    ))
+}
+
+#[test]
+fn unit_a_head_unit_that_goes_quiet_during_setup_ends_the_session() {
+    let t0 = Instant::now();
+    let new_session = || Session::new(test_config(), test_backend(), new_shared_tls());
+
+    let mut session = new_session();
+    session.handle(version_request(), t0).expect("version");
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("secure handshake", false)
+    );
+
+    let mut session = new_session();
+    let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, t0);
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("sign-in result", false)
+    );
+
+    // From here on the head unit can read a goodbye. The limit covers the
+    // whole setup, so a step that finished late doesn't extend it.
+    let mut session = new_session();
+    let _client = drive_unit_to_auth_complete(&mut session, RSA_V1_CERT, t0);
+    session
+        .handle(
+            SessionInput::Message(incoming_msg(
+                CONTROL_CHANNEL_ID,
+                false,
+                true,
+                &ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
+                    status: wifi::AuthCompleteIndicationStatus::Ok as i32,
+                }),
+            )),
+            t0 + Duration::from_secs(12),
+        )
+        .expect("auth complete");
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("service list", true)
+    );
+
+    // Every channel is open, but the video setup is never answered.
+    let mut session = new_session();
+    drive_unit_to_ready(&mut session, t0);
+    assert_eq!(
+        expect_setup_timeout(&mut session, t0),
+        ("answer to the video setup", true)
+    );
+}
+
+#[test]
+fn unit_waiting_for_the_head_unit_to_start_has_no_time_limit() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let day = Duration::from_secs(86_400);
+    let out = session.handle(SessionInput::Tick, t0 + day).expect("tick");
+    assert!(out.is_empty());
+
+    // The limit starts with the version request, and again if it's repeated.
+    let first = t0 + day;
+    session.handle(version_request(), first).expect("version");
+    let again = first + Duration::from_secs(10);
+    session.handle(version_request(), again).expect("version");
+    assert_eq!(
+        expect_setup_timeout(&mut session, again),
+        ("secure handshake", false)
+    );
+}
+
+#[test]
+fn unit_setup_limit_ends_with_the_video_setup_even_if_the_screen_is_never_given() {
+    let t0 = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    drive_unit_to_ready(&mut session, t0);
+    session
+        .handle(
+            video_msg(&AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+                media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+                max_unacked: 1,
+                configs: vec![0],
+            })),
+            t0 + Duration::from_secs(14),
+        )
+        .expect("video setup");
+
+    // The head unit answers pings but never the request for its screen.
+    for sec in 14..120 {
+        let now = t0 + Duration::from_secs(sec);
+        let out = session.handle(SessionInput::Tick, now).expect("tick");
+        for msg in sent_messages(&out) {
+            if let Ok(ControlMessage::PingRequest(req)) = control::decode(&msg.payload) {
+                let pong = ControlMessage::PingResponse(wifi::PingResponse {
+                    timestamp: req.timestamp,
+                });
+                session
+                    .handle(
+                        SessionInput::Message(incoming_msg(CONTROL_CHANNEL_ID, false, true, &pong)),
+                        now,
+                    )
+                    .expect("pong");
+            }
+        }
+    }
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // The car hands over its screen after all.
+    let out = session
+        .handle(video_focus(1, false), t0 + Duration::from_secs(120))
+        .expect("focus");
+    assert!(
+        events_only(&out)
+            .iter()
+            .any(|e| matches!(e, SessionEvent::VideoStarted { .. }))
+    );
+}
+
 #[test]
 fn unit_goodbye_is_only_offered_once_the_head_unit_can_read_it() {
     let t0 = Instant::now();
