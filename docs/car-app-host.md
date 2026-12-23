@@ -162,7 +162,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
     launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
-    Restart picture (a debugging setting, see Video below), the split/full
+    Restart picture (a setting, see Video below), the split/full
     toggle and the apps button at the far end. Every button is 56 dp with
     8 dp between them, or down to 6 if that makes room for all of them; the
     lit one gets a round tonal highlight, and unread conversations a badge.
@@ -236,8 +236,8 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   30 fps it asked for, and little while the picture stands still, gives it
   time to catch up. Once nothing has changed for 100 ms the same picture goes
   out 6 more times, because an encoder or a decoder can hold frames back
-  until more arrive, and after that once every half second. The phone's
-  settings have a Video debugging section with the limit (24, 30 or 60 fps,
+  until more arrive, and after that once every half second. **Test
+  drive settings** in the phone app has the limit (24, 30 or 60 fps,
   never more than the head unit asked for) and a switch for skipping
   unchanged frames. Both apply from the next frame, and the log has them when
   a stream starts, when they change, and in every `video out` line.
@@ -253,7 +253,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   discovery) to the visible area, or, when the touch screen is exactly the
   video frame's size, shifts them by the margins. A head unit can list more
   than one touch screen; the first one not marked secondary is used, and
-  each is logged. The phone's settings have a Touch debugging section that
+  each is logged. **Test drive settings** in the phone app
   forces a reading (Shown area, Full video resolution, or Car's own pixels,
   which uses the car's coordinates unscaled for a car that reports a bigger
   touch screen than it sends) from the next touch, and can mark each touch on the car

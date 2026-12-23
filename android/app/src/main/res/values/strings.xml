@@ -75,7 +75,9 @@
     <string name="host_settings_wheel_heading">Steering wheel buttons</string>
     <string name="host_settings_wheel_hint">Play/pause, next and previous control the music app that\'s playing. Call answers a ringing call or opens the phone screen, and End call hangs up. The voice button stays with the car\'s own assistant. Turn this off to leave the other buttons to the car too (media buttons then go over Bluetooth). Takes effect the next time the car connects.</string>
     <string name="host_settings_wheel_keys">Steering wheel buttons control rustauto</string>
-    <string name="host_settings_video_heading">Video debugging</string>
+    <string name="debug_settings_title">Test drive settings</string>
+    <string name="debug_settings_hint">For comparing drives. Leave these alone unless something is wrong on the car screen.</string>
+    <string name="host_settings_video_heading">Video</string>
     <string name="host_settings_video_hint">For a car screen that lags or freezes. Sending fewer pictures gives the car time to catch up. The frame rate and skipping apply at once, without reconnecting, and the log records which ones are on and when you change them.</string>
     <string name="host_settings_video_rate">Frame rate</string>
     <string name="host_settings_video_24">24 fps\nThe default: a little below what cars ask for, so one that falls behind can catch up</string>
@@ -83,7 +85,7 @@
     <string name="host_settings_video_60">60 fps\nOnly for a car that asks for 60; any other still gets the rate it asked for</string>
     <string name="host_settings_video_skip">Skip unchanged pictures\nWhile nothing on the car screen changes, send only two pictures a second</string>
     <string name="host_settings_video_restart_button">Restart picture button on the car screen\nA round arrow on the rail. It restarts only the video: the picture blinks, but the phone stays connected and the route keeps running. It\'s also in this app and its notification, where it asks the car to show rustauto again if the car switched to its own screen. Takes effect the next time the car connects.</string>
-    <string name="host_settings_touch_heading">Touch debugging</string>
+    <string name="host_settings_touch_heading">Touch</string>
     <string name="host_settings_touch_hint">For a car whose taps land in the wrong place. The car sends a video size (for example 1280x720) but may show only part of it, and its touch coordinates can cover either. Changes apply from the next touch, without reconnecting.</string>
     <string name="host_settings_touch_auto">Automatic\nThe whole video only when the car\'s touch screen is exactly the video\'s size</string>
     <string name="host_settings_touch_shown">Shown area\nTouches cover only the part of the video the car shows</string>

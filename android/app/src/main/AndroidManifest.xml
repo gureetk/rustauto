@@ -85,6 +85,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".carhost.DebugSettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".UsbAttachActivity"
             android:exported="true"
             android:launchMode="singleTop"

@@ -19,6 +19,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import ca.gureet.rustauto.carhost.DebugSettingsActivity
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.HostSettingsActivity
 import ca.gureet.rustauto.carhost.VideoSourceChoice
@@ -154,6 +155,10 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnChooseNavApp).setOnClickListener {
             startActivity(Intent(this, HostSettingsActivity::class.java))
+        }
+
+        findViewById<Button>(R.id.btnDebugSettings).setOnClickListener {
+            startActivity(Intent(this, DebugSettingsActivity::class.java))
         }
 
         val btnExportLogs = findViewById<Button>(R.id.btnExportLogs)
