@@ -44,6 +44,13 @@ Useful Gradle flags:
   ```sh
   ./gradlew testDebugUnitTest
   ```
+- Run Android's own checker, as CI does (no NDK required):
+  ```sh
+  ./gradlew lintDebug -PskipRustBuild=true
+  ```
+  Any new finding fails it. Older ones are listed in `app/lint-baseline.xml`.
+  Fix a new finding, or suppress it in the code with a reason. Only regenerate
+  the list, with `./gradlew updateLintBaselineDebug`, when neither fits.
 - Skip the `cargo-ndk` invocation if you already built `app/src/main/jniLibs`:
   ```sh
   ./gradlew assembleDebug -PskipRustBuild=true
