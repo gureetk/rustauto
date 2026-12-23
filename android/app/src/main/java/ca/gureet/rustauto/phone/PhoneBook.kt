@@ -3,6 +3,7 @@ package ca.gureet.rustauto.phone
 import android.Manifest
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.CallLog
@@ -18,6 +19,20 @@ data class Contact(val name: String, val number: String, val starred: Boolean)
 enum class CallKind { INCOMING, OUTGOING, MISSED }
 
 data class RecentCall(val number: String, val name: String?, val kind: CallKind, val timeMs: Long, val count: Int = 1)
+
+/**
+ * Whether [a] and [b] are the same number however they're written, read in
+ * [country]. Android 10 and 11 don't have `areSamePhoneNumber`, and calling
+ * it there closes the app, so they use the older comparison, which matches
+ * on the last digits.
+ */
+internal fun sameNumber(a: String, b: String, country: String): Boolean =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        PhoneNumberUtils.areSamePhoneNumber(a, b, country)
+    } else {
+        @Suppress("DEPRECATION")
+        PhoneNumberUtils.compare(a, b)
+    }
 
 /**
  * The phone's contacts (`READ_CONTACTS`) and call history (`READ_CALL_LOG`),
@@ -66,7 +81,7 @@ class PhoneBook(private val context: Context, private val onChanged: () -> Unit)
         val number = CallerNumber.of(address) ?: return null
         if (number in names) return names[number]
         val country = countryIso()
-        val found = contacts.firstOrNull { PhoneNumberUtils.areSamePhoneNumber(it.number, number, country) }?.name
+        val found = contacts.firstOrNull { sameNumber(it.number, number, country) }?.name
         names[number] = found
         if (found == null && canReadContacts) {
             worker.execute {

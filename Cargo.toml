@@ -12,7 +12,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/gureetk/rustauto"
 
@@ -44,6 +44,11 @@ missing_debug_implementations = "warn"
 # Silent integer truncation on the wire is a known bug class here.
 cast_possible_truncation = "warn"
 unwrap_used = "warn"
+# Style only. Clippy suggests these rewrites now that rust-version allows
+# them (let chains, `as_chunks`), but they fix nothing, and applying them would
+# conflict with the open branches. Remove these lines to clean up later.
+collapsible_if = "allow"
+chunks_exact_to_as_chunks = "allow"
 
 [profile.release]
 lto = "thin"
