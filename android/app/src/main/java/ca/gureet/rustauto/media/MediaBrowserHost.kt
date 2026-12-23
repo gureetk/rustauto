@@ -57,7 +57,7 @@ class MediaBrowserHost(
     private val listener: () -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
-    private var browser: MediaBrowserCompat? = null
+    private var link: Link? = null
     private var controller: MediaController? = null
     private val subscribed = HashSet<String>()
     private val styles = HashMap<String, ContentStyle>()
@@ -90,20 +90,28 @@ class MediaBrowserHost(
         if (connection == Connection.CONNECTING) {
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: no answer in ${CONNECT_TIMEOUT_MS / 1000} s")
             connection = Connection.FAILED
-            browser?.disconnect()
-            browser = null
+            disconnect()
             findSession()
             listener()
         }
     }
 
-    private val connectionCallback = object : MediaBrowserCompat.ConnectionCallback() {
+    /**
+     * One connection to the app, with callbacks of its own. A callback that
+     * belongs to an earlier connection is ignored: it would read [browser]
+     * while the new one is still connecting, which throws.
+     */
+    private inner class Link(hints: Bundle) : MediaBrowserCompat.ConnectionCallback() {
+        val browser = MediaBrowserCompat(context, app.component, this, hints)
+        val subscription = ChildrenCallback(this)
+
+        val current: Boolean get() = !released && link === this
+
         override fun onConnected() {
-            if (released) return
+            if (!current) return
             main.removeCallbacks(connectTimeout)
-            val b = browser ?: return
-            val rootId = b.root
-            val extras = b.extras
+            val rootId = browser.root
+            val extras = browser.extras
             rootStyle = ContentStyle.DEFAULT.overriddenBy(
                 extras?.getInt(KEY_BROWSABLE_HINT, 0) ?: 0,
                 extras?.getInt(KEY_PLAYABLE_HINT, 0) ?: 0,
@@ -117,35 +125,36 @@ class MediaBrowserHost(
                     (if (searchSupported) ", search" else "") +
                     ", styles ${rootStyle.browsable.name.lowercase()}/${rootStyle.playable.name.lowercase()}",
             )
-            useController(controllerFor(b))
+            useController(controllerFor(browser))
             load(rootId)
             listener()
         }
 
         override fun onConnectionFailed() {
-            if (released) return
+            if (!current) return
             main.removeCallbacks(connectTimeout)
             Log.i(TAG, "media ${LogNames.app(app.packageName)}: refused rustauto (it only lets some apps browse it)")
             connection = Connection.REFUSED
-            browser = null
+            link = null
             findSession()
             listener()
         }
 
         override fun onConnectionSuspended() {
-            if (released) return
+            if (!current) return
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: service went away")
             connection = Connection.FAILED
-            browser = null
+            // Android would reconnect this one by itself; Try again makes a new one.
+            disconnect()
             subscribed.clear()
             useController(null)
             listener()
         }
     }
 
-    private val subscription = object : MediaBrowserCompat.SubscriptionCallback() {
+    private inner class ChildrenCallback(private val link: Link) : MediaBrowserCompat.SubscriptionCallback() {
         override fun onChildrenLoaded(parentId: String, items: List<MediaBrowserCompat.MediaItem>) {
-            if (released) return
+            if (!link.current) return
             val style = styles[parentId] ?: rootStyle
             val converted = items.mapNotNull { toItem(it, style) }
             children[parentId] = NodeContent.Loaded(converted)
@@ -161,7 +170,7 @@ class MediaBrowserHost(
         }
 
         override fun onError(parentId: String) {
-            if (released) return
+            if (!link.current) return
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: couldn't load a folder")
             children[parentId] = NodeContent.Failed("${app.label} couldn't load this")
             listener()
@@ -188,11 +197,11 @@ class MediaBrowserHost(
     /** Connects to the app's service with Android Auto's root hints. */
     fun connect() {
         if (released) return
-        browser?.disconnect()
+        disconnect()
         subscribed.clear()
         children.clear()
         styles.clear()
-        searchResults = null
+        clearSearch()
         connection = Connection.CONNECTING
         val hints = Bundle().apply {
             putBoolean(KEY_CONTENT_STYLE_SUPPORTED, true)
@@ -201,37 +210,38 @@ class MediaBrowserHost(
             putInt(KEY_MEDIA_ART_SIZE, MediaArt.LARGE_PX)
         }
         Log.i(TAG, "media ${LogNames.app(app.packageName)}: connecting")
-        val created = MediaBrowserCompat(context, app.component, connectionCallback, hints)
-        browser = created
+        val created = Link(hints)
+        link = created
         main.removeCallbacks(connectTimeout)
         main.postDelayed(connectTimeout, CONNECT_TIMEOUT_MS)
         try {
-            created.connect()
+            created.browser.connect()
         } catch (e: RuntimeException) {
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: couldn't bind", e)
             main.removeCallbacks(connectTimeout)
             connection = Connection.FAILED
-            browser = null
+            link = null
         }
         listener()
     }
 
     /** Loads (and follows) the children of [parentId]. */
     fun load(parentId: String) {
-        val b = browser ?: return
+        val from = link ?: return
+        val b = from.browser
         if (!b.isConnected) return
         if (parentId in subscribed && children[parentId] !is NodeContent.Failed) return
         if (children[parentId] !is NodeContent.Loaded) children[parentId] = NodeContent.Loading
         subscribed += parentId
         try {
-            b.subscribe(parentId, subscription)
+            b.subscribe(parentId, from.subscription)
         } catch (e: RuntimeException) {
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: subscribe failed", e)
             children[parentId] = NodeContent.Failed("${app.label} couldn't load this")
         }
         // An app that never answers shouldn't leave a spinner forever.
         main.postDelayed({
-            if (!released && children[parentId] == NodeContent.Loading) {
+            if (from.current && children[parentId] == NodeContent.Loading) {
                 children[parentId] = NodeContent.Failed("${app.label} didn't answer")
                 subscribed -= parentId
                 listener()
@@ -243,7 +253,7 @@ class MediaBrowserHost(
     fun unload(parentId: String) {
         if (parentId == root || !subscribed.remove(parentId)) return
         try {
-            browser?.unsubscribe(parentId)
+            link?.browser?.unsubscribe(parentId)
         } catch (e: RuntimeException) {
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: unsubscribe failed", e)
         }
@@ -252,7 +262,7 @@ class MediaBrowserHost(
 
     /** Asks the app to search for [query]; results arrive in [searchResults]. */
     fun search(query: String) {
-        val b = browser ?: return
+        val b = link?.browser ?: return
         val token = ++searchToken
         searchResults = NodeContent.Loading
         try {
@@ -389,12 +399,18 @@ class MediaBrowserHost(
         released = true
         main.removeCallbacksAndMessages(null)
         useController(null)
+        disconnect()
+    }
+
+    /** Closes the connection to the app, if there is one, and stops listening to it. */
+    private fun disconnect() {
+        val old = link ?: return
+        link = null
         try {
-            browser?.disconnect()
+            old.browser.disconnect()
         } catch (e: RuntimeException) {
             Log.w(TAG, "media ${LogNames.app(app.packageName)}: disconnect failed", e)
         }
-        browser = null
     }
 
     private fun useController(next: MediaController?) {
