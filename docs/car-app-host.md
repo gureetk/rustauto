@@ -187,7 +187,9 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     `automotive_app_desc` has `<uses name="notification"/>` (Signal, Molly,
     WhatsApp, Google Messages) plus any app rustauto has seen post a message
     (`MessagingApps`, read on a background thread), less the ones turned
-    off in the settings. More tiles than fit scroll and fling (`DragScroll`).
+    off in the settings. The car apps and media apps are read in the
+    background when the session starts, and again when an app is installed,
+    updated or removed (`InstalledApps`). More tiles than fit scroll and fling (`DragScroll`).
   - Motion (`theme/Motion.kt`, `theme/CardMotion.kt`): the launcher grows
     out of the apps button with its tiles coming in one after another, and a
     pressed tile dims and shrinks. A media app, the phone or a messaging

@@ -178,6 +178,8 @@ enum class MediaView {
 data class MediaModel(
     val view: MediaView,
     val apps: List<MediaAppEntry> = emptyList(),
+    /** The phone's media apps are still being read, so [apps] is empty for now. */
+    val appsLoading: Boolean = false,
     val app: MediaAppEntry? = null,
     val connection: Connection = Connection.NONE,
     val tabs: List<MediaTab> = emptyList(),

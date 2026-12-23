@@ -313,10 +313,10 @@ data class MediaLayout(
         fun message(model: MediaModel): MediaMessage? {
             val name = model.app?.label ?: "The app"
             return when (model.view) {
-                MediaView.APPS -> if (model.apps.isEmpty()) {
-                    MediaMessage("No media apps found", "rustauto lists apps that work with Android Auto.")
-                } else {
-                    null
+                MediaView.APPS -> when {
+                    model.apps.isNotEmpty() -> null
+                    model.appsLoading -> MediaMessage("Looking for media apps…")
+                    else -> MediaMessage("No media apps found", "rustauto lists apps that work with Android Auto.")
                 }
                 MediaView.QUEUE -> if (model.queue.isEmpty()) MediaMessage("The queue is empty") else null
                 MediaView.PLAYBACK -> playbackMessage(model, name)

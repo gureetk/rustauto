@@ -33,6 +33,7 @@ import ca.gureet.rustauto.media.MediaAccess
 import ca.gureet.rustauto.media.MediaWatcher
 import ca.gureet.rustauto.media.NowPlaying
 import ca.gureet.rustauto.launcher.AppLauncher
+import ca.gureet.rustauto.launcher.InstalledApps
 import ca.gureet.rustauto.launcher.LauncherEntry
 import ca.gureet.rustauto.launcher.LauncherPainter
 import ca.gureet.rustauto.mediascreen.MediaPainter
@@ -204,10 +205,11 @@ class CarAppScene(
         appName = app?.label,
         rules = ButtonRules.of(app?.component?.packageName),
     )
+    private val installedApps = InstalledApps(context) { onAppsChanged() }
     private val mediaPainter = MediaPainter()
-    private val mediaScreen = MediaScreen(context, mediaPainter)
+    private val mediaScreen = MediaScreen(context, mediaPainter, installedApps)
     private val launcherPainter = LauncherPainter()
-    private val launcher = AppLauncher(context, launcherPainter) { entry, icon -> main.post { if (!stopped) launch(entry, icon) } }
+    private val launcher = AppLauncher(context, launcherPainter, installedApps) { entry, icon -> main.post { if (!stopped) launch(entry, icon) } }
     private val phonePainter = PhonePainter()
     private val phoneScreen = PhoneScreen(
         context,
@@ -419,6 +421,7 @@ class CarAppScene(
             startMedia()
             messages.start()
             phoneScreen.start()
+            installedApps.start()
             relayout()
             Log.i(
                 TAG,
@@ -840,6 +843,12 @@ class CarAppScene(
         mediaAccess = watcher.start()
     }
 
+    private fun onAppsChanged() {
+        if (stopped) return
+        launcher.onAppsChanged()
+        mediaScreen.onAppsChanged()
+    }
+
     private fun onNowPlaying(playing: NowPlaying?) {
         if (stopped) return
         val hadMedia = nowPlaying != null
@@ -1017,6 +1026,7 @@ class CarAppScene(
         main.removeCallbacks(settlePanel)
         mapGestures.cancel()
         templates.stop()
+        installedApps.stop()
         mediaScreen.stop()
         launcher.close()
         phoneScreen.stop()

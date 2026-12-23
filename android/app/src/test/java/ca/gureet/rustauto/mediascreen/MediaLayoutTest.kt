@@ -129,6 +129,14 @@ class MediaLayoutTest {
     }
 
     @Test
+    fun theAppSwitcherSaysItIsLookingUntilTheAppsAreRead() {
+        val none = MediaModel(view = MediaView.APPS)
+        assertEquals("Looking for media apps…", layout(none.copy(appsLoading = true)).message?.title)
+        assertEquals("No media apps found", layout(none).message?.title)
+        assertNull(layout(none.copy(apps = listOf(app), appsLoading = true)).message)
+    }
+
+    @Test
     fun oneAppHasNoSwitcherAndNothingPlayingHasNoNowPlayingButton() {
         val l = layout(model(apps = listOf(app)))
         assertNotNull(l.chip)
