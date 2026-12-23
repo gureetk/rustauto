@@ -20,14 +20,15 @@ use aap_core::runner::{
     CommandSender, SessionObserver, command_channel, run_session_with_observer_and_commands,
 };
 use aap_core::session::{
-    CloseCause, Session, SessionConfig, SessionEvent, SessionInput, SessionState, VideoFps,
-    VideoResolution,
+    CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
+    VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
 #[cfg(unix)]
 pub use aap_core::transport::UsbLink;
 use aap_core::transport::{CloseReason, Transport, TransportConfig, new_shared_tls};
+use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use thiserror::Error;
 
@@ -306,7 +307,9 @@ pub trait HostEvents: Send + 'static {
     /// Available video credit window (`max_unacked - in_flight`) changed.
     fn on_video_window(&mut self, available: u32);
     /// A submitted video frame was rejected without closing the session.
-    fn on_frame_rejected(&mut self, reason: &str);
+    /// The head unit taking its screen back does that to the last frames; a
+    /// full window ([`VideoRejectReason::WindowFull`]) shouldn't happen.
+    fn on_frame_rejected(&mut self, reason: &VideoRejectReason);
     /// A touch on the head unit's screen, in its touch screen's coordinates.
     fn on_touch(&mut self, touch: &TouchInput);
     /// A bound hardware key ([`HostConfig::keycodes`]) went down or up.
@@ -314,8 +317,9 @@ pub trait HostEvents: Send + 'static {
     /// The car switched between day (`false`) and night (`true`), or
     /// reported it for the first time.
     fn on_night_mode(&mut self, night: bool);
-    /// Session ended permanently with a human-readable cause.
-    fn on_closed(&mut self, cause: &str);
+    /// Session ended permanently: what kind of ending it was, and the cause in
+    /// words for display and logs.
+    fn on_closed(&mut self, end: SessionEnd, cause: &str);
 }
 
 /// Runtime configuration for a [`SessionHost`] session.
@@ -684,7 +688,7 @@ fn spawn_event_thread<E: HostEvents>(
                 dispatch_session_event(&mut events, event, &mut closed_sent);
             }
             if !closed_sent {
-                events.on_closed("session ended");
+                events.on_closed(SessionEnd::Failed, "session ended");
             }
         })
         .map_err(HostError::Io)
@@ -821,9 +825,8 @@ fn dispatch_session_event<E: HostEvents>(
             events.on_video_window(available);
         }
         SessionEvent::VideoFrameRejected { reason } => {
-            let text = reason.to_string();
-            tracing::warn!(reason = %text, "video frame rejected: {text}");
-            events.on_frame_rejected(&text);
+            tracing::warn!(reason = %reason, "video frame rejected: {reason}");
+            events.on_frame_rejected(&reason);
         }
         SessionEvent::Touch(touch) => {
             tracing::debug!(
@@ -855,7 +858,7 @@ fn dispatch_session_event<E: HostEvents>(
                 *closed_sent = true;
                 let text = cause.to_string();
                 tracing::info!(cause = %text, "session closed: {text}");
-                events.on_closed(&text);
+                events.on_closed(cause.end(), &text);
             }
         }
     }

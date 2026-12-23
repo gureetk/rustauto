@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::framing::MessageFlags;
+use aap_core::session::SessionEnd;
+use aap_core::video::VideoRejectReason;
 use aap_proto::wifi;
 use bytes::Bytes;
 use prost::Message as _;
@@ -52,7 +54,7 @@ enum RecordedEvent {
     },
     VideoWindow(u32),
     FrameRejected(String),
-    Closed(String),
+    Closed(SessionEnd, String),
 }
 
 struct ChannelEvents {
@@ -100,14 +102,14 @@ impl HostEvents for ChannelEvents {
         let _ = self.tx.send(RecordedEvent::VideoWindow(available));
     }
 
-    fn on_frame_rejected(&mut self, reason: &str) {
+    fn on_frame_rejected(&mut self, reason: &VideoRejectReason) {
         let _ = self
             .tx
-            .send(RecordedEvent::FrameRejected(reason.to_owned()));
+            .send(RecordedEvent::FrameRejected(reason.to_string()));
     }
 
-    fn on_closed(&mut self, cause: &str) {
-        let _ = self.tx.send(RecordedEvent::Closed(cause.to_owned()));
+    fn on_closed(&mut self, end: SessionEnd, cause: &str) {
+        let _ = self.tx.send(RecordedEvent::Closed(end, cause.to_owned()));
     }
 }
 
@@ -419,7 +421,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
                     | RecordedEvent::VideoStarted(_)
                     | RecordedEvent::KeyframeNeeded
                     | RecordedEvent::FrameRejected(_)
-                    | RecordedEvent::Closed(_)
+                    | RecordedEvent::Closed(..)
             )
         })
         .collect();
@@ -484,11 +486,12 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
 
     // Wait for Closed event before joining.
     let closed_ev = wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::Closed(_))
+        matches!(ev, RecordedEvent::Closed(..))
     });
-    let RecordedEvent::Closed(cause_text) = closed_ev else {
+    let RecordedEvent::Closed(end, cause_text) = closed_ev else {
         unreachable!();
     };
+    assert_eq!(end, SessionEnd::CarStopped);
     assert!(
         cause_text.contains("shutdown"),
         "expected peer shutdown cause, got: {cause_text}"
@@ -504,7 +507,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     drain_remaining_events(&ev_rx, &mut seen);
     let closed_count = seen
         .iter()
-        .filter(|ev| matches!(ev, RecordedEvent::Closed(_)))
+        .filter(|ev| matches!(ev, RecordedEvent::Closed(..)))
         .count();
     assert_eq!(closed_count, 1, "on_closed must fire exactly once");
 }
@@ -555,14 +558,17 @@ fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
     let started_stop = Instant::now();
     host.stop();
     let closed = wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::Closed(_))
+        matches!(ev, RecordedEvent::Closed(..))
     });
     assert!(
         started_stop.elapsed() < Duration::from_secs(3),
         "local stop took too long: {:?}",
         started_stop.elapsed()
     );
-    assert!(matches!(closed, RecordedEvent::Closed(_)));
+    assert!(matches!(
+        closed,
+        RecordedEvent::Closed(SessionEnd::PhoneStopped, _)
+    ));
 
     host.join();
     drop(hu);
@@ -593,7 +599,8 @@ fn tcp_session_stop_before_connect_exits_and_emits_closed() {
     let mut seen = Vec::new();
     drain_remaining_events(&ev_rx, &mut seen);
     assert!(
-        seen.iter().any(|ev| matches!(ev, RecordedEvent::Closed(_))),
+        seen.iter()
+            .any(|ev| matches!(ev, RecordedEvent::Closed(..))),
         "expected Closed event when stopped before connect; seen={seen:?}"
     );
 }
@@ -675,7 +682,7 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
     // Peer closes stream (simulating cable unplug / EOF).
     drop(hu);
     wait_for_event(&ev_rx, &mut seen, |ev| {
-        matches!(ev, RecordedEvent::Closed(_))
+        matches!(ev, RecordedEvent::Closed(..))
     });
     host.join();
 }
@@ -767,7 +774,7 @@ impl UsbSession {
     /// is still connected, so this must not wait for it to leave.
     fn join(mut self) -> String {
         let closed = wait_for_event(&self.events, &mut self.seen, |ev| {
-            matches!(ev, RecordedEvent::Closed(_))
+            matches!(ev, RecordedEvent::Closed(..))
         });
         let started = Instant::now();
         self.host.join();
@@ -776,7 +783,7 @@ impl UsbSession {
             "the session waited for the head unit to leave"
         );
         match closed {
-            RecordedEvent::Closed(cause) => cause,
+            RecordedEvent::Closed(_, cause) => cause,
             other => panic!("expected Closed, got {other:?}"),
         }
     }

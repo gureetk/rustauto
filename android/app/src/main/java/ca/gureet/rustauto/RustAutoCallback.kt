@@ -60,6 +60,13 @@ interface RustAutoCallback {
      */
     fun onCarScreen(transient: Boolean)
     fun onVideoWindow(available: Int)
-    fun onFrameRejected(reason: String)
-    fun onClosed(cause: String)
+
+    /**
+     * A frame wasn't sent. That's [isError] only if there were too many on
+     * their way; otherwise the car had just taken its screen back.
+     */
+    fun onFrameRejected(isError: Boolean, reason: String)
+
+    /** The session is over. [end] is a [SessionEnd.code]; [cause] says why, for display and logs. */
+    fun onClosed(end: Int, cause: String)
 }

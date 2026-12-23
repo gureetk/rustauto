@@ -322,6 +322,10 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   A head unit that resets the USB connection instead is a new connection, and
   Android starts rustauto as it does when the phone is plugged in.
 
+  Unplugging, switching the car off and either side saying goodbye are normal
+  endings (`SessionEnd`): they are logged, but don't become the **Last error**
+  in the phone app.
+
   Log: `USB connection 1: opened`, `USB link: waiting for the head unit to
   start over`, `USB link: the head unit started over; ending its last
   session` and `USB link: skipped 480 bytes left over from the last session`.
