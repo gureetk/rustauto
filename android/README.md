@@ -82,7 +82,7 @@ Other handy commands:
 ```sh
 # Remove rustauto and everything it stored.
 adb uninstall ca.gureet.rustauto
-# List the imported certificate and key files (debug builds only).
+# Check that a certificate and key are saved (debug builds only).
 adb shell run-as ca.gureet.rustauto ls -l files/identities
 # Clear rustauto's data without uninstalling.
 adb shell pm clear ca.gureet.rustauto
@@ -134,10 +134,10 @@ MTP, then delete the temporary copies after importing):
 3. Pick the certificate PEM file first, then pick the matching private key PEM
    file in the system document picker (`ACTION_OPEN_DOCUMENT`).
 4. Rust validates the PEM syntax and checks that the private key matches the
-   leaf certificate's public key before copying both files into app-private
+   leaf certificate's public key before saving both in one file in app-private
    storage (`filesDir/identities/`). If validation fails, the exact error is
    shown in **Last error** and nothing is saved.
-5. On every app or service start, the saved files are reloaded into Rust via
+5. On every app or service start, the saved pair is reloaded into Rust via
    `nativeImportIdentity`. Private key contents are never logged.
 
 ## Desk testing with Google's DHU
