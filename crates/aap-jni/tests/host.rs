@@ -162,8 +162,14 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     let cfg = test_host_config();
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
-        .expect("start_tcp on ephemeral port");
+    let host = SessionHost::start_tcp(
+        0,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+        None,
+    )
+    .expect("start_tcp on ephemeral port");
     let addr = host.local_addr().expect("TCP listener address");
 
     let stream = TcpStream::connect(addr).expect("connect to SessionHost");
@@ -309,7 +315,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F, // SPS
         0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x3C, 0x80, // PPS
     ];
-    host.submit_video(codec_config, 0, true)
+    host.submit_video(Bytes::copy_from_slice(codec_config), 0, true)
         .expect("submit codec config");
 
     let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
@@ -336,7 +342,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         (&[0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x38, 0x04], 101_000),
     ];
     for &(payload, ts) in frames.get(..3).expect("first 3 frames") {
-        host.submit_video(payload, ts, false)
+        host.submit_video(Bytes::copy_from_slice(payload), ts, false)
             .expect("submit video frame");
     }
     wait_for_event(&ev_rx, &mut seen, |ev| {
@@ -344,8 +350,12 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     });
 
     // Window is 0: submitting while unacked fires FrameRejected without closing.
-    host.submit_video(b"\x00\x00\x00\x01\x41\xff", 99_999, false)
-        .expect("submit over-window frame");
+    host.submit_video(
+        Bytes::from_static(b"\x00\x00\x00\x01\x41\xff"),
+        99_999,
+        false,
+    )
+    .expect("submit over-window frame");
     wait_for_event(
         &ev_rx,
         &mut seen,
@@ -365,7 +375,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         matches!(ev, RecordedEvent::VideoWindow(1))
     });
 
-    host.submit_video(frames[3].0, frames[3].1, false)
+    host.submit_video(Bytes::copy_from_slice(frames[3].0), frames[3].1, false)
         .expect("submit 4th video frame");
 
     for &(expected_payload, expected_ts) in frames.get(1..).expect("remaining 3 frames") {
@@ -436,7 +446,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
         ),
         "seen={seen:?}"
     );
-    host.submit_video(codec_config, 0, true)
+    host.submit_video(Bytes::copy_from_slice(codec_config), 0, true)
         .expect("codec config of the new stream");
     let (msg, _) = hu.recv_video_media(CH_VIDEO, restarted.session);
     assert!(matches!(msg, AvMessage::MediaIndication { .. }));
@@ -499,7 +509,7 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
 
     // Submitting after close must report SessionClosed without panicking.
     assert!(matches!(
-        host.submit_video(b"late", 200_000, false),
+        host.submit_video(Bytes::from_static(b"late"), 200_000, false),
         Err(HostError::SessionClosed)
     ));
 
@@ -519,8 +529,14 @@ fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
     let cfg = test_host_config();
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
-        .expect("start_tcp");
+    let host = SessionHost::start_tcp(
+        0,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+        None,
+    )
+    .expect("start_tcp");
     let addr = host.local_addr().expect("addr");
 
     let stream = TcpStream::connect(addr).expect("connect");
@@ -584,6 +600,7 @@ fn tcp_session_stop_before_connect_exits_and_emits_closed() {
         vec![identity],
         test_host_config(),
         ChannelEvents { tx: ev_tx },
+        None,
     )
     .expect("start_tcp");
 
@@ -622,6 +639,7 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
         vec![identity],
         cfg.clone(),
         ChannelEvents { tx: ev_tx },
+        None,
     )
     .expect("start_usb");
     assert!(host.local_addr().is_none());
@@ -659,8 +677,9 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
 
     let cc = b"\x00\x00\x00\x01\x67\x42\x00\x1f";
     let frame = b"\x00\x00\x00\x01\x65\x88\x84";
-    host.submit_video(cc, 0, true).expect("submit cc");
-    host.submit_video(frame, 42_000, false)
+    host.submit_video(Bytes::copy_from_slice(cc), 0, true)
+        .expect("submit cc");
+    host.submit_video(Bytes::copy_from_slice(frame), 42_000, false)
         .expect("submit frame");
 
     let (cc_msg, _) = hu.recv_video_media(CH_VIDEO, video_session);
@@ -708,6 +727,7 @@ impl UsbSession {
             vec![identity],
             test_host_config(),
             ChannelEvents { tx },
+            None,
         )
         .expect("start_usb");
         let client = make_tls12_client(
@@ -749,7 +769,9 @@ impl UsbSession {
             matches!(ev, RecordedEvent::VideoWindow(2))
         });
         let frame = b"\x00\x00\x00\x01\x65\x88\x84";
-        self.host.submit_video(frame, 42, false).expect("submit");
+        self.host
+            .submit_video(Bytes::copy_from_slice(frame), 42, false)
+            .expect("submit");
         let (msg, _) = self.head_unit.recv_video_media(CH_VIDEO, video);
         assert_eq!(
             msg,

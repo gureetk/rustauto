@@ -89,6 +89,16 @@ pub enum FramingError {
         max: usize,
     },
 
+    /// Too much was announced in messages on several channels that aren't
+    /// complete yet.
+    #[error("unfinished messages add up to {len} bytes, more than {max}")]
+    TooMuchUnfinished {
+        /// Declared length of all unfinished messages in bytes.
+        len: usize,
+        /// Maximum allowed in bytes.
+        max: usize,
+    },
+
     /// A fragment arrived out of order for a channel's current reassembly state.
     #[error("out-of-order fragment on channel {channel}: {kind}")]
     OutOfOrderFragment {

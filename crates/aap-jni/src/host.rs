@@ -8,17 +8,16 @@ use std::fmt;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::error::{TlsError, TransportError};
+use aap_core::events::{EventReceiver, EventSender, event_channel};
 use aap_core::framing;
 pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
-use aap_core::runner::{
-    CommandSender, SessionObserver, command_channel, run_session_with_observer_and_commands,
-};
+use aap_core::runner::{SessionObserver, run_session};
 use aap_core::session::{
     CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
     VideoFps, VideoResolution,
@@ -91,7 +90,7 @@ pub enum HostError {
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 
-    /// Attempted to submit video after the session closed (or before a TCP peer connected).
+    /// Attempted to submit video after the session closed.
     #[error("session is closed")]
     SessionClosed,
 }
@@ -384,8 +383,7 @@ pub type AuthRejectionHook = Box<dyn FnOnce(usize) + Send>;
 ///
 /// # Threading
 ///
-/// - [`SessionHost::submit_video`], [`SessionHost::submit_video_bytes`], and
-///   [`SessionHost::stop`] are thread-safe (`Send + Sync`) and non-blocking.
+/// - [`SessionHost::submit_video`] and [`SessionHost::stop`] are thread-safe (`Send + Sync`) and non-blocking.
 /// - All [`HostEvents`] callbacks run sequentially on one dedicated
 ///   `"rustauto-events"` thread.
 /// - Dropping a [`SessionHost`] signals graceful local shutdown without blocking
@@ -393,7 +391,7 @@ pub type AuthRejectionHook = Box<dyn FnOnce(usize) + Send>;
 ///   blocking callers can call [`SessionHost::join`] to wait for full teardown.
 pub struct SessionHost {
     stop: Arc<AtomicBool>,
-    cmd_tx: Arc<Mutex<Option<CommandSender>>>,
+    events: EventSender,
     local_addr: Option<SocketAddr>,
     worker: Option<JoinHandle<()>>,
 }
@@ -410,22 +408,12 @@ impl fmt::Debug for SessionHost {
 
 impl SessionHost {
     /// Binds `127.0.0.1:port`, accepts one TCP head-unit connection, and runs
-    /// an AAP session over [`Transport::spawn_tcp`].
+    /// an AAP session over [`Transport::spawn_tcp`]. `on_auth_rejected` is
+    /// called if the head unit rejects the presented certificate.
     ///
     /// Pass `port == 0` in tests to bind an ephemeral localhost port and inspect
     /// it via [`Self::local_addr`].
     pub fn start_tcp<E: HostEvents>(
-        port: u16,
-        identities: Vec<PhoneIdentity>,
-        config: HostConfig,
-        events: E,
-    ) -> Result<Self, HostError> {
-        Self::start_tcp_with_hook(port, identities, config, events, None)
-    }
-
-    /// Same as [`Self::start_tcp`], with an optional [`AuthRejectionHook`] fired
-    /// if the head unit rejects the presented certificate.
-    pub fn start_tcp_with_hook<E: HostEvents>(
         port: u16,
         identities: Vec<PhoneIdentity>,
         config: HostConfig,
@@ -442,12 +430,12 @@ impl SessionHost {
         listener.set_nonblocking(true)?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let cmd_slot: Arc<Mutex<Option<CommandSender>>> = Arc::new(Mutex::new(None));
+        let (event_tx, event_rx) = event_channel();
         let (app_tx, app_rx) = mpsc::channel();
         let event_thread = spawn_event_thread(app_rx, events)?;
 
         let worker_stop = Arc::clone(&stop);
-        let worker_cmd_slot = Arc::clone(&cmd_slot);
+        let worker_event_tx = event_tx.clone();
         let worker = thread::Builder::new()
             .name("rustauto-session".to_owned())
             .spawn(move || {
@@ -459,14 +447,15 @@ impl SessionHost {
                     app_tx,
                     event_thread,
                     worker_stop,
-                    worker_cmd_slot,
+                    worker_event_tx,
+                    event_rx,
                     on_auth_rejected,
                 );
             })?;
 
         Ok(Self {
             stop,
-            cmd_tx: cmd_slot,
+            events: event_tx,
             local_addr: Some(local_addr),
             worker: Some(worker),
         })
@@ -475,21 +464,10 @@ impl SessionHost {
     /// Runs an AAP session on a USB accessory connection. The connection
     /// outlives it: once it's over, or while it's finishing, another session
     /// can be started on the same `link`. That one waits for the head unit to
-    /// start over ([`UsbLink`]), and says so with state `"TlsHandshake"`.
+    /// start over ([`UsbLink`]), and says so with state `"TlsHandshake"`. `on_auth_rejected` is as for
+    /// [`Self::start_tcp`].
     #[cfg(unix)]
     pub fn start_usb<E: HostEvents>(
-        link: &UsbLink,
-        identities: Vec<PhoneIdentity>,
-        config: HostConfig,
-        events: E,
-    ) -> Result<Self, HostError> {
-        Self::start_usb_with_hook(link, identities, config, events, None)
-    }
-
-    /// Same as [`Self::start_usb`], with an optional [`AuthRejectionHook`]
-    /// fired if the head unit rejects the presented certificate.
-    #[cfg(unix)]
-    pub fn start_usb_with_hook<E: HostEvents>(
         link: &UsbLink,
         identities: Vec<PhoneIdentity>,
         config: HostConfig,
@@ -498,12 +476,15 @@ impl SessionHost {
     ) -> Result<Self, HostError> {
         let backend = build_backend(identities, config.identity_index)?;
         let tls = new_shared_tls();
-        let (handle, transport_rx) =
-            Transport::spawn_on_link(link, Arc::clone(&tls), TransportConfig::default())?;
+        let (event_tx, event_rx) = event_channel();
+        let handle = Transport::spawn_on_link(
+            link,
+            Arc::clone(&tls),
+            TransportConfig::default(),
+            event_tx.clone(),
+        )?;
 
         let stop = Arc::new(AtomicBool::new(false));
-        let (cmd_tx, cmd_rx) = command_channel();
-        let cmd_slot = Arc::new(Mutex::new(Some(cmd_tx)));
         let (app_tx, app_rx) = mpsc::channel();
 
         let event_thread = match spawn_event_thread(app_rx, events) {
@@ -516,7 +497,6 @@ impl SessionHost {
         };
 
         let worker_stop = Arc::clone(&stop);
-        let worker_cmd_slot = Arc::clone(&cmd_slot);
         let mut handle_guard = ShutdownOnDrop(Some(handle));
         let worker = thread::Builder::new()
             .name("rustauto-session".to_owned())
@@ -526,15 +506,13 @@ impl SessionHost {
                 };
                 run_active_session(
                     handle,
-                    transport_rx,
+                    event_rx,
                     tls,
                     backend,
                     config,
                     app_tx,
                     event_thread,
                     worker_stop,
-                    worker_cmd_slot,
-                    cmd_rx,
                     on_auth_rejected,
                 );
             })
@@ -542,7 +520,7 @@ impl SessionHost {
 
         Ok(Self {
             stop,
-            cmd_tx: cmd_slot,
+            events: event_tx,
             local_addr: None,
             worker: Some(worker),
         })
@@ -554,20 +532,9 @@ impl SessionHost {
         self.local_addr
     }
 
-    /// Copies `data` once into [`Bytes`] and submits [`SessionInput::VideoFrame`]
-    /// through the session's [`CommandSender`]. Never drops a frame on purpose.
+    /// Submits an H.264 access unit or codec config as
+    /// [`SessionInput::VideoFrame`], without copying it. Non-blocking.
     pub fn submit_video(
-        &self,
-        data: &[u8],
-        timestamp_us: u64,
-        codec_config: bool,
-    ) -> Result<(), HostError> {
-        self.submit_video_bytes(Bytes::copy_from_slice(data), timestamp_us, codec_config)
-    }
-
-    /// Submits already-owned [`Bytes`] as [`SessionInput::VideoFrame`] through
-    /// the session's [`CommandSender`] with zero additional copies.
-    pub fn submit_video_bytes(
         &self,
         data: Bytes,
         timestamp_us: u64,
@@ -603,29 +570,17 @@ impl SessionHost {
         self.send(SessionInput::RestartVideo)
     }
 
-    /// Hands `input` to the session through its [`CommandSender`].
     fn send(&self, input: SessionInput) -> Result<(), HostError> {
-        let sender = {
-            let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
-        let Some(sender) = sender else {
-            return Err(HostError::SessionClosed);
-        };
-        sender.send(input).map_err(|_| HostError::SessionClosed)
+        self.events
+            .command(input)
+            .map_err(|_| HostError::SessionClosed)
     }
 
     /// Requests a graceful local shutdown (identical to `rustauto-desk`'s
-    /// `Ctrl+C` path). Non-blocking and idempotent.
+    /// `Ctrl+C` path). Non-blocking and idempotent; the session notices within
+    /// [`DEFAULT_TICK_INTERVAL`](aap_core::runner::DEFAULT_TICK_INTERVAL).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Release);
-        let sender = {
-            let guard = self.cmd_tx.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
-        };
-        if let Some(sender) = sender {
-            let _ = sender.send(SessionInput::Shutdown);
-        }
     }
 
     /// Blocks until the session worker thread and event thread have finished.
@@ -879,7 +834,8 @@ fn run_tcp_worker(
     app_tx: mpsc::Sender<SessionEvent>,
     event_thread: JoinHandle<()>,
     stop: Arc<AtomicBool>,
-    cmd_slot: Arc<Mutex<Option<CommandSender>>>,
+    event_tx: EventSender,
+    event_rx: EventReceiver,
     on_auth_rejected: Option<AuthRejectionHook>,
 ) {
     tracing::info!(
@@ -941,37 +897,33 @@ fn run_tcp_worker(
     }
 
     let tls = new_shared_tls();
-    let (handle, transport_rx) =
-        match Transport::spawn_tcp(stream, Arc::clone(&tls), TransportConfig::default()) {
-            Ok(pair) => pair,
-            Err(err) => {
-                tracing::error!(error = %err, "failed to spawn TCP transport");
-                let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
-                let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
-                let _ = app_tx.send(SessionEvent::Closed(cause));
-                drop(app_tx);
-                let _ = event_thread.join();
-                return;
-            }
-        };
-
-    let (cmd_tx, cmd_rx) = command_channel();
-    {
-        let mut guard = cmd_slot.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(cmd_tx);
-    }
+    let handle = match Transport::spawn_tcp(
+        stream,
+        Arc::clone(&tls),
+        TransportConfig::default(),
+        event_tx,
+    ) {
+        Ok(handle) => handle,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to spawn TCP transport");
+            let cause = CloseCause::Transport(CloseReason::WriterFailed(Arc::new(err)));
+            let _ = app_tx.send(SessionEvent::StateChanged(SessionState::Closed));
+            let _ = app_tx.send(SessionEvent::Closed(cause));
+            drop(app_tx);
+            let _ = event_thread.join();
+            return;
+        }
+    };
 
     run_active_session(
         handle,
-        transport_rx,
+        event_rx,
         tls,
         backend,
         config,
         app_tx,
         event_thread,
         stop,
-        cmd_slot,
-        cmd_rx,
         on_auth_rejected,
     );
 }
@@ -979,15 +931,13 @@ fn run_tcp_worker(
 #[allow(clippy::too_many_arguments)]
 fn run_active_session(
     handle: aap_core::transport::TransportHandle,
-    transport_rx: mpsc::Receiver<aap_core::transport::TransportEvent>,
+    event_rx: EventReceiver,
     tls: aap_core::transport::SharedTls,
     backend: Arc<RustlsBackend>,
     config: HostConfig,
     app_tx: mpsc::Sender<SessionEvent>,
     event_thread: JoinHandle<()>,
     stop: Arc<AtomicBool>,
-    cmd_slot: Arc<Mutex<Option<CommandSender>>>,
-    cmd_rx: aap_core::runner::CommandReceiver,
     on_auth_rejected: Option<AuthRejectionHook>,
 ) {
     let identity_index = config.identity_index;
@@ -998,21 +948,7 @@ fn run_active_session(
     );
 
     let mut observer = HostObserver;
-    let cause = run_session_with_observer_and_commands(
-        handle,
-        transport_rx,
-        session,
-        app_tx,
-        Some(&stop),
-        Some(cmd_rx),
-        &mut observer,
-    );
-
-    // Clear the command sender immediately so further video submissions fail fast.
-    {
-        let mut guard = cmd_slot.lock().unwrap_or_else(PoisonError::into_inner);
-        *guard = None;
-    }
+    let cause = run_session(handle, event_rx, session, app_tx, &stop, &mut observer);
 
     if matches!(
         cause,

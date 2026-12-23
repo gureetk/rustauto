@@ -15,8 +15,10 @@ use rustls::{
     SignatureScheme,
 };
 
-use aap_core::error::TlsError;
+use aap_core::error::{TlsError, TransportError};
+use aap_core::events::{EventReceiver, event_channel};
 use aap_core::tls::TlsSession;
+use aap_core::transport::{SharedTls, Transport, TransportConfig, TransportHandle};
 
 pub const RSA_V1_CERT: &[u8] = include_bytes!("../fixtures/rsa_v1_cert.pem");
 pub const RSA_V1_KEY: &[u8] = include_bytes!("../fixtures/rsa_v1_key.pem");
@@ -26,6 +28,24 @@ pub const MISMATCHED_CERT: &[u8] = include_bytes!("../fixtures/mismatched_cert.p
 pub const MISMATCHED_KEY: &[u8] = include_bytes!("../fixtures/mismatched_key.pem");
 pub const EXPIRED_V1_CERT: &[u8] = include_bytes!("../fixtures/expired_v1_cert.pem");
 pub const EXPIRED_V1_KEY: &[u8] = include_bytes!("../fixtures/expired_v1_key.pem");
+
+/// A transport over any `reader` and `writer`. Its shutdown can't interrupt a
+/// blocked `read()`: that takes the peer to close.
+pub fn spawn_transport<R, W>(
+    reader: R,
+    writer: W,
+    tls: SharedTls,
+    config: TransportConfig,
+) -> Result<(TransportHandle, EventReceiver), TransportError>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    let (events, event_rx) = event_channel();
+    let no_closer = Box::new(|| {});
+    let handle = Transport::spawn_with_closer(reader, writer, tls, config, no_closer, events)?;
+    Ok((handle, event_rx))
+}
 
 #[allow(deprecated)] // Match library's TLS 1.2 ring provider.
 pub fn test_ring_provider() -> rustls::crypto::CryptoProvider {
