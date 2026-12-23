@@ -14,6 +14,11 @@
     <string name="car_own_screen_help">If \"%1$s\" doesn\'t bring it back, tap \"%2$s\" and open Android Auto on the car\'s screen.</string>
     <string name="reconnect">Reconnect to the car</string>
     <string name="reconnect_not_plugged_in">Not connected to a car. Unplug the phone and plug it back in.</string>
+    <string name="usb_none">This phone has no USB</string>
+    <string name="usb_not_plugged_in">The phone isn\'t plugged into the car</string>
+    <string name="usb_open_failed">Couldn\'t open the USB connection: %1$s</string>
+    <string name="usb_open_refused">Android didn\'t open the USB connection. Permission was refused, or it\'s still in use.</string>
+    <string name="usb_service_failed">Couldn\'t start on the USB connection: %1$s</string>
     <string name="waiting_for_car">Waiting for the car</string>
     <string name="waiting_for_car_hint">Open Android Auto on the car\'s screen to start again</string>
     <string name="restart_restarting">Restarting the picture</string>
