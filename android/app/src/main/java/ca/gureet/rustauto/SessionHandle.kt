@@ -73,7 +73,7 @@ class SessionHandle(initialHandle: Long = 0L) {
     }
 
     /**
-     * Sets the native handle once `nativeStartTcp`/`nativeStartUsb` returns.
+     * Sets the native handle once `nativeStartDesk`/`nativeStartUsb` returns.
      *
      * The handle object (and the callback that uses it) must exist before the
      * native start call, because Rust can deliver callbacks before that call

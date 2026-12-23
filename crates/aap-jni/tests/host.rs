@@ -7,11 +7,18 @@ mod common;
 use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::fs::File;
-use std::net::TcpStream;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::io::Read;
+#[cfg(target_os = "android")]
+use std::os::android::net::SocketAddrExt;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
+#[cfg(target_os = "linux")]
+use std::os::linux::net::SocketAddrExt;
 #[cfg(unix)]
 use std::os::unix::net::{UnixDatagram, UnixStream};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use std::os::unix::{fs::MetadataExt, net::SocketAddr};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +28,8 @@ use aap_core::framing::MessageFlags;
 use aap_proto::wifi;
 use bytes::Bytes;
 use prost::Message as _;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use rustauto::desk::DeskListener;
 #[cfg(unix)]
 use rustauto::host::UsbLink;
 use rustauto::host::{
@@ -140,6 +149,26 @@ fn drain_remaining_events(rx: &mpsc::Receiver<RecordedEvent>, seen: &mut Vec<Rec
     }
 }
 
+/// Listens under a name no other test uses, and returns that too.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn desk_listener(test: &str, allowed_uids: &[u32]) -> (DeskListener, String) {
+    let name = format!("rustauto-test-{}-{test}", std::process::id());
+    let listener = DeskListener::bind(&name, allowed_uids).expect("bind the desk socket");
+    (listener, name)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn connect(name: &str) -> UnixStream {
+    let addr = SocketAddr::from_abstract_name(name).expect("abstract name");
+    UnixStream::connect_addr(&addr).expect("connect to the desk socket")
+}
+
+/// The user these tests run as.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn own_uid() -> u32 {
+    std::fs::metadata("/proc/self").expect("/proc/self").uid()
+}
+
 fn test_host_config() -> HostConfig {
     HostConfig {
         device_name: "rustauto-jni-test".to_owned(),
@@ -153,23 +182,29 @@ fn test_host_config() -> HostConfig {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_events() {
+fn desk_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_events() {
     let identity =
         import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
     let cfg = test_host_config();
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
-        .expect("start_tcp on ephemeral port");
-    let addr = host.local_addr().expect("TCP listener address");
+    let (listener, name) = desk_listener("ready", &[own_uid()]);
+    let host = SessionHost::start_desk(
+        listener,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+    )
+    .expect("start_desk");
 
-    let stream = TcpStream::connect(addr).expect("connect to SessionHost");
+    let stream = connect(&name);
     let client = make_tls12_client(
         TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
         "dhu.android-shell.test",
     );
-    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+    let mut hu = FakeHeadUnit::from_unix(stream, client);
 
     hu.perform_version_and_tls(1, 7);
     let opened = hu.perform_auth_and_discovery(
@@ -509,23 +544,29 @@ fn tcp_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires_
     assert_eq!(closed_count, 1, "on_closed must fire exactly once");
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
+fn desk_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
     let identity =
         import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
     let cfg = test_host_config();
 
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(0, vec![identity], cfg.clone(), ChannelEvents { tx: ev_tx })
-        .expect("start_tcp");
-    let addr = host.local_addr().expect("addr");
+    let (listener, name) = desk_listener("silent-peer", &[own_uid()]);
+    let host = SessionHost::start_desk(
+        listener,
+        vec![identity],
+        cfg.clone(),
+        ChannelEvents { tx: ev_tx },
+    )
+    .expect("start_desk");
 
-    let stream = TcpStream::connect(addr).expect("connect");
+    let stream = connect(&name);
     let client = make_tls12_client(
         TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
         "stop-silent-peer.test",
     );
-    let mut hu = FakeHeadUnit::from_tcp(stream, client);
+    let mut hu = FakeHeadUnit::from_unix(stream, client);
 
     hu.perform_version_and_tls(1, 7);
     let opened = hu.perform_auth_and_discovery(
@@ -568,18 +609,20 @@ fn tcp_session_stop_while_ready_closes_promptly_when_peer_stays_silent() {
     drop(hu);
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
-fn tcp_session_stop_before_connect_exits_and_emits_closed() {
+fn desk_session_stop_before_connect_exits_and_emits_closed() {
     let identity =
         import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
     let (ev_tx, ev_rx) = mpsc::channel();
-    let host = SessionHost::start_tcp(
-        0,
+    let (listener, _) = desk_listener("stop-before-connect", &[own_uid()]);
+    let host = SessionHost::start_desk(
+        listener,
         vec![identity],
         test_host_config(),
         ChannelEvents { tx: ev_tx },
     )
-    .expect("start_tcp");
+    .expect("start_desk");
 
     let start = Instant::now();
     host.stop();
@@ -596,6 +639,36 @@ fn tcp_session_stop_before_connect_exits_and_emits_closed() {
         seen.iter().any(|ev| matches!(ev, RecordedEvent::Closed(_))),
         "expected Closed event when stopped before connect; seen={seen:?}"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn desk_mode_only_accepts_the_users_it_is_told_to() {
+    let identity =
+        import_identity_pem(RSA_V1_CERT, RSA_V1_KEY, "rsa-v1".to_owned()).expect("import RSA cert");
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let (listener, name) = desk_listener("wrong-user", &[own_uid().wrapping_add(1)]);
+    let host = SessionHost::start_desk(
+        listener,
+        vec![identity],
+        test_host_config(),
+        ChannelEvents { tx: ev_tx },
+    )
+    .expect("start_desk");
+
+    // Turned away without a byte, and desk mode keeps waiting for the right one.
+    for _ in 0..2 {
+        let mut stream = connect(&name);
+        stream
+            .set_read_timeout(Some(TEST_TIMEOUT))
+            .expect("set read timeout");
+        let mut buf = [0u8; 1];
+        assert_eq!(stream.read(&mut buf).expect("closed by the phone"), 0);
+    }
+    assert!(ev_rx.try_recv().is_err(), "no session may have started");
+
+    host.stop();
+    host.join();
 }
 
 #[cfg(unix)]
@@ -617,7 +690,6 @@ fn usb_fd_session_streams_frames_over_owned_fd() {
         ChannelEvents { tx: ev_tx },
     )
     .expect("start_usb");
-    assert!(host.local_addr().is_none());
 
     let client = make_tls12_client(
         TestV1CertVerifier::accepting(parse_first_cert_der(RSA_V1_CERT)),
