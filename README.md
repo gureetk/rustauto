@@ -13,7 +13,7 @@ Status: workspace skeleton only. Nothing connects to a head unit yet.
 | `crates/aap-core` | Protocol engine: framing, TLS, session state machine, writer, USB accessory transport. |
 | `crates/aap-jni` | JNI bindings; builds `librustauto.so` for the Android app. |
 | `android/` | Thin Kotlin shell (not started). |
-| `fuzz/` | `cargo-fuzz` targets for the frame parser. |
+| `fuzz/` | `cargo-fuzz` targets for the parsers and a whole session. CI runs each for a minute. |
 | `docs/` | [Architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [design review](docs/design-review.md), [desk testing](docs/desk-testing.md). |
 
 Contributors, human or AI: read [`AGENTS.md`](AGENTS.md) before writing code.

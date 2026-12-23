@@ -132,7 +132,7 @@ jobs:
           path: android/app/build/reports/lint-results-debug.html
           retention-days: 14
 
-  fuzz-build:
+  fuzz:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -145,3 +145,19 @@ jobs:
       # rust-toolchain.toml pins a stable release, so ask for nightly explicitly. The
       # prebuilt cargo-fuzz is a musl binary and would default to a musl target.
       - run: cargo +nightly fuzz build --target x86_64-unknown-linux-gnu
+      # A minute each finds what a change broke, not the rare cases. For those,
+      # run a target for longer on a computer: cargo +nightly fuzz run session
+      - name: Run each fuzz target for a minute
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            echo "::group::$target"
+            cargo +nightly fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60
+            echo "::endgroup::"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: fuzz-failures
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
