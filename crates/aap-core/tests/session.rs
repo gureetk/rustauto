@@ -2947,12 +2947,12 @@ fn open_video_with_resolutions(resolutions: &[i32]) -> (Session, Vec<SessionOutp
         .filter_map(|channel| channel.av_channel.as_mut())
         .filter(|av| !av.video_configs.is_empty())
     {
-        let template = av.video_configs.first().cloned().expect("a video config");
+        let template = *av.video_configs.first().expect("a video config");
         av.video_configs = resolutions
             .iter()
             .map(|&video_resolution| wifi::VideoConfig {
                 video_resolution,
-                ..template.clone()
+                ..template
             })
             .collect();
     }
