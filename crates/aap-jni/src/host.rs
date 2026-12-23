@@ -10,14 +10,12 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage};
 use aap_core::error::{TlsError, TransportError};
 use aap_core::events::{EventReceiver, EventSender, event_channel};
-use aap_core::framing;
 pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
-use aap_core::runner::{SessionObserver, run_session};
+use aap_core::runner::run_session;
 use aap_core::session::{
     CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
     VideoFps, VideoResolution,
@@ -46,10 +44,6 @@ pub const DEFAULT_VIDEO_DIMENSIONS: (u32, u32) = (800, 480);
 /// Default fallback frame rate when a head unit advertises an unrecognized
 /// [`VideoFps`].
 pub const DEFAULT_VIDEO_FPS: u32 = 30;
-
-/// Status code reported by head units (including Google's DHU) when rejecting
-/// the phone certificate in `AUTH_COMPLETE`.
-const AUTH_STATUS_CERT_REJECTED: i32 = -3;
 
 /// Errors returned by [`IdentityStore`] and [`SessionHost`].
 #[derive(Debug, Error)]
@@ -311,7 +305,7 @@ pub trait HostEvents: Send + 'static {
     fn on_frame_rejected(&mut self, reason: &VideoRejectReason);
     /// A touch on the head unit's screen, in its touch screen's coordinates.
     fn on_touch(&mut self, touch: &TouchInput);
-    /// A bound hardware key ([`HostConfig::keycodes`]) went down or up.
+    /// A bound hardware key ([`SessionConfig::keycodes`]) went down or up.
     fn on_key(&mut self, _key: &KeyPress) {}
     /// The car switched between day (`false`) and night (`true`), or
     /// reported it for the first time.
@@ -321,56 +315,12 @@ pub trait HostEvents: Send + 'static {
     fn on_closed(&mut self, end: SessionEnd, cause: &str);
 }
 
-/// Runtime configuration for a [`SessionHost`] session.
-#[derive(Debug, Clone)]
-pub struct HostConfig {
-    /// Device name sent in `SERVICE_DISCOVERY_REQUEST`.
-    pub device_name: String,
-    /// Device brand sent in `SERVICE_DISCOVERY_REQUEST`.
-    pub device_brand: String,
-    /// Zero-based index into the supplied identities to present during TLS.
-    pub identity_index: usize,
-    /// Zero-based index into the head unit's advertised `video_configs` sent in
-    /// `START_INDICATION`.
-    pub video_config_index: usize,
-    /// Keepalive ping interval passed to [`SessionConfig`].
-    pub ping_interval: Duration,
-    /// Keepalive ping timeout passed to [`SessionConfig`].
-    pub ping_timeout: Duration,
-    /// Local shutdown timeout passed to [`SessionConfig`].
-    pub shutdown_timeout: Duration,
-    /// Hardware keys to bind, passed to [`SessionConfig`].
-    pub keycodes: Vec<u32>,
-}
-
-impl Default for HostConfig {
-    fn default() -> Self {
-        let defaults = SessionConfig::default();
-        Self {
-            device_name: defaults.device_name,
-            device_brand: defaults.device_brand,
-            identity_index: 0,
-            video_config_index: defaults.video_config_index,
-            ping_interval: defaults.ping_interval,
-            ping_timeout: defaults.ping_timeout,
-            shutdown_timeout: HOST_SHUTDOWN_TIMEOUT,
-            keycodes: defaults.keycodes,
-        }
-    }
-}
-
-impl HostConfig {
-    fn to_session_config(&self) -> SessionConfig {
-        SessionConfig {
-            device_name: self.device_name.clone(),
-            device_brand: self.device_brand.clone(),
-            identity_index: self.identity_index,
-            video_config_index: self.video_config_index,
-            ping_interval: self.ping_interval,
-            ping_timeout: self.ping_timeout,
-            shutdown_timeout: self.shutdown_timeout,
-            keycodes: self.keycodes.clone(),
-        }
+/// The [`SessionConfig`] to start from for a [`SessionHost`].
+#[must_use]
+pub fn host_config() -> SessionConfig {
+    SessionConfig {
+        shutdown_timeout: HOST_SHUTDOWN_TIMEOUT,
+        ..SessionConfig::default()
     }
 }
 
@@ -416,7 +366,7 @@ impl SessionHost {
     pub fn start_tcp<E: HostEvents>(
         port: u16,
         identities: Vec<PhoneIdentity>,
-        config: HostConfig,
+        config: SessionConfig,
         events: E,
         on_auth_rejected: Option<AuthRejectionHook>,
     ) -> Result<Self, HostError> {
@@ -470,7 +420,7 @@ impl SessionHost {
     pub fn start_usb<E: HostEvents>(
         link: &UsbLink,
         identities: Vec<PhoneIdentity>,
-        config: HostConfig,
+        config: SessionConfig,
         events: E,
         on_auth_rejected: Option<AuthRejectionHook>,
     ) -> Result<Self, HostError> {
@@ -830,7 +780,7 @@ fn run_tcp_worker(
     listener: TcpListener,
     local_addr: SocketAddr,
     backend: Arc<RustlsBackend>,
-    config: HostConfig,
+    config: SessionConfig,
     app_tx: mpsc::Sender<SessionEvent>,
     event_thread: JoinHandle<()>,
     stop: Arc<AtomicBool>,
@@ -934,21 +884,16 @@ fn run_active_session(
     event_rx: EventReceiver,
     tls: aap_core::transport::SharedTls,
     backend: Arc<RustlsBackend>,
-    config: HostConfig,
+    config: SessionConfig,
     app_tx: mpsc::Sender<SessionEvent>,
     event_thread: JoinHandle<()>,
     stop: Arc<AtomicBool>,
     on_auth_rejected: Option<AuthRejectionHook>,
 ) {
     let identity_index = config.identity_index;
-    let session = Session::new(
-        config.to_session_config(),
-        Arc::clone(&backend) as Arc<dyn TlsBackend>,
-        tls,
-    );
+    let session = Session::new(config, Arc::clone(&backend) as Arc<dyn TlsBackend>, tls);
 
-    let mut observer = HostObserver;
-    let cause = run_session(handle, event_rx, session, app_tx, &stop, &mut observer);
+    let cause = run_session(handle, event_rx, session, app_tx, &stop, &mut ());
 
     if matches!(
         cause,
@@ -961,40 +906,6 @@ fn run_active_session(
 
     if event_thread.join().is_err() {
         tracing::warn!("rustauto event dispatch thread panicked during teardown");
-    }
-}
-
-struct HostObserver;
-
-impl SessionObserver for HostObserver {
-    fn on_incoming(&mut self, msg: &framing::Message, _now: Instant) {
-        if msg.channel != CONTROL_CHANNEL_ID || msg.flags.control {
-            return;
-        }
-        if let Ok(decoded) = control::decode(&msg.payload) {
-            match decoded {
-                ControlMessage::VersionRequest { major, minor } => {
-                    tracing::info!(major, minor, "head unit VERSION_REQUEST {major}.{minor}");
-                }
-                ControlMessage::AuthComplete(ind) => {
-                    if ind.status == AUTH_STATUS_CERT_REJECTED {
-                        tracing::warn!(
-                            status = ind.status,
-                            "AUTH_COMPLETE: head unit rejected phone certificate (status -3)"
-                        );
-                    } else if ind.status != 0 {
-                        tracing::warn!(
-                            status = ind.status,
-                            "AUTH_COMPLETE failed (status {})",
-                            ind.status
-                        );
-                    } else {
-                        tracing::info!("AUTH_COMPLETE: OK");
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 }
 
