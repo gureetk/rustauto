@@ -59,6 +59,14 @@ class MediaBrowserHost(
     private val main = Handler(Looper.getMainLooper())
     private var link: Link? = null
     private var controller: MediaController? = null
+
+    /**
+     * The session's track details, as last reported. Reading them from
+     * [controller] copies the picture across from the app each time, so
+     * that's only done once; after that, callbacks bring the changes. The
+     * same goes for [queue].
+     */
+    private var metadata: MediaMetadata? = null
     private val subscribed = HashSet<String>()
     private val styles = HashMap<String, ContentStyle>()
     private var searchToken = 0
@@ -178,13 +186,22 @@ class MediaBrowserHost(
     }
 
     private val controllerCallback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = refreshPlayback()
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            this@MediaBrowserHost.metadata = metadata
+            refreshPlayback()
+        }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) = refreshPlayback()
 
-        override fun onQueueChanged(items: MutableList<MediaSession.QueueItem>?) = refreshPlayback()
+        override fun onQueueChanged(items: MutableList<MediaSession.QueueItem>?) {
+            queue = entries(items)
+            refreshPlayback()
+        }
 
-        override fun onQueueTitleChanged(title: CharSequence?) = refreshPlayback()
+        override fun onQueueTitleChanged(title: CharSequence?) {
+            queueTitle = title?.toString()
+            refreshPlayback()
+        }
 
         override fun onExtrasChanged(extras: Bundle?) = refreshPlayback()
 
@@ -417,28 +434,30 @@ class MediaBrowserHost(
         controller?.unregisterCallback(controllerCallback)
         controller = next
         next?.registerCallback(controllerCallback, main)
+        metadata = next?.metadata
+        queue = entries(next?.queue)
+        queueTitle = next?.queueTitle?.toString()
         refreshPlayback(notify = false)
     }
 
+    /** Before the queue is shown: reads it again if the art cache has dropped pictures that came with it. */
+    fun restoreQueueArt() {
+        val c = controller ?: return
+        if (queue.any { entry -> entry.art?.let { art.dropped(it) } == true }) queue = entries(c.queue)
+    }
+
+    private fun entries(items: List<MediaSession.QueueItem>?): List<QueueEntry> = items.orEmpty().mapNotNull { q ->
+        val d = MediaDescriptionCompat.fromMediaDescription(q.description) ?: return@mapNotNull null
+        QueueEntry(q.queueId, d.title?.toString().orEmpty(), subtitle(d), art(d, "queue/${q.queueId}"))
+    }
+
     private fun refreshPlayback(notify: Boolean = true) {
-        val c = controller
-        if (c == null) {
-            playback = null
-            queue = emptyList()
-            queueTitle = null
-        } else {
-            playback = snapshot(c)
-            queue = c.queue.orEmpty().mapNotNull { q ->
-                val d = MediaDescriptionCompat.fromMediaDescription(q.description) ?: return@mapNotNull null
-                QueueEntry(q.queueId, d.title?.toString().orEmpty(), subtitle(d), art(d, "queue/${q.queueId}"))
-            }
-            queueTitle = c.queueTitle?.toString()
-        }
+        playback = controller?.let { snapshot(it) }
         if (notify && !released) listener()
     }
 
     private fun snapshot(c: MediaController): PlaybackInfo {
-        val meta = c.metadata
+        val meta = metadata
         val state = c.playbackState
         fun text(vararg keys: String): String =
             keys.firstNotNullOfOrNull { key -> meta?.getString(key)?.takeIf { it.isNotBlank() } }.orEmpty()

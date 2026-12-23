@@ -112,6 +112,13 @@ class MediaWatcher(
     private val main = Handler(Looper.getMainLooper())
     private val sessions = context.getSystemService(MediaSessionManager::class.java)
     private var controller: MediaController? = null
+
+    /**
+     * [controller]'s track details, as last reported. Reading them from the
+     * session copies the album art across each time, as a new bitmap, so
+     * that's only done once per session.
+     */
+    private var metadata: MediaMetadata? = null
     private var started = false
     private var artSource: Bitmap? = null
     private var artScaled: Bitmap? = null
@@ -121,7 +128,10 @@ class MediaWatcher(
     }
 
     private val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            this@MediaWatcher.metadata = metadata
+            publish()
+        }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             // Another app may have started playing; prefer it.
@@ -157,6 +167,7 @@ class MediaWatcher(
         sessions?.removeOnActiveSessionsChangedListener(sessionsListener)
         controller?.unregisterCallback(callback)
         controller = null
+        metadata = null
     }
 
     /** Pauses if playing, plays otherwise. */
@@ -205,6 +216,7 @@ class MediaWatcher(
             current?.unregisterCallback(callback)
             controller = chosen
             chosen?.registerCallback(callback, main)
+            metadata = chosen?.metadata
             Log.i(TAG, "media session: ${chosen?.let { LogNames.app(it.packageName) } ?: "none"}")
         }
         publish()
@@ -215,7 +227,7 @@ class MediaWatcher(
     }
 
     private fun snapshot(c: MediaController): NowPlaying {
-        val meta = c.metadata
+        val meta = metadata
         val state = c.playbackState
         fun text(vararg keys: String): String =
             keys.firstNotNullOfOrNull { key -> meta?.getString(key)?.takeIf { it.isNotBlank() } }.orEmpty()

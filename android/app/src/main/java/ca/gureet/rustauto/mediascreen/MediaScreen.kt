@@ -229,6 +229,7 @@ class MediaScreen(
                 scroll = 0
             }
             MediaTarget.Queue -> {
+                h?.restoreQueueArt()
                 view = MediaView.QUEUE
                 scroll = 0
                 relayout()
