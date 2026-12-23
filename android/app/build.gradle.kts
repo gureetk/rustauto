@@ -36,13 +36,15 @@ android {
         // only new ones fail the build. See README.md for how to update it.
         baseline = file("lint-baseline.xml")
         warningsAsErrors = true
-        // These go off when someone else publishes a release, which would
-        // break CI with no change here.
         disable += setOf(
+            // These go off when someone else publishes a release, which would
+            // break CI with no change here.
             "AndroidGradlePluginVersion",
             "GradleDependency",
             "NewerVersionAvailable",
             "OldTargetApi",
+            // Style only: suggests a Kotlin shorthand for calls that work.
+            "UseKtx",
         )
     }
 }
