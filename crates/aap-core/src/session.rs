@@ -97,6 +97,9 @@ pub struct SessionConfig {
     /// bound ([`input::keys_to_bind`]); empty binds none, leaving every key
     /// with the car.
     pub keycodes: Vec<u32>,
+    /// Whether the video source can send H.265 to a head unit that asks for
+    /// it. If not, a config for H.264 is used, if there is one.
+    pub h265: bool,
 }
 
 impl Default for SessionConfig {
@@ -110,6 +113,7 @@ impl Default for SessionConfig {
             ping_timeout: DEFAULT_PING_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
             keycodes: Vec::new(),
+            h265: false,
         }
     }
 }
@@ -160,7 +164,7 @@ pub enum SessionInput {
     Tick,
     /// Request a graceful phone-initiated shutdown.
     Shutdown,
-    /// Submit an encoded H.264 Annex B access unit or codec config (SPS/PPS)
+    /// Submit an encoded H.264 or H.265 Annex B access unit or codec config
     /// to the active video channel.
     VideoFrame {
         /// Raw Annex B payload (SPS/PPS when `codec_config` is `true`, otherwise one access unit).
@@ -561,6 +565,39 @@ impl VideoFps {
     }
 }
 
+/// Video codec a head unit's `VideoConfig` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoCodec {
+    /// H.264, also when the head unit doesn't say (wire value 3).
+    H264,
+    /// H.265 (wire value 7).
+    H265,
+    /// A codec rustauto can't send.
+    Unknown(u32),
+}
+
+impl VideoCodec {
+    /// Parses a raw `MediaCodecType` wire integer; `None` if it was left out.
+    #[must_use]
+    pub const fn from_wire(raw: Option<u32>) -> Self {
+        match raw {
+            None | Some(av::media_codec::VIDEO_H264_BP) => Self::H264,
+            Some(av::media_codec::VIDEO_H265) => Self::H265,
+            Some(other) => Self::Unknown(other),
+        }
+    }
+
+    /// The raw `MediaCodecType` wire integer.
+    #[must_use]
+    pub const fn to_wire(self) -> u32 {
+        match self {
+            Self::H264 => av::media_codec::VIDEO_H264_BP,
+            Self::H265 => av::media_codec::VIDEO_H265,
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
 /// Plain Rust representation of one advertised video configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoConfigInfo {
@@ -576,6 +613,8 @@ pub struct VideoConfigInfo {
     pub dpi: u32,
     /// Optional additional color/pixel depth value.
     pub additional_depth: Option<u32>,
+    /// Codec the stream must be in.
+    pub codec: VideoCodec,
 }
 
 /// Audio stream usage advertised on an audio [`ChannelType`].
@@ -670,6 +709,11 @@ pub struct ChannelInfo {
     pub kind: ChannelType,
     /// Video configurations advertised on this channel (populated for video channels).
     pub video_configs: Vec<VideoConfigInfo>,
+    /// Which display a video channel is for (0 main, 1 instrument cluster,
+    /// 2 auxiliary), if the head unit says.
+    pub display_type: Option<u32>,
+    /// The codec an audio channel takes (one of [`av::media_codec`]).
+    pub audio_codec: Option<u32>,
     /// The touch screen touches are read against: the first one not marked
     /// secondary, or the first one if all are ([`ChannelInfo::touch_screens`]).
     pub touch_screen: Option<TouchScreenSize>,
@@ -746,12 +790,18 @@ pub struct HeadUnitInfo {
 }
 
 impl HeadUnitInfo {
-    /// Returns the first advertised video channel, if any.
+    /// Returns the video channel of the main display, or the first one if
+    /// none is marked as that.
     #[must_use]
     pub fn video_channel(&self) -> Option<&ChannelInfo> {
-        self.channels
+        let mut screens = self
+            .channels
             .iter()
-            .find(|ch| matches!(ch.kind, ChannelType::Video))
+            .filter(|ch| matches!(ch.kind, ChannelType::Video));
+        let first = screens.clone().next();
+        screens
+            .find(|ch| matches!(ch.display_type, None | Some(0)))
+            .or(first)
     }
 
     /// Returns the hardware keys (Android key codes) of every input channel.
@@ -824,6 +874,8 @@ pub struct Session {
     state: SessionState,
     tls_installed: bool,
     negotiated_version: Option<(u16, u16)>,
+    /// When the head unit last sent anything.
+    last_heard: Option<Instant>,
     head_unit: Option<HeadUnitInfo>,
     channels: BTreeMap<u8, TrackedChannel>,
     video: Option<VideoChannel>,
@@ -875,6 +927,7 @@ impl Session {
             state: SessionState::AwaitingVersion,
             tls_installed: false,
             negotiated_version: None,
+            last_heard: None,
             head_unit: None,
             channels: BTreeMap::new(),
             video: None,
@@ -943,7 +996,10 @@ impl Session {
         now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         match input {
-            SessionInput::Message(msg) => self.handle_message(msg, now),
+            SessionInput::Message(msg) => {
+                self.last_heard = Some(now);
+                self.handle_message(msg, now)
+            }
             SessionInput::Tick => Ok(self.handle_tick(now)),
             SessionInput::Shutdown => Ok(self.handle_local_shutdown(now)),
             SessionInput::VideoFrame {
@@ -1461,8 +1517,20 @@ impl Session {
                 let mut to_open = Vec::new();
                 self.channels.clear();
                 self.video = None;
+                let main_screen = info.video_channel().map(|ch| ch.id);
                 for ch in &info.channels {
                     if !ch.kind.should_open() {
+                        continue;
+                    }
+                    if matches!(ch.kind, ChannelType::Video) && main_screen != Some(ch.id) {
+                        // Opening it without ever setting it up would leave
+                        // the head unit with a half-open screen.
+                        tracing::info!(
+                            channel = ch.id,
+                            display_type = ch.display_type,
+                            "leaving the car's other screen (channel {}) to the car",
+                            ch.id
+                        );
                         continue;
                     }
                     if self.channels.contains_key(&ch.id) {
@@ -1623,13 +1691,20 @@ impl Session {
                         // if it never plays through it, so the head unit is
                         // not left with a half-open audio sink. rustauto sends
                         // no audio; the SETUP_RESPONSE is logged and ignored.
+                        // The codec has to be the one the channel takes.
+                        let codec = self
+                            .head_unit
+                            .as_ref()
+                            .and_then(|hu| hu.channels.iter().find(|c| c.id == msg.channel))
+                            .and_then(|c| c.audio_codec)
+                            .unwrap_or(av::media_codec::AUDIO_PCM);
                         outputs.push(SessionOutput::Send(OutgoingMessage {
                             channel: msg.channel,
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Control,
                             payload: av::encode(&AvMessage::SetupRequest(
                                 wifi::AvChannelSetupRequest {
-                                    config_index: av::media_codec::AUDIO_PCM,
+                                    config_index: codec,
                                 },
                             )),
                         }));
@@ -1642,7 +1717,7 @@ impl Session {
                             .map_or(&[][..], |c| c.video_configs.as_slice());
                         let requested_index = self.config.video_config_index;
                         let Some((config_index_u32, chosen_config)) =
-                            choose_video_config(configs, requested_index)
+                            choose_video_config(configs, requested_index, self.config.h265)
                         else {
                             let cause = if requested_index < configs.len() {
                                 CloseCause::VideoSizesUnknown {
@@ -1946,6 +2021,9 @@ impl Session {
                 in_flight = video.in_flight(),
                 max_unacked = video.max_unacked(),
                 stalled_ms = stalled_for.as_millis(),
+                quiet_ms = self
+                    .last_heard
+                    .map(|heard| now.saturating_duration_since(heard).as_millis()),
                 "video stalled: the head unit has not acknowledged a frame, so no new frames can be sent"
             );
         }
@@ -2208,32 +2286,53 @@ enum HandshakeStepError {
     Tls(TlsError),
 }
 
-/// The video config to use, with its index: the one at `requested` if both its
-/// size and frame rate are known, otherwise the first one like that. An unknown
-/// frame rate is still better than no picture, an unknown size isn't: the head
-/// unit would get a stream of another size than it set up for.
+/// The video config to use, with its index: the one at `requested` if rustauto
+/// can send its codec and knows its size and frame rate, otherwise the first
+/// one like that. An unknown frame rate is still better than no picture, an
+/// unknown size isn't: the head unit would get a stream of another size than
+/// it set up for.
+///
+/// If rustauto can send none of the codecs, the config comes back with H.264,
+/// which every head unit is meant to decode.
 fn choose_video_config(
     configs: &[VideoConfigInfo],
     requested: usize,
+    h265: bool,
 ) -> Option<(u32, VideoConfigInfo)> {
     configs.get(requested)?;
     let size_known = |config: &VideoConfigInfo| config.resolution.dimensions().is_some();
     let all_known = |config: &VideoConfigInfo| size_known(config) && config.fps.as_u32().is_some();
+    let can_send = |config: &VideoConfigInfo| match config.codec {
+        VideoCodec::H264 => true,
+        VideoCodec::H265 => h265,
+        VideoCodec::Unknown(_) => false,
+    };
     // The requested one first, then the rest in the head unit's order.
-    let find = |known: &dyn Fn(&VideoConfigInfo) -> bool| {
+    let find = |suits: &dyn Fn(&VideoConfigInfo) -> bool| {
         std::iter::once(requested)
             .chain(0..configs.len())
-            .find_map(|index| Some((index, configs.get(index).filter(|c| known(c))?)))
+            .find_map(|index| Some((index, configs.get(index).filter(|c| suits(c))?)))
     };
-    let (index, config) = find(&all_known).or_else(|| find(&size_known))?;
+    let (index, config) = find(&|c| can_send(c) && all_known(c))
+        .or_else(|| find(&|c| can_send(c) && size_known(c)))
+        .or_else(|| find(&all_known))
+        .or_else(|| find(&size_known))?;
     if index != requested {
         tracing::warn!(
             requested,
             chosen = index,
-            "rustauto doesn't know video config {requested}'s size or frame rate; using config {index}"
+            "rustauto can't send video config {requested}, or doesn't know its size or frame rate; using config {index}"
         );
     }
-    Some((u32::try_from(index).ok()?, config.clone()))
+    let mut config = config.clone();
+    if !can_send(&config) {
+        tracing::warn!(
+            codec = ?config.codec,
+            "the head unit asks for a video codec rustauto can't send; sending H.264, which it may not show"
+        );
+        config.codec = VideoCodec::H264;
+    }
+    Some((u32::try_from(index).ok()?, config))
 }
 
 fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
@@ -2363,6 +2462,19 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
             id,
             kind,
             video_configs,
+            display_type: desc.av_channel.as_ref().and_then(|av| av.display_type),
+            audio_codec: desc
+                .av_channel
+                .as_ref()
+                .and_then(|av| u32::try_from(av.stream_type).ok())
+                .filter(|codec| {
+                    matches!(
+                        *codec,
+                        av::media_codec::AUDIO_PCM
+                            | av::media_codec::AUDIO_AAC_LC
+                            | av::media_codec::AUDIO_AAC_LC_ADTS
+                    )
+                }),
             touch_screen,
             touch_screens,
             keycodes: desc
@@ -2422,6 +2534,7 @@ fn parse_channel_descriptor(
                     margin_height: cfg.margin_height,
                     dpi: cfg.dpi,
                     additional_depth: cfg.additional_depth,
+                    codec: VideoCodec::from_wire(cfg.video_codec_type),
                 })
                 .collect();
             return (ChannelType::Video, video_configs);
@@ -2523,6 +2636,40 @@ mod tests {
     }
 
     #[test]
+    fn a_video_config_in_a_codec_rustauto_can_send_is_preferred() {
+        // MediaCodecType of each config, whether rustauto can send H.265, and
+        // the chosen index and codec.
+        type Case<'a> = (&'a [Option<u32>], bool, u32, VideoCodec);
+        let cases: [Case; 8] = [
+            (&[None, Some(7)], true, 0, VideoCodec::H264),
+            (&[Some(3), Some(7)], true, 0, VideoCodec::H264),
+            (&[Some(7), Some(7)], true, 0, VideoCodec::H265),
+            (&[Some(7), Some(3)], true, 0, VideoCodec::H265),
+            (&[Some(7), Some(3)], false, 1, VideoCodec::H264),
+            (&[Some(6), Some(7)], true, 1, VideoCodec::H265),
+            // Nothing it can send: H.264 all the same.
+            (&[Some(7), Some(7)], false, 0, VideoCodec::H264),
+            (&[Some(5)], true, 0, VideoCodec::H264),
+        ];
+        for (codecs, h265, index, codec) in cases {
+            let configs: Vec<VideoConfigInfo> = codecs
+                .iter()
+                .map(|&raw| VideoConfigInfo {
+                    resolution: VideoResolution::R1080p,
+                    fps: VideoFps::Fps60,
+                    margin_width: 0,
+                    margin_height: 0,
+                    dpi: 160,
+                    additional_depth: None,
+                    codec: VideoCodec::from_wire(raw),
+                })
+                .collect();
+            let chosen = choose_video_config(&configs, 0, h265).expect("a config");
+            assert_eq!((chosen.0, chosen.1.codec), (index, codec), "{codecs:?}");
+        }
+    }
+
+    #[test]
     fn a_video_config_with_unknown_numbers_is_passed_over() {
         let configs = |wire: &[(i32, i32)]| -> Vec<VideoConfigInfo> {
             wire.iter()
@@ -2533,6 +2680,7 @@ mod tests {
                     margin_height: 0,
                     dpi: 160,
                     additional_depth: None,
+                    codec: VideoCodec::H264,
                 })
                 .collect()
         };
@@ -2552,7 +2700,7 @@ mod tests {
         ];
         for (wire, requested, expected) in cases {
             let configs = configs(wire);
-            let chosen = choose_video_config(&configs, requested);
+            let chosen = choose_video_config(&configs, requested, true);
             assert_eq!(chosen.as_ref().map(|c| c.0), expected, "{wire:?}");
             if let Some((index, config)) = chosen {
                 let index = usize::try_from(index).expect("small");
@@ -2703,6 +2851,7 @@ mod tests {
                     margin_height: 0,
                     dpi: 160,
                     additional_depth: None,
+                    video_codec_type: None,
                 }],
                 ..Default::default()
             }),
@@ -2728,6 +2877,7 @@ mod tests {
                     margin_height: 0,
                     dpi: 160,
                     additional_depth: None,
+                    video_codec_type: None,
                 }],
                 ..Default::default()
             }),

@@ -534,8 +534,10 @@ class RustAutoService : Service() {
             marginWidth: Int,
             marginHeight: Int,
             dpi: Int,
+            h265: Boolean,
         ) {
-            session.encoder.onVideoStarted(width, height, fps, maxUnacked)
+            val codec = if (h265) VideoCodec.H265 else VideoCodec.H264
+            session.encoder.onVideoStarted(codec, width, height, fps, maxUnacked)
             val geometry = VideoGeometry.fromHeadUnit(width, height, marginWidth, marginHeight, dpi)
             val content = geometry.content
             val info = getString(

@@ -51,6 +51,7 @@ fn test_config() -> SessionConfig {
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
         keycodes: Vec::new(),
+        h265: true,
     }
 }
 

@@ -14,8 +14,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Hardware `MediaCodec` H.264 Baseline video source. Each frame is composed
- * from [layers] by a GL [Compositor] into the encoder's input [Surface],
+ * Hardware `MediaCodec` video source: H.264 Baseline, or H.265 Main for a head
+ * unit that asks for it. Each frame is composed from [layers] by a GL
+ * [Compositor] into the encoder's input [Surface],
  * paced before drawing: by [VideoPacer] to what the head unit has room for,
  * and by [FrameSchedule] to the rate and the changes in the picture that
  * [tuning] asks for.
@@ -36,6 +37,7 @@ class VideoEncoder(
     private val onEncoderError: (String) -> Unit,
 ) {
     private data class StartConfig(
+        val codec: VideoCodec,
         val width: Int,
         val height: Int,
         val fps: Int,
@@ -70,16 +72,16 @@ class VideoEncoder(
     ).apply { start() }
 
     /** Called on Rust event thread: schedules encoder creation on worker thread. */
-    fun onVideoStarted(width: Int, height: Int, fps: Int, maxUnacked: Int) {
+    fun onVideoStarted(codec: VideoCodec, width: Int, height: Int, fps: Int, maxUnacked: Int) {
         val safeWidth = width.coerceAtLeast(16)
         val safeHeight = height.coerceAtLeast(16)
         val safeFps = fps.coerceAtLeast(1)
         val safeMaxUnacked = maxUnacked.coerceAtLeast(1)
-        pendingStart.set(StartConfig(safeWidth, safeHeight, safeFps, safeMaxUnacked))
+        pendingStart.set(StartConfig(codec, safeWidth, safeHeight, safeFps, safeMaxUnacked))
         pacer.onVideoStarted(safeMaxUnacked, safeFps)
     }
 
-    /** Called on Rust event thread: requests an H.264 IDR sync frame. */
+    /** Called on Rust event thread: requests an IDR sync frame. */
     fun onKeyframeNeeded() {
         pendingSyncFrame.set(true)
         pacer.signalWake()
@@ -246,7 +248,7 @@ class VideoEncoder(
         var surface: Surface? = null
         var target: Compositor.Target? = null
         try {
-            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val encoder = MediaCodec.createEncoderByType(mimeType(config.codec))
             codec = encoder
 
             configureEncoder(encoder, config)
@@ -258,19 +260,19 @@ class VideoEncoder(
 
             val stopFlag = AtomicBoolean(false)
             val drainThread = Thread(
-                { runDrainLoop(encoder, stopFlag) },
+                { runDrainLoop(encoder, config.codec, stopFlag) },
                 "rustauto-video-drain",
             )
             drainThread.start()
 
             Log.i(
                 TAG,
-                "MediaCodec H.264 encoder started: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
+                "MediaCodec ${config.codec.label} encoder started: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
             )
             return ActiveCodec(encoder, inputSurface, glTarget, config, stopFlag, drainThread)
         } catch (err: Throwable) {
-            Log.e(TAG, "Failed to start MediaCodec H.264 encoder", err)
-            onEncoderError("Encoder start failed: ${err.message}")
+            Log.e(TAG, "Failed to start MediaCodec ${config.codec.label} encoder", err)
+            onEncoderError("${config.codec.label} encoder start failed: ${err.message}")
             try { target?.let { compositor.destroyTarget(it) } } catch (_: Throwable) {}
             try { surface?.release() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
@@ -279,13 +281,15 @@ class VideoEncoder(
     }
 
     private fun configureEncoder(encoder: MediaCodec, config: StartConfig) {
-        // Head units are only required to decode Baseline, so give that up
-        // last: first drop the level and latency hints, and only if the phone
-        // refuses Baseline altogether let it pick its own profile.
+        // H.264 head units are only required to decode Baseline, and H.265
+        // ones Main, so give that up last: first drop the level and latency
+        // hints, and only if the phone refuses the profile altogether let it
+        // pick its own.
+        val profile = if (config.codec == VideoCodec.H265) "Main" else "Baseline"
         val attempts = listOf(
-            "Baseline with level and latency" to
+            "$profile with level and latency" to
                 buildVideoFormat(config, includeProfile = true, includeLevel = true, includeLatency = true),
-            "Baseline without level or latency" to
+            "$profile without level or latency" to
                 buildVideoFormat(config, includeProfile = true, includeLevel = false, includeLatency = false),
             "the encoder's default profile" to
                 buildVideoFormat(config, includeProfile = false, includeLevel = false, includeLatency = false),
@@ -296,7 +300,7 @@ class VideoEncoder(
             try {
                 encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
                 if (index == attempts.lastIndex) {
-                    Log.w(TAG, "Encoder refused Baseline; using $name, which the car may not decode")
+                    Log.w(TAG, "Encoder refused $profile; using $name, which the car may not decode")
                 } else if (index > 0) {
                     Log.w(TAG, "Encoder configured with $name")
                 }
@@ -309,14 +313,20 @@ class VideoEncoder(
         throw lastError ?: IllegalStateException("MediaCodec configure failed")
     }
 
+    private fun mimeType(codec: VideoCodec): String = when (codec) {
+        VideoCodec.H264 -> MediaFormat.MIMETYPE_VIDEO_AVC
+        VideoCodec.H265 -> MediaFormat.MIMETYPE_VIDEO_HEVC
+    }
+
     private fun buildVideoFormat(
         config: StartConfig,
         includeProfile: Boolean,
         includeLevel: Boolean,
         includeLatency: Boolean,
     ): MediaFormat {
+        val h265 = config.codec == VideoCodec.H265
         return MediaFormat.createVideoFormat(
-            MediaFormat.MIMETYPE_VIDEO_AVC,
+            mimeType(config.codec),
             config.width,
             config.height,
         ).apply {
@@ -327,17 +337,28 @@ class VideoEncoder(
             setInteger(MediaFormat.KEY_BIT_RATE, chooseBitrate(config.width, config.height, config.fps))
             setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, KEY_I_FRAME_INTERVAL_SECS)
-            // Baseline has no B-frames; also set KEY_MAX_B_FRAMES = 0 explicitly (API 29+).
+            // Baseline has no B-frames, but Main does: rule them out for both (API 29+).
             setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             setInteger(MediaFormat.KEY_PRIORITY, 0)
             if (includeProfile) {
                 setInteger(
                     MediaFormat.KEY_PROFILE,
-                    MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline,
+                    if (h265) {
+                        MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
+                    } else {
+                        MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline
+                    },
                 )
             }
             if (includeLevel) {
-                setInteger(MediaFormat.KEY_LEVEL, chooseAvcLevel(config.width, config.height, config.fps))
+                setInteger(
+                    MediaFormat.KEY_LEVEL,
+                    if (h265) {
+                        chooseHevcLevel(config.width, config.height, config.fps)
+                    } else {
+                        chooseAvcLevel(config.width, config.height, config.fps)
+                    },
+                )
             }
             if (includeLatency && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 setInteger(MediaFormat.KEY_LATENCY, 1)
@@ -364,6 +385,24 @@ class VideoEncoder(
         }
     }
 
+    /**
+     * The lowest H.265 Main tier level that fits the stream. Levels are
+     * limited by luma samples per picture and per second (ITU-T H.265 Tables
+     * A.8 and A.9).
+     */
+    private fun chooseHevcLevel(width: Int, height: Int, fps: Int): Int {
+        val samples = ((width + 15) / 16 * 16).toLong() * ((height + 15) / 16 * 16).toLong()
+        val perSecond = samples * fps
+        return when {
+            samples <= 983_040 && perSecond <= 33_177_600 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel31 // 720p30
+            samples <= 2_228_224 && perSecond <= 66_846_720 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel4 // 1080p30
+            samples <= 2_228_224 && perSecond <= 133_693_440 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel41 // 1080p60
+            samples <= 8_912_896 && perSecond <= 267_386_880 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5 // 2160p30
+            samples <= 8_912_896 && perSecond <= 534_773_760 -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51 // 2160p60
+            else -> MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel52
+        }
+    }
+
     /** About 4 Mbit/s at 720p30, scaled with pixels per second and capped. */
     private fun chooseBitrate(width: Int, height: Int, fps: Int): Int {
         val perSecond = width.toLong() * height.toLong() * fps
@@ -378,13 +417,13 @@ class VideoEncoder(
         runCatching {
             codec.setParameters(params)
         }.onFailure { err ->
-            Log.w(TAG, "Failed to request H.264 sync frame", err)
+            Log.w(TAG, "Failed to request a sync frame", err)
         }
     }
 
-    private fun runDrainLoop(codec: MediaCodec, stopFlag: AtomicBoolean) {
+    private fun runDrainLoop(codec: MediaCodec, videoCodec: VideoCodec, stopFlag: AtomicBoolean) {
         val info = MediaCodec.BufferInfo()
-        // Last SPS/PPS from this encoder, re-sent in-band before each IDR that
+        // Last parameter sets (codec config) from this encoder, re-sent in-band before each IDR that
         // lacks them. The DHU needs the parameter sets in the stream with the
         // IDR; a separate codec-config message alone left it unable to decode.
         var lastCodecConfig: ByteArray? = null
@@ -480,7 +519,7 @@ class VideoEncoder(
                 }
                 val csd = lastCodecConfig
                 val rc = if (!isCodecConfig && isKeyFrame && csd != null &&
-                    H264.firstNalType(buffer, info.offset, info.size) != H264.NAL_TYPE_SPS
+                    !videoCodec.startsWithConfig(buffer, info.offset, info.size)
                 ) {
                     val merged = ByteBuffer.allocateDirect(csd.size + info.size)
                     merged.put(csd)
@@ -547,7 +586,7 @@ class VideoEncoder(
         try { active.codec.stop() } catch (_: Throwable) {}
         try { active.codec.release() } catch (_: Throwable) {}
         try { active.inputSurface.release() } catch (_: Throwable) {}
-        Log.i(TAG, "MediaCodec H.264 encoder released")
+        Log.i(TAG, "MediaCodec ${active.config.codec.label} encoder released")
     }
 
     companion object {

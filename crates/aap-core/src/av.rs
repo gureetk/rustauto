@@ -9,6 +9,7 @@
 //!   timestamp (e.g. SPS/PPS).
 //! - `0x8000`..=`0x8008`: `prost`-encoded protobuf messages from
 //!   [`aap_proto::wifi`].
+//! - `0x8009` and `0x800A` (UI config): protobuf kept as raw bytes.
 //!
 //! Pure encode/decode only; video protocol state lives in [`crate::video`].
 //! Decoding is total: truncated headers, short timestamp payloads, and
@@ -40,6 +41,10 @@ pub mod msg_id {
     pub const VIDEO_FOCUS_REQUEST: u16 = 0x8007;
     /// Head unit -> phone video focus state indication (`VideoFocusIndication`).
     pub const VIDEO_FOCUS_INDICATION: u16 = 0x8008;
+    /// Head unit -> phone: the margins and insets to draw with (`UiConfig`).
+    pub const UPDATE_UI_CONFIG_REQUEST: u16 = 0x8009;
+    /// Phone -> head unit: the `UiConfig` now in use, answering the request.
+    pub const UPDATE_UI_CONFIG_REPLY: u16 = 0x800a;
 }
 
 /// Media codec types (`MediaCodecType`) carried in field 1 of the AV channel
@@ -59,6 +64,8 @@ pub mod media_codec {
     pub const VIDEO_H264_BP: u32 = 3;
     /// AAC-LC audio in ADTS framing.
     pub const AUDIO_AAC_LC_ADTS: u32 = 4;
+    /// H.265 (HEVC) video.
+    pub const VIDEO_H265: u32 = 7;
 }
 
 /// `VideoFocusMode` 3: the head unit shows its own screen only for a moment
@@ -124,6 +131,10 @@ pub enum AvMessage {
     VideoFocusRequest(wifi::VideoFocusRequest),
     /// `VIDEO_FOCUS_INDICATION` (`0x8008`).
     VideoFocusIndication(wifi::VideoFocusIndication),
+    /// `UPDATE_UI_CONFIG_REQUEST` (`0x8009`), as raw protobuf.
+    UpdateUiConfigRequest(Bytes),
+    /// `UPDATE_UI_CONFIG_REPLY` (`0x800A`), as raw protobuf.
+    UpdateUiConfigReply(Bytes),
     /// Any unrecognized 16-bit AV message id and its raw trailing payload.
     Unknown {
         /// Raw 16-bit big-endian message id.
@@ -147,6 +158,8 @@ impl AvMessage {
             Self::MediaAck(_) => msg_id::AV_MEDIA_ACK_INDICATION,
             Self::VideoFocusRequest(_) => msg_id::VIDEO_FOCUS_REQUEST,
             Self::VideoFocusIndication(_) => msg_id::VIDEO_FOCUS_INDICATION,
+            Self::UpdateUiConfigRequest(_) => msg_id::UPDATE_UI_CONFIG_REQUEST,
+            Self::UpdateUiConfigReply(_) => msg_id::UPDATE_UI_CONFIG_REPLY,
             Self::Unknown { id, .. } => *id,
         }
     }
@@ -194,14 +207,21 @@ pub fn encode(msg: &AvMessage) -> Bytes {
         AvMessage::VideoFocusIndication(proto) => {
             encode_proto(msg_id::VIDEO_FOCUS_INDICATION, proto)
         }
-        AvMessage::Unknown { id, payload } => {
-            let cap = 2usize.saturating_add(payload.len());
-            let mut buf = BytesMut::with_capacity(cap);
-            buf.put_u16(*id);
-            buf.put_slice(payload);
-            buf.freeze()
+        AvMessage::UpdateUiConfigRequest(payload) => {
+            encode_raw(msg_id::UPDATE_UI_CONFIG_REQUEST, payload)
         }
+        AvMessage::UpdateUiConfigReply(payload) => {
+            encode_raw(msg_id::UPDATE_UI_CONFIG_REPLY, payload)
+        }
+        AvMessage::Unknown { id, payload } => encode_raw(*id, payload),
     }
+}
+
+fn encode_raw(id: u16, payload: &[u8]) -> Bytes {
+    let mut buf = BytesMut::with_capacity(2usize.saturating_add(payload.len()));
+    buf.put_u16(id);
+    buf.put_slice(payload);
+    buf.freeze()
 }
 
 /// Decodes a plaintext AV channel message payload (2-byte big-endian message id
@@ -258,6 +278,12 @@ pub fn decode(bytes: &[u8]) -> Result<AvMessage, SessionError> {
         msg_id::VIDEO_FOCUS_INDICATION => Ok(AvMessage::VideoFocusIndication(
             decode_proto_non_empty(id, body)?,
         )),
+        msg_id::UPDATE_UI_CONFIG_REQUEST => Ok(AvMessage::UpdateUiConfigRequest(
+            Bytes::copy_from_slice(body),
+        )),
+        msg_id::UPDATE_UI_CONFIG_REPLY => {
+            Ok(AvMessage::UpdateUiConfigReply(Bytes::copy_from_slice(body)))
+        }
         other => Ok(AvMessage::Unknown {
             id: other,
             payload: Bytes::copy_from_slice(body),

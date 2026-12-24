@@ -21,7 +21,7 @@ pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
 use aap_core::runner::run_session;
 use aap_core::session::{
     CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
-    VideoFps, VideoResolution,
+    VideoCodec, VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
@@ -272,6 +272,8 @@ pub struct VideoStart {
     pub margin_height: u32,
     /// Screen density in dots per inch.
     pub dpi: u32,
+    /// Whether the head unit set up for H.265 rather than H.264.
+    pub h265: bool,
 }
 
 /// Application callbacks invoked sequentially on one dedicated event thread.
@@ -316,6 +318,7 @@ pub trait HostEvents: Send + 'static {
 pub fn host_config() -> SessionConfig {
     SessionConfig {
         shutdown_timeout: HOST_SHUTDOWN_TIMEOUT,
+        h265: true,
         ..SessionConfig::default()
     }
 }
@@ -645,7 +648,8 @@ fn dispatch_session_event<E: HostEvents>(
                     resolution_wire = cfg.resolution.to_wire(),
                     fps_wire = cfg.fps.to_wire(),
                     "head unit video config {index}: {size} @ {fps} fps \
-                     (wire resolution {}, fps {}), margins {}x{}, {} dpi",
+                     {:?} (wire resolution {}, fps {}), margins {}x{}, {} dpi",
+                    cfg.codec,
                     cfg.resolution.to_wire(),
                     cfg.fps.to_wire(),
                     cfg.margin_width,
@@ -679,6 +683,7 @@ fn dispatch_session_event<E: HostEvents>(
                 margin_width: config.margin_width,
                 margin_height: config.margin_height,
                 dpi: config.dpi,
+                h265: config.codec == VideoCodec::H265,
             };
             tracing::info!(
                 width,
@@ -688,7 +693,8 @@ fn dispatch_session_event<E: HostEvents>(
                 margin_width = video.margin_width,
                 margin_height = video.margin_height,
                 dpi = video.dpi,
-                "video started: {width}x{height} @ {} fps (max_unacked={max_unacked}, margins {}x{}, {} dpi)",
+                "video started: {} {width}x{height} @ {} fps (max_unacked={max_unacked}, margins {}x{}, {} dpi)",
+                if video.h265 { "H.265" } else { "H.264" },
                 video.fps,
                 video.margin_width,
                 video.margin_height,

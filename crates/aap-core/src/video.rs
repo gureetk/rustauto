@@ -28,6 +28,7 @@ use crate::av::{self, AvMessage, FocusKind};
 use crate::error::SessionError;
 use crate::framing::MessageFlags;
 use crate::session::{CloseCause, SessionEvent, SessionOutput, SessionState, VideoConfigInfo};
+use crate::wire_fields::hex;
 use crate::writer::{OutgoingMessage, Priority};
 
 /// How long a restart leaves between stopping the stream and starting the next
@@ -177,7 +178,7 @@ impl VideoChannel {
         // Field 1 of SETUP_REQUEST is the media codec type, not the config
         // index (see `av::media_codec`). The config index goes in START.
         let setup_req = video.control_msg(&AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
-            config_index: av::media_codec::VIDEO_H264_BP,
+            config_index: video.config.codec.to_wire(),
         }));
         (video, vec![SessionOutput::Send(setup_req)])
     }
@@ -351,6 +352,9 @@ impl VideoChannel {
             AvMessage::SetupResponse(resp) => self.on_setup_response(resp, session_state),
             AvMessage::VideoFocusIndication(ind) => Ok(self.on_focus_indication(ind)),
             AvMessage::MediaAck(ack) => Ok(self.on_media_ack(ack)),
+            AvMessage::UpdateUiConfigRequest(config) => Ok(self.on_ui_config_request(config)),
+            // Only the phone sends these; nothing to act on.
+            AvMessage::UpdateUiConfigReply(_) => Ok(VideoStep::empty()),
             AvMessage::Unknown { id, .. } => {
                 tracing::warn!(
                     channel = self.channel,
@@ -606,6 +610,27 @@ impl VideoChannel {
         }
     }
 
+    /// Newer head units send the margins and insets to draw with once video
+    /// has focus, and expect the phone to confirm them. The ones from service
+    /// discovery stay in use; the log has the bytes in case they differ.
+    fn on_ui_config_request(&self, config: Bytes) -> VideoStep {
+        tracing::info!(
+            channel = self.channel,
+            "head unit UI config: {}; confirming it",
+            hex(&config)
+        );
+        if config.is_empty() || self.state == VideoState::Closed {
+            return VideoStep::empty();
+        }
+        VideoStep {
+            // Behind the START it belongs to.
+            outputs: vec![SessionOutput::Send(
+                self.media_msg(&AvMessage::UpdateUiConfigReply(config)),
+            )],
+            close: None,
+        }
+    }
+
     fn start_session(&mut self, cause: StartCause) -> Vec<SessionOutput> {
         let session_id = self.allocate_session_id();
         self.current_session_id = Some(session_id);
@@ -623,6 +648,7 @@ impl VideoChannel {
                     channel = self.channel,
                     session = session_id,
                     config = self.config_index,
+                    codec = ?self.config.codec,
                     max_unacked = self.max_unacked,
                     unrequested,
                     "video focus granted; starting video session {session_id}"
@@ -809,7 +835,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::session::{VideoFps, VideoResolution};
+    use crate::session::{VideoCodec, VideoFps, VideoResolution};
 
     fn sample_config() -> VideoConfigInfo {
         VideoConfigInfo {
@@ -819,6 +845,7 @@ mod tests {
             margin_height: 0,
             dpi: 160,
             additional_depth: None,
+            codec: VideoCodec::H264,
         }
     }
 
@@ -922,6 +949,43 @@ mod tests {
         ));
 
         (video, start.session)
+    }
+
+    #[test]
+    fn setup_names_the_codec_of_the_chosen_config() {
+        let config = VideoConfigInfo {
+            codec: VideoCodec::H265,
+            ..sample_config()
+        };
+        let (_, outputs) = VideoChannel::open(1, 0, config);
+        assert_eq!(
+            av::decode(&sends(&outputs).first().expect("setup").payload).expect("decode"),
+            AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 7 })
+        );
+    }
+
+    #[test]
+    fn a_ui_config_is_confirmed_behind_the_start() {
+        let (mut video, _) = setup_and_focus(2);
+        let config = [0x0a, 0x02, 0x20, 0x00];
+        let request = av::encode(&AvMessage::UpdateUiConfigRequest(Bytes::copy_from_slice(
+            &config,
+        )));
+        let step = video
+            .handle_message(&request, SessionState::Ready)
+            .expect("ui config");
+        assert!(step.close.is_none());
+        let sent = sends(&step.outputs);
+        assert_eq!(sent.len(), 1);
+        let reply = sent.first().expect("reply");
+        assert_eq!(reply.priority, Priority::Video);
+        assert_eq!(&reply.payload[..], &[0x80, 0x0a, 0x0a, 0x02, 0x20, 0x00]);
+
+        // Without a config there is nothing to confirm.
+        let step = video
+            .handle_message(&[0x80, 0x09], SessionState::Ready)
+            .expect("empty ui config");
+        assert!(step.outputs.is_empty());
     }
 
     /// The request for `focus_mode`, 1 being projected.

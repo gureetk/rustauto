@@ -411,6 +411,9 @@ message VideoConfig
     required uint32 margin_height = 4;
     required uint32 dpi = 5;
     optional uint32 additional_depth = 6;
+    // MediaCodecType: 3 or left out is H.264, 7 is H.265. Newer head units
+    // send it (field 10 in aa-proxy-rs and open-android-auto).
+    optional uint32 video_codec_type = 10;
 }
 
 message AVChannel
@@ -420,6 +423,8 @@ message AVChannel
     repeated AudioConfig audio_configs = 3;
     repeated VideoConfig video_configs = 4;
     optional bool available_while_in_call = 5;
+    // DisplayType: 0 main, 1 instrument cluster, 2 auxiliary.
+    optional uint32 display_type = 7;
 }
 
 message TouchConfig
