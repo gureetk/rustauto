@@ -271,7 +271,8 @@ impl HostEvents for JniEvents {
                         max_unacked: jint,
                         margin_width: jint,
                         margin_height: jint,
-                        dpi: jint
+                        dpi: jint,
+                        h265: jboolean
                     ) -> void
                 ),
                 &[
@@ -282,6 +283,7 @@ impl HostEvents for JniEvents {
                     JValue::Int(clamp_u32_to_jint(video.margin_width)),
                     JValue::Int(clamp_u32_to_jint(video.margin_height)),
                     JValue::Int(clamp_u32_to_jint(video.dpi)),
+                    JValue::Bool(video.h265),
                 ],
             )?;
             Ok(())

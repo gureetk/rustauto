@@ -413,6 +413,8 @@ pub fn run_desk_listener(
             shutdown_timeout: config.shutdown_timeout,
             // The wheel keys, so presses on the DHU (or a car) show in the log.
             keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
+            // Its video files are H.264.
+            h265: false,
         };
         let session = Session::new(
             session_cfg,

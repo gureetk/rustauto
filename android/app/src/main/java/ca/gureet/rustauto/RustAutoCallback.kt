@@ -38,7 +38,8 @@ interface RustAutoCallback {
     /**
      * Video focus was granted. [marginWidth] and [marginHeight] are the
      * pixels the head unit crops (half on each side); [dpi] is its screen
-     * density, or 0 if it didn't say.
+     * density, or 0 if it didn't say. [h265] is whether it set up for H.265
+     * rather than H.264.
      */
     fun onVideoStarted(
         width: Int,
@@ -48,6 +49,7 @@ interface RustAutoCallback {
         marginWidth: Int,
         marginHeight: Int,
         dpi: Int,
+        h265: Boolean,
     )
     fun onKeyframeNeeded()
     fun onVideoPaused()

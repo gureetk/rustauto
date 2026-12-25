@@ -58,7 +58,7 @@ object RustAuto {
     external fun nativeStartUsb(wheelKeys: Boolean, callback: RustAutoCallback): Long
 
     /**
-     * Copies one encoded H.264 access unit (or codec config) once out of a
+     * Copies one encoded H.264 or H.265 access unit (or codec config) once out of a
      * direct `MediaCodec` output `ByteBuffer` and queues it onto the session.
      *
      * @return `0` on success, non-zero if the session is closed or arguments are invalid.

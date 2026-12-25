@@ -19,8 +19,8 @@ is Rust; Android-specific work stays in a thin Kotlin shell.
 | --- | --- | --- |
 | `aap-proto` | Rust (`prost`) | AAP protobuf messages. |
 | `aap-core` | Rust | Framing, TLS 1.2 server, control messages, session state machine, single writer, USB accessory transport. Sans-I/O except `transport` and `writer`. |
-| `aap-jni` | Rust (`jni`) | Thin JNI surface: attach fd, import certs, submit H.264 access units, callbacks. |
-| `android/` | Kotlin | USB accessory handoff, foreground service, OpenGL compositor, `MediaCodec` H.264 encoder, `CarAppService` binding. |
+| `aap-jni` | Rust (`jni`) | Thin JNI surface: attach fd, import certs, submit H.264 or H.265 access units, callbacks. |
+| `android/` | Kotlin | USB accessory handoff, foreground service, OpenGL compositor, `MediaCodec` H.264 and H.265 encoder, `CarAppService` binding. |
 
 ## Data flow
 

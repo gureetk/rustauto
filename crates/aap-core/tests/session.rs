@@ -61,6 +61,7 @@ fn test_config() -> SessionConfig {
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
         keycodes: Vec::new(),
+        h265: true,
     }
 }
 
@@ -2017,11 +2018,13 @@ fn drive_unit_to_opening_channels(session: &mut Session, now: Instant, answered:
     assert_eq!(session.state(), SessionState::OpeningChannels);
 }
 
+/// Returns what the session answers to `discovery`.
 fn drive_unit_through_discovery(
     session: &mut Session,
     now: Instant,
     discovery: wifi::ServiceDiscoveryResponse,
-) {
+) -> Vec<SessionOutput> {
+    let mut last = Vec::new();
     let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
     for msg in [
         ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
@@ -2029,13 +2032,14 @@ fn drive_unit_through_discovery(
         }),
         ControlMessage::ServiceDiscoveryResponse(Box::new(discovery)),
     ] {
-        session
+        last = session
             .handle(
                 SessionInput::Message(incoming_msg(CONTROL_CHANNEL_ID, false, true, &msg)),
                 now,
             )
             .expect("startup message");
     }
+    last
 }
 
 fn open_channel(session: &mut Session, now: Instant, channel: u8) -> Vec<SessionOutput> {
@@ -3258,6 +3262,67 @@ fn open_video_with_resolutions(resolutions: &[i32]) -> (Session, Vec<SessionOutp
     drive_unit_through_discovery(&mut session, now, discovery);
     let outputs = open_channel(&mut session, now, CH_VIDEO);
     (session, outputs)
+}
+
+/// The codecs named in the SETUP_REQUESTs among `outputs`.
+fn setup_codecs(outputs: &[SessionOutput]) -> Vec<u32> {
+    sent_messages(outputs)
+        .iter()
+        .filter(|msg| !msg.flags.control)
+        .filter_map(|msg| match av::decode(&msg.payload) {
+            Ok(AvMessage::SetupRequest(setup)) => Some(setup.config_index),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A newer head unit names the codecs it takes and may have a second screen,
+/// for the instrument cluster.
+#[test]
+fn unit_channels_are_set_up_with_the_codecs_the_head_unit_names() {
+    const CH_CLUSTER: u8 = 40;
+    let now = Instant::now();
+    let mut session = Session::new(test_config(), test_backend(), new_shared_tls());
+    let mut discovery = realistic_service_discovery_response();
+    for channel in &mut discovery.channels {
+        let Some(av) = channel.av_channel.as_mut() else {
+            continue;
+        };
+        if av.video_configs.is_empty() {
+            av.stream_type = 2; // AAC
+        } else {
+            av.display_type = Some(0);
+            for config in &mut av.video_configs {
+                config.video_codec_type = Some(7); // H.265
+            }
+        }
+    }
+    let mut cluster = discovery
+        .channels
+        .iter()
+        .find(|channel| channel.channel_id == u32::from(CH_VIDEO))
+        .expect("a video channel")
+        .clone();
+    cluster.channel_id = u32::from(CH_CLUSTER);
+    cluster
+        .av_channel
+        .as_mut()
+        .expect("av channel")
+        .display_type = Some(1);
+    // First in the list, so that taking the first screen would be wrong.
+    discovery.channels.insert(0, cluster);
+
+    let outputs = drive_unit_through_discovery(&mut session, now, discovery);
+    assert!(
+        sent_messages(&outputs)
+            .iter()
+            .all(|msg| msg.channel != CH_CLUSTER),
+        "the cluster's screen stays with the car"
+    );
+    let audio = open_channel(&mut session, now, CH_AUDIO);
+    assert_eq!(setup_codecs(&audio), [2]);
+    let video = open_channel(&mut session, now, CH_VIDEO);
+    assert_eq!(setup_codecs(&video), [7]);
 }
 
 #[test]

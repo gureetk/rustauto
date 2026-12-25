@@ -181,6 +181,7 @@ fn test_host_config() -> SessionConfig {
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_millis(300),
         keycodes: Vec::new(),
+        h265: true,
     }
 }
 
@@ -265,6 +266,7 @@ fn desk_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires
             margin_width: 256,
             margin_height: 120,
             dpi: 160,
+            h265: false,
         })),
         "expected VideoStarted(1280x720@30, max_unacked=3, margins 256x120, 160 dpi); seen={seen:?}"
     );
