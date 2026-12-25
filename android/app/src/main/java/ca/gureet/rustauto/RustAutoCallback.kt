@@ -37,9 +37,9 @@ interface RustAutoCallback {
     fun onNightMode(night: Boolean)
     /**
      * Video focus was granted. [marginWidth] and [marginHeight] are the
-     * pixels the head unit crops (half on each side); [dpi] is its screen
-     * density, or 0 if it didn't say. [h265] is whether it set up for H.265
-     * rather than H.264.
+     * pixels the head unit crops, [marginLeft] of them on the left and
+     * [marginTop] at the top; [dpi] is its screen density, or 0 if it
+     * didn't say. [h265] is whether it set up for H.265 rather than H.264.
      */
     fun onVideoStarted(
         width: Int,
@@ -48,6 +48,8 @@ interface RustAutoCallback {
         maxUnacked: Int,
         marginWidth: Int,
         marginHeight: Int,
+        marginLeft: Int,
+        marginTop: Int,
         dpi: Int,
         h265: Boolean,
     )

@@ -609,6 +609,10 @@ pub struct VideoConfigInfo {
     pub margin_width: u32,
     /// Vertical margin in pixels.
     pub margin_height: u32,
+    /// How much of `margin_width` is left of the picture.
+    pub margin_left: u32,
+    /// How much of `margin_height` is above the picture.
+    pub margin_top: u32,
     /// Display density in DPI.
     pub dpi: u32,
     /// Optional additional color/pixel depth value.
@@ -2511,6 +2515,42 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
     }
 }
 
+/// The pixels of the stream a head unit doesn't show.
+#[derive(Debug, PartialEq, Eq)]
+struct Margins {
+    width: u32,
+    height: u32,
+    left: u32,
+    top: u32,
+}
+
+impl Margins {
+    /// Newer head units give each side its own margin. Older ones only give
+    /// totals, and show the middle of the stream.
+    fn from_config(config: &wifi::VideoConfig) -> Self {
+        let sides = config
+            .ui_config
+            .as_ref()
+            .and_then(|ui| ui.margins.as_ref())
+            .map(|m| (m.left(), m.right(), m.top(), m.bottom()))
+            .filter(|sides| *sides != (0, 0, 0, 0));
+        match sides {
+            Some((left, right, top, bottom)) => Self {
+                width: left.saturating_add(right),
+                height: top.saturating_add(bottom),
+                left,
+                top,
+            },
+            None => Self {
+                width: config.margin_width,
+                height: config.margin_height,
+                left: config.margin_width / 2,
+                top: config.margin_height / 2,
+            },
+        }
+    }
+}
+
 fn parse_channel_descriptor(
     desc: &wifi::ChannelDescriptor,
     raw_fields: &[u32],
@@ -2527,14 +2567,19 @@ fn parse_channel_descriptor(
             let video_configs = av
                 .video_configs
                 .iter()
-                .map(|cfg| VideoConfigInfo {
-                    resolution: VideoResolution::from_wire(cfg.video_resolution),
-                    fps: VideoFps::from_wire(cfg.video_fps),
-                    margin_width: cfg.margin_width,
-                    margin_height: cfg.margin_height,
-                    dpi: cfg.dpi,
-                    additional_depth: cfg.additional_depth,
-                    codec: VideoCodec::from_wire(cfg.video_codec_type),
+                .map(|cfg| {
+                    let margins = Margins::from_config(cfg);
+                    VideoConfigInfo {
+                        resolution: VideoResolution::from_wire(cfg.video_resolution),
+                        fps: VideoFps::from_wire(cfg.video_fps),
+                        margin_width: margins.width,
+                        margin_height: margins.height,
+                        margin_left: margins.left,
+                        margin_top: margins.top,
+                        dpi: cfg.dpi,
+                        additional_depth: cfg.additional_depth,
+                        codec: VideoCodec::from_wire(cfg.video_codec_type),
+                    }
                 })
                 .collect();
             return (ChannelType::Video, video_configs);
@@ -2636,6 +2681,65 @@ mod tests {
     }
 
     #[test]
+    fn margins_are_split_evenly_unless_the_head_unit_gives_each_side() {
+        let config = |sides: Option<[u32; 4]>| wifi::VideoConfig {
+            video_resolution: 3,
+            video_fps: 1,
+            margin_width: 640,
+            margin_height: 280,
+            dpi: 160,
+            additional_depth: None,
+            video_codec_type: None,
+            ui_config: sides.map(|[top, bottom, left, right]| wifi::UiConfig {
+                margins: Some(wifi::Insets {
+                    top: Some(top),
+                    bottom: Some(bottom),
+                    left: Some(left),
+                    right: Some(right),
+                }),
+            }),
+        };
+        let margins = |width, height, left, top| Margins {
+            width,
+            height,
+            left,
+            top,
+        };
+        let cases = [
+            (None, margins(640, 280, 320, 140)),
+            (Some([0; 4]), margins(640, 280, 320, 140)),
+            // The picture in the top left corner.
+            (Some([0, 280, 0, 640]), margins(640, 280, 0, 0)),
+            (Some([80, 200, 40, 600]), margins(640, 280, 40, 80)),
+            (Some([0, 0, u32::MAX, 1]), margins(u32::MAX, 0, u32::MAX, 0)),
+        ];
+        for (sides, expected) in cases {
+            assert_eq!(Margins::from_config(&config(sides)), expected, "{sides:?}");
+        }
+    }
+
+    #[test]
+    fn ui_config_margins_are_read_from_the_wire() {
+        use prost::Message as _;
+        // ui_config (11) { margins (1) { top 0, bottom 280, left 0, right 640 },
+        // and a field this crate doesn't read }.
+        let wire = [
+            0x5a, 0x0e, 0x0a, 0x0a, 0x08, 0x00, 0x10, 0x98, 0x02, 0x18, 0x00, 0x20, 0x80, 0x05,
+            0x20, 0x00,
+        ];
+        let config = wifi::VideoConfig::decode(&wire[..]).expect("decodes");
+        assert_eq!(
+            Margins::from_config(&config),
+            Margins {
+                width: 640,
+                height: 280,
+                left: 0,
+                top: 0,
+            }
+        );
+    }
+
+    #[test]
     fn a_video_config_in_a_codec_rustauto_can_send_is_preferred() {
         // MediaCodecType of each config, whether rustauto can send H.265, and
         // the chosen index and codec.
@@ -2659,6 +2763,8 @@ mod tests {
                     fps: VideoFps::Fps60,
                     margin_width: 0,
                     margin_height: 0,
+                    margin_left: 0,
+                    margin_top: 0,
                     dpi: 160,
                     additional_depth: None,
                     codec: VideoCodec::from_wire(raw),
@@ -2678,6 +2784,8 @@ mod tests {
                     fps: VideoFps::from_wire(fps),
                     margin_width: 0,
                     margin_height: 0,
+                    margin_left: 0,
+                    margin_top: 0,
                     dpi: 160,
                     additional_depth: None,
                     codec: VideoCodec::H264,
@@ -2852,6 +2960,7 @@ mod tests {
                     dpi: 160,
                     additional_depth: None,
                     video_codec_type: None,
+                    ui_config: None,
                 }],
                 ..Default::default()
             }),
@@ -2878,6 +2987,7 @@ mod tests {
                     dpi: 160,
                     additional_depth: None,
                     video_codec_type: None,
+                    ui_config: None,
                 }],
                 ..Default::default()
             }),

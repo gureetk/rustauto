@@ -265,6 +265,8 @@ fn desk_session_reaches_ready_streams_codec_config_and_frames_in_order_and_fires
             max_unacked,
             margin_width: 256,
             margin_height: 120,
+            margin_left: 128,
+            margin_top: 60,
             dpi: 160,
             h265: false,
         })),

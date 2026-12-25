@@ -354,6 +354,7 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                             dpi: 160,
                             additional_depth: Some(0),
                             video_codec_type: None,
+                            ui_config: None,
                         },
                         wifi::VideoConfig {
                             video_resolution: wifi::video_resolution::Enum::_1080p as i32,
@@ -363,6 +364,7 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                             dpi: 240,
                             additional_depth: None,
                             video_codec_type: None,
+                            ui_config: None,
                         },
                     ],
                     available_while_in_call: Some(true),
