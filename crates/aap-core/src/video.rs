@@ -843,6 +843,8 @@ mod tests {
             fps: VideoFps::Fps30,
             margin_width: 0,
             margin_height: 0,
+            margin_left: 0,
+            margin_top: 0,
             dpi: 160,
             additional_depth: None,
             codec: VideoCodec::H264,

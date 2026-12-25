@@ -190,6 +190,7 @@ fn service_discovery() -> wifi::ServiceDiscoveryResponse {
                 dpi: 160,
                 additional_depth: None,
                 video_codec_type: None,
+                ui_config: None,
             }],
             ..Default::default()
         }),

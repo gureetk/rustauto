@@ -374,6 +374,7 @@ mod tests {
                             dpi: 160,
                             additional_depth: Some(0),
                             video_codec_type: None,
+                            ui_config: None,
                         }],
                         available_while_in_call: Some(true),
                         display_type: None,

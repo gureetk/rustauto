@@ -253,7 +253,8 @@ impl IdentityStore {
 /// The negotiated video stream, passed to [`HostEvents::on_video_started`].
 ///
 /// `margin_width` and `margin_height` are the pixels of the stream the head
-/// unit does not show (half on each side). Content should be laid out in the
+/// unit does not show, `margin_left` of them left of the picture and
+/// `margin_top` above it. Content should be laid out in the
 /// inner `(width - margin_width) x (height - margin_height)` area. `dpi` is the
 /// head unit's screen density; `0` means the head unit didn't say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,6 +271,10 @@ pub struct VideoStart {
     pub margin_width: u32,
     /// Vertical pixels the head unit crops, in total.
     pub margin_height: u32,
+    /// Horizontal pixels it crops on the left.
+    pub margin_left: u32,
+    /// Vertical pixels it crops at the top.
+    pub margin_top: u32,
     /// Screen density in dots per inch.
     pub dpi: u32,
     /// Whether the head unit set up for H.265 rather than H.264.
@@ -648,12 +653,14 @@ fn dispatch_session_event<E: HostEvents>(
                     resolution_wire = cfg.resolution.to_wire(),
                     fps_wire = cfg.fps.to_wire(),
                     "head unit video config {index}: {size} @ {fps} fps \
-                     {:?} (wire resolution {}, fps {}), margins {}x{}, {} dpi",
+                     {:?} (wire resolution {}, fps {}), margins {}x{} from {},{}, {} dpi",
                     cfg.codec,
                     cfg.resolution.to_wire(),
                     cfg.fps.to_wire(),
                     cfg.margin_width,
                     cfg.margin_height,
+                    cfg.margin_left,
+                    cfg.margin_top,
                     cfg.dpi
                 );
             }
@@ -682,6 +689,8 @@ fn dispatch_session_event<E: HostEvents>(
                 max_unacked,
                 margin_width: config.margin_width,
                 margin_height: config.margin_height,
+                margin_left: config.margin_left,
+                margin_top: config.margin_top,
                 dpi: config.dpi,
                 h265: config.codec == VideoCodec::H265,
             };
@@ -693,11 +702,13 @@ fn dispatch_session_event<E: HostEvents>(
                 margin_width = video.margin_width,
                 margin_height = video.margin_height,
                 dpi = video.dpi,
-                "video started: {} {width}x{height} @ {} fps (max_unacked={max_unacked}, margins {}x{}, {} dpi)",
+                "video started: {} {width}x{height} @ {} fps (max_unacked={max_unacked}, margins {}x{} from {},{}, {} dpi)",
                 if video.h265 { "H.265" } else { "H.264" },
                 video.fps,
                 video.margin_width,
                 video.margin_height,
+                video.margin_left,
+                video.margin_top,
                 video.dpi
             );
             events.on_video_started(&video);

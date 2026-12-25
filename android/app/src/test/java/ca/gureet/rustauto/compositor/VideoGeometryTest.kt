@@ -24,6 +24,21 @@ class VideoGeometryTest {
     }
 
     @Test
+    fun marginsOnOneSideMoveTheContentToTheOther() {
+        val corner = VideoGeometry.fromHeadUnit(1920, 1080, 640, 280, 160, marginLeft = 0, marginTop = 0)
+        assertEquals(PixelRect(0, 0, 1280, 800), corner.content)
+        val offset = VideoGeometry.fromHeadUnit(1920, 1080, 640, 280, 160, marginLeft = 40, marginTop = 80)
+        assertEquals(PixelRect(40, 80, 1280, 800), offset.content)
+    }
+
+    @Test
+    fun contentStaysInsideTheFrame() {
+        val g = VideoGeometry.fromHeadUnit(800, 480, 100, 40, 160, marginLeft = 9999, marginTop = -5)
+        assertEquals(PixelRect(100, 0, 700, 440), g.content)
+        assertEquals(800, g.content.right)
+    }
+
+    @Test
     fun dpSizesFollowTheHeadUnitDensity() {
         val g = VideoGeometry.fromHeadUnit(1920, 1080, 0, 0, 240)
         assertEquals(1280, g.contentWidthDp)

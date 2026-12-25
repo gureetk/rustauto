@@ -503,7 +503,14 @@ pub fn format_video_config(cfg: &VideoConfigInfo) -> String {
         None => String::new(),
     };
     format!(
-        "resolution={:?} (raw={raw_res}{dims}), fps={:?} (raw={raw_fps}{fps_hz}), margins={}x{}, dpi={}, additional_depth={:?}",
-        cfg.resolution, cfg.fps, cfg.margin_width, cfg.margin_height, cfg.dpi, cfg.additional_depth
+        "resolution={:?} (raw={raw_res}{dims}), fps={:?} (raw={raw_fps}{fps_hz}), margins={}x{} from {},{}, dpi={}, additional_depth={:?}",
+        cfg.resolution,
+        cfg.fps,
+        cfg.margin_width,
+        cfg.margin_height,
+        cfg.margin_left,
+        cfg.margin_top,
+        cfg.dpi,
+        cfg.additional_depth
     )
 }

@@ -414,6 +414,23 @@ message VideoConfig
     // MediaCodecType: 3 or left out is H.264, 7 is H.265. Newer head units
     // send it (field 10 in aa-proxy-rs and open-android-auto).
     optional uint32 video_codec_type = 10;
+    optional UiConfig ui_config = 11;
+}
+
+// Pixels on each side (Insets in open-android-auto and AARE).
+message Insets
+{
+    optional uint32 top = 1;
+    optional uint32 bottom = 2;
+    optional uint32 left = 3;
+    optional uint32 right = 4;
+}
+
+// How newer head units describe the layout. Only the margins, the pixels they
+// don't show, are read.
+message UiConfig
+{
+    optional Insets margins = 1;
 }
 
 message AVChannel
