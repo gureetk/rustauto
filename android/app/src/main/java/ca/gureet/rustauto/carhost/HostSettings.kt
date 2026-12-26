@@ -203,8 +203,11 @@ object HostSettings {
         prefs(context).edit().putString(KEY_DRIVER_DISPLAY, choice.name).apply()
     }
 
-    /** Debugging: darken the edges of a map on the driver display, under the car's gauges. Applies at once. */
-    fun driverDisplayFade(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_FADE, true)
+    /**
+     * Debugging: darken the edges of a map on the driver display, under the
+     * car's gauges. Off, since a Volvo seems to fade them itself. Applies at once.
+     */
+    fun driverDisplayFade(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_FADE, false)
 
     fun saveDriverDisplayFade(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_DRIVER_FADE, on).apply()

@@ -265,7 +265,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   and layers. The map's `SurfaceTexture` belongs to the main `Compositor`, so
   that one draws the copy (`mirrorMap()`) into a surface the driver display's
   compositor shows as a layer (`MapMirror`). It fills the
-  driver display, faded at the edges under the car's gauges, with the main
+  driver display, with the main
   screen's zoom and panning. To keep it sharp, the app's surface grows to the
   driver display's size (`MapFrame`): the main screen shows the middle of it,
   and the visible and stable areas sent to the app stay inside that part, so
@@ -282,7 +282,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   which edges it draws its gauges over (`content_insets`, field 2 of the video
   config's `UiConfig`); the app is told to keep the vehicle inside them
   (`DriverMapLayout`). Two settings apply at once: darkening a map's edges
-  (on), and a pill with the time and distance left and the arrival
+  (off, since cars seem to do it themselves), and a pill with the time and distance left and the arrival
   (`ArrivalPillPainter`, off). rustauto draws no turn strip there: a Volvo
   draws its own from turn data on the navigation channel, which rustauto
   doesn't send yet. A
