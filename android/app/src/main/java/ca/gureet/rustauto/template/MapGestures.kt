@@ -10,6 +10,13 @@ import kotlin.math.min
  * the app's `SurfaceCallback` takes them.
  */
 sealed interface MapGesture {
+    /** The same gesture with its place on the map, if it has one, [dx] and [dy] pixels further on. */
+    fun movedBy(dx: Int, dy: Int): MapGesture = when (this) {
+        is Scroll, is Fling -> this
+        is Scale -> copy(focusX = focusX + dx, focusY = focusY + dy)
+        is Click -> copy(x = x + dx, y = y + dy)
+    }
+
     /**
      * The finger moved: previous minus current position, as Android's
      * `GestureDetector.onScroll()` gives it. A finger moving left gives a

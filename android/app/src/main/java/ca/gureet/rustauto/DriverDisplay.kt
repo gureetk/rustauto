@@ -8,6 +8,7 @@ import ca.gureet.rustauto.compositor.MapMirror
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.projection.DriverDisplayPainter
+import ca.gureet.rustauto.projection.EdgeFadePainter
 
 /** What became of the driver display in a session. */
 enum class DriverDisplayState {
@@ -49,6 +50,8 @@ class DriverDisplay(
     handle: SessionHandle,
     /** The main screen's layers, which the map is copied from. */
     private val mainLayers: LayerStack,
+    /** Told how big a map the copy needs, when it's about to be shown. */
+    private val onMapCopy: (width: Int, height: Int) -> Unit,
     private var choice: DriverDisplayChoice,
     onError: (String) -> Unit,
 ) {
@@ -69,6 +72,10 @@ class DriverDisplay(
         noMap = context.getString(R.string.driver_display_picture_no_map),
     )
     private var mirror: MapMirror? = null
+
+    /** Darkens the map's edges, over the map. */
+    private var fade: CanvasLayer? = null
+    private val fadePainter = EdgeFadePainter()
     private var showing = false
     private var layer: CanvasLayer? = null
     private var geometry: VideoGeometry? = null
@@ -88,11 +95,16 @@ class DriverDisplay(
             val created = CanvasLayer(content.width, content.height, content, painter)
             layer = created
             layers.add(created, LayerStack.Z_BASE)
+            val edges = CanvasLayer(content.width, content.height, content, fadePainter)
+            fade = edges
+            layers.add(edges, LayerStack.Z_STATUS)
         } else if (geometry != this.geometry) {
             existing.resize(content.width, content.height, content)
             painter.repaint()
+            fade?.resize(content.width, content.height, content)
+            fadePainter.repaint()
         }
-        if (mirror == null || geometry != this.geometry) replaceMirror(mapArea(content))
+        if (mirror == null || geometry != this.geometry) replaceMirror(content)
         this.geometry = geometry
         showing = true
         applyChoice()
@@ -115,9 +127,11 @@ class DriverDisplay(
     private fun applyChoice() {
         val map = choice == DriverDisplayChoice.MAP
         painter.map = map
+        fade?.visible = map
         mirror?.let {
             it.layer.visible = map
             it.wanted = map && showing
+            if (it.wanted) onMapCopy(it.width, it.height)
         }
     }
 
@@ -159,6 +173,10 @@ class DriverDisplay(
             layers.remove(it)
             it.release()
         }
+        fade?.let {
+            layers.remove(it)
+            it.release()
+        }
         mainLayers.mirror = null
         mirror?.let {
             layers.remove(it.layer)
@@ -166,23 +184,7 @@ class DriverDisplay(
         }
     }
 
-    companion object {
-        private const val TAG = "rustauto"
-
-        /**
-         * Where the map goes in [content]: the middle, between the car's own
-         * gauges. The sizes fit the area a Volvo says it keeps clear, 720x405
-         * of 1920x720; other cars are a guess.
-         */
-        fun mapArea(content: PixelRect): PixelRect {
-            val width = (content.width * 3 / 8).coerceAtLeast(1)
-            val height = (content.height * 9 / 16).coerceAtLeast(1)
-            return PixelRect(
-                content.left + (content.width - width) / 2,
-                content.top + (content.height - height) / 2,
-                width,
-                height,
-            )
-        }
+    private companion object {
+        const val TAG = "rustauto"
     }
 }

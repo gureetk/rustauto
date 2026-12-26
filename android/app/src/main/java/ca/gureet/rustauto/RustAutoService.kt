@@ -417,14 +417,14 @@ class RustAutoService : Service() {
         val driverDisplay = if (HostSettings.driverDisplay(this) == DriverDisplayChoice.OFF) {
             null
         } else {
-            createDriverDisplay(sessionId, handle, encoder.layers)
+            createDriverDisplay(sessionId, handle, encoder.layers, scene)
         }
         return ActiveSession(sessionId, handle, encoder, source, scene, callReturn, driverDisplay, usbConnection, waiting)
     }
 
-    private fun createDriverDisplay(sessionId: Long, handle: SessionHandle, mainLayers: LayerStack): DriverDisplay {
+    private fun createDriverDisplay(sessionId: Long, handle: SessionHandle, mainLayers: LayerStack, scene: Scene): DriverDisplay {
         Log.i(TAG, "Asking the car for its driver display")
-        return DriverDisplay(this, handle, mainLayers, HostSettings.driverDisplay(this)) { msg ->
+        return DriverDisplay(this, handle, mainLayers, scene::onMapCopy, HostSettings.driverDisplay(this)) { msg ->
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.setLastError(getString(R.string.driver_display_error, msg))

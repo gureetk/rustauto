@@ -264,8 +264,12 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   refusal never ends the session. `DriverDisplay` has its own `VideoEncoder`
   and layers. The map's `SurfaceTexture` belongs to the main `Compositor`, so
   that one draws the copy (`mirrorMap()`) into a surface the driver display's
-  compositor shows as a layer (`MapMirror`). It's a crop around the clear part
-  of the map, with the main screen's zoom and panning. It keeps going while
+  compositor shows as a layer (`MapMirror`). It fills the
+  driver display, faded at the edges under the car's gauges, with the main
+  screen's zoom and panning. To keep it sharp, the app's surface grows to the
+  driver display's size (`MapFrame`): the main screen shows the middle of it,
+  and the visible and stable areas sent to the app stay inside that part, so
+  the vehicle stays there. It keeps going while
   the car shows its own main screen, and goes blank when the app stops
   drawing. A failed copy is given up on without touching the main screen. A
   second setting claims navigation: a navigation focus request,

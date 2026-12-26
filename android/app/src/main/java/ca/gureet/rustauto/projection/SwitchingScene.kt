@@ -39,6 +39,7 @@ class SwitchingScene(
     private var video: Pair<VideoGeometry, Int>? = null
     private var touchScreen: Pair<Int, Int>? = null
     private var carNight: Boolean? = null
+    private var mapCopy: Pair<Int, Int>? = null
 
     private fun create(app: VideoSourceChoice.CarApp?) = CarAppScene(
         context,
@@ -70,6 +71,7 @@ class SwitchingScene(
             current = next
             touchScreen?.let { (w, h) -> next.onTouchScreen(w, h) }
             carNight?.let { next.onCarNight(it) }
+            mapCopy?.let { (w, h) -> next.onMapCopy(w, h) }
             video?.let { (geometry, fps) -> next.onVideoStarted(geometry, fps) }
         }
     }
@@ -95,6 +97,11 @@ class SwitchingScene(
     override fun onCarNight(night: Boolean) {
         carNight = night
         if (!switching) current.onCarNight(night)
+    }
+
+    override fun onMapCopy(width: Int, height: Int) {
+        mapCopy = width to height
+        if (!switching) current.onMapCopy(width, height)
     }
 
     override fun stop(onStopped: () -> Unit) {

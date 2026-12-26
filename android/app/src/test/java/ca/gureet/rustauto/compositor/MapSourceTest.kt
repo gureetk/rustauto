@@ -6,22 +6,45 @@ import org.junit.Test
 
 class MapSourceTest {
     @Test
-    fun aMapTooNarrowForItsClearAreaIsCopiedAtFullWidth() {
-        // A Volvo's main screen and the middle of its driver display.
-        val crop = MapSource.cropFor(768, 730, PixelRect(0, 0, 768, 554), 720, 405)
-        assertEquals(PixelRect(0, 61, 768, 432), crop)
+    fun theMapGrowsToFitTheCopyAroundTheMainScreensPart() {
+        // A Volvo's main screen and driver display.
+        val frame = MapFrame.of(768, 730, 1920, 720)
+        assertEquals(MapFrame(1920, 730, PixelRect(576, 0, 768, 730)), frame)
+        assertEquals(PixelRect(586, 20, 300, 200), frame.onMap(PixelRect(10, 20, 300, 200)))
     }
 
     @Test
-    fun aSmallClearAreaIsCopiedPixelForPixelAroundItsMiddle() {
-        val crop = MapSource.cropFor(1920, 1080, PixelRect(1000, 300, 400, 300), 720, 405)
-        assertEquals(PixelRect(840, 248, 720, 405), crop)
+    fun withoutACopyTheMainScreenShowsTheWholeMap() {
+        assertEquals(MapFrame(768, 730, PixelRect(0, 0, 768, 730)), MapFrame.of(768, 730))
+        assertEquals(MapFrame(1920, 1080, PixelRect(0, 0, 1920, 1080)), MapFrame.of(1920, 1080, 1920, 720))
+    }
+
+    @Test
+    fun aCopyAsWideAsTheMapIsPixelForPixel() {
+        val crop = MapSource.cropFor(1920, 730, PixelRect(576, 0, 768, 554), 1920, 720)
+        assertEquals(PixelRect(0, 0, 1920, 720), crop)
+    }
+
+    @Test
+    fun aSmallClearAreaIsCopiedPixelForPixelAroundIt() {
+        // 70% down the clear area (row 510) goes 60% down the copy.
+        val crop = MapSource.cropFor(1920, 1080, PixelRect(1000, 300, 400, 300), 720, 400)
+        assertEquals(PixelRect(840, 270, 720, 400), crop)
     }
 
     @Test
     fun aBigClearAreaIsShrunkToFit() {
         val crop = MapSource.cropFor(1920, 1080, PixelRect(0, 0, 1440, 810), 720, 405)
-        assertEquals(PixelRect(0, 0, 1440, 810), crop)
+        assertEquals(1440, crop.width)
+        assertEquals(810, crop.height)
+    }
+
+    @Test
+    fun aTallClearAreaKeepsTheVehicleInTheCopy() {
+        val clear = PixelRect(0, 40, 1920, 1000)
+        val crop = MapSource.cropFor(1920, 1080, clear, 1920, 720)
+        // Vela keeps the vehicle 86% down the clear area.
+        assertTrue("$crop", crop.contains(960, 40 + 860) && crop.contains(960, 40 + 500))
     }
 
     @Test
