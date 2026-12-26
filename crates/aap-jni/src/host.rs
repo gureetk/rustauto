@@ -588,6 +588,19 @@ impl SessionHost {
         self.send(SessionInput::RestartVideo)
     }
 
+    /// Restarts the video stream because the phone's encoder failed. Ignored
+    /// unless it's streaming, so it never takes the screen from the head
+    /// unit. [`HostEvents::on_video_started`] follows about half a second
+    /// later. Non-blocking.
+    pub fn recover_video(&self) -> Result<(), HostError> {
+        self.send(SessionInput::RecoverVideo)
+    }
+
+    /// [`Self::recover_video`] for the driver display.
+    pub fn recover_driver_display(&self) -> Result<(), HostError> {
+        self.send(SessionInput::RecoverDriverDisplay)
+    }
+
     fn send(&self, input: SessionInput) -> Result<(), HostError> {
         self.events
             .command(input)

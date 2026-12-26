@@ -256,6 +256,15 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   encoder and a keyframe. It also asks for projected focus, in case the head
   unit is showing something else. The connection, the car app and the other
   channels carry on.
+- Failed frames: a layer that can't be drawn is left out of the frame and tried
+  again on the next one (`LayerGuard`). When a whole frame or the phone's
+  encoder fails, on either screen, `nativeRecoverVideo()` restarts that stream
+  the way Restart picture does: at once, then after 1, 2, 4 and 8 seconds
+  (`PictureRecovery`). After that the phone app says that it gave up. Ten
+  seconds without a failure, or a start for another reason, begin the count
+  again. This restart never asks for the screen, so it can't interrupt a backup
+  camera; while the car shows its own screen, the stream waits for the car to
+  give the screen back.
 - Driver display: newer head units offer the screen behind the steering wheel
   as a second video channel (`display_type` 1). **Test drive settings** can
   send a test picture or a map there (off by default, from the next

@@ -18,7 +18,8 @@
 //!    phone back.
 //! 5. Restarting the stream on request ([`VideoChannel::restart`]): it stops,
 //!    and [`RESTART_GAP`] later starts again with a new session id, without
-//!    giving up video focus.
+//!    giving up video focus. [`VideoChannel::recover`] does the same when the
+//!    phone's encoder failed.
 //! 6. Asking for focus back while the head unit shows its own screen
 //!    ([`VideoChannel::projected_focus_request`]).
 
@@ -52,7 +53,7 @@ pub enum VideoState {
     Focused,
     /// Focus lost; paused until a subsequent `VIDEO_FOCUS_INDICATION(FOCUSED)`.
     Unfocused,
-    /// Stopped by [`VideoChannel::restart`] while focused; the next
+    /// Stopped by [`VideoChannel::restart`] or [`VideoChannel::recover`] while focused; the next
     /// [`VideoChannel::tick`] at or after `start_at` starts a new stream.
     Restarting {
         /// When the new stream may start.
@@ -348,6 +349,19 @@ impl VideoChannel {
     /// Returns no outputs (and does nothing) unless this channel is focused,
     /// so asking again during the gap is ignored.
     pub fn restart(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let mut outputs = self.recover(now);
+        if !outputs.is_empty() {
+            outputs.push(SessionOutput::Send(
+                self.media_msg(&Self::projected_focus()),
+            ));
+        }
+        outputs
+    }
+
+    /// [`Self::restart`] without the request for focus, for a restart nobody
+    /// pressed a button for: the head unit may be showing its backup camera
+    /// while it still counts rustauto as focused.
+    pub fn recover(&mut self, now: Instant) -> Vec<SessionOutput> {
         if self.state != VideoState::Focused {
             return Vec::new();
         }
@@ -364,7 +378,6 @@ impl VideoChannel {
         self.forget_in_flight();
         let mut outputs = vec![
             SessionOutput::Send(self.stop_msg()),
-            SessionOutput::Send(self.media_msg(&Self::projected_focus())),
             SessionOutput::Event(SessionEvent::VideoPaused),
         ];
         self.emit_window_if_changed(&mut outputs);
@@ -1852,6 +1865,31 @@ mod tests {
         video.mark_closed();
         assert!(video.restart(t0).is_empty());
         assert!(video.tick(t0 + RESTART_GAP).is_empty());
+    }
+
+    #[test]
+    fn recovering_restarts_the_stream_without_asking_for_the_screen() {
+        let t0 = Instant::now();
+        let (mut video, session1) = setup_and_focus(2);
+        let out = video.recover(t0);
+        assert_eq!(
+            decoded_sends(&out),
+            vec![AvMessage::StopIndication(wifi::AvChannelStopIndication {})]
+        );
+        assert!(video.recover(t0).is_empty(), "already restarting");
+        let out = video.tick(t0 + RESTART_GAP);
+        assert!(matches!(
+            decoded_sends(&out).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+        assert!(video.current_session_id() > Some(session1));
+
+        // The head unit is showing its own screen, such as a camera.
+        video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("native");
+        assert!(video.recover(t0).is_empty());
+        assert_eq!(video.state(), VideoState::Unfocused);
     }
 
     #[test]
