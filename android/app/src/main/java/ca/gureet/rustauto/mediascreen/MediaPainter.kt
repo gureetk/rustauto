@@ -55,11 +55,11 @@ data class MediaFrame(
  * art, the Now Playing view, messages and the keyboard. Browsing is on the
  * theme's surface, day or night; Now Playing sits on the track's blurred,
  * dimmed art like the dashboard's music widgets, with white words and the
- * accent Play/Pause.
+ * accent Play/Pause. With [fullScreen] it fills its area, edge to edge.
  *
  * Painted on the compositor's GL thread, only when the frame changes.
  */
-class MediaPainter : CanvasLayer.Painter {
+class MediaPainter(private val fullScreen: Boolean = false) : CanvasLayer.Painter {
     private val frame = AtomicReference<MediaFrame?>(null)
     private val painted = AtomicReference<MediaFrame?>(null)
 
@@ -102,17 +102,12 @@ class MediaPainter : CanvasLayer.Painter {
      * Opening fades the screen in and slides it up (or grows it out of the
      * launcher tile that opened it); closing fades it out and down with the
      * last frame still in the buffer. Both move the whole layer on the GPU,
-     * so nothing is repainted for them. GL thread, except [openFrom].
+     * so nothing is repainted for them.
      */
-    private val cardMotion = CardMotion(CardMotion.Style.SLIDE)
+    val cardMotion = CardMotion(CardMotion.Style.SLIDE, fullScreen)
 
     /** The layout last painted, for the size of the slide once the frame is gone. */
     private var lastLayout: MediaLayout? = null
-
-    /** The next time the screen opens, it grows out of [tile] (a launcher tile's icon). Main thread, before [show]. */
-    fun openFrom(tile: PixelRect?) {
-        cardMotion.openFrom(tile)
-    }
 
     private fun sync(nowMs: Long) {
         cardMotion.sync(frame.get() != null, nowMs)
@@ -154,13 +149,13 @@ class MediaPainter : CanvasLayer.Painter {
     private fun paintFrame(canvas: Canvas, f: MediaFrame) {
         val l = f.layout
         val card = l.area.toRectF()
-        val corner = l.px(CORNER_DP)
+        val corner = if (fullScreen) 0f else l.px(CORNER_DP)
         val unit = l.px(1f)
         val playing = f.model.playback
         if (l.playback != null && playing != null) {
             // Now Playing on the track's blurred art, as the music widgets.
             c = Ink.MUSIC
-            cards.shadow(canvas, card, corner, f.theme, unit)
+            if (!fullScreen) cards.shadow(canvas, card, corner, f.theme, unit)
             backdrop.draw(canvas, art(playing.art), card, corner)
         } else {
             c = Ink.of(f.theme)

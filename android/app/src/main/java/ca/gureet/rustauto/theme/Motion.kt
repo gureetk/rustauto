@@ -89,6 +89,14 @@ object Motion {
     const val ZOOM_MS = 350L
 
     /**
+     * A full-screen app growing out of its place or going back into it, and
+     * the rail docking with it. Both ways take [STANDARD], so that one is the
+     * other in reverse. The app is solid from [FULL_SCREEN_SOLID_AT] of the way.
+     */
+    const val FULL_SCREEN_MS = 450L
+    const val FULL_SCREEN_SOLID_AT = 0.25f
+
+    /**
      * The launcher's tiles coming in one after another as it opens: each
      * rises [APPEAR_SLIDE_DP] and fades in over [CASCADE_MS], starting
      * [CASCADE_STEP_MS] after the one before, and the last no more than
@@ -200,8 +208,7 @@ class PressMotion<T : Any> {
 /**
  * Something that fades and slides in when it's shown and out when it's
  * hidden: [value] goes from 0 (gone) to 1 (in place), eased in with
- * [Motion.EMPHASIZED_DECELERATE] over [enterMs] and out with
- * [Motion.EMPHASIZED_ACCELERATE] over [exitMs]. Turning around midway starts
+ * [enterCurve] over [enterMs] and out with [exitCurve] over [exitMs]. Turning around midway starts
  * from where it is, so it never jumps. With [Motion.reduced] both are a
  * [Motion.REDUCED_MS] fade and nothing slides.
  *
@@ -211,6 +218,8 @@ class PressMotion<T : Any> {
 class Appearance(
     private val enterMs: Long = Motion.ENTER_MS,
     private val exitMs: Long = Motion.EXIT_MS,
+    private val enterCurve: CubicBezier = Motion.EMPHASIZED_DECELERATE,
+    private val exitCurve: CubicBezier = Motion.EMPHASIZED_ACCELERATE,
     shown: Boolean = false,
 ) {
     private var from = if (shown) 1f else 0f
@@ -247,14 +256,19 @@ class Appearance(
         if (t >= 1f) return to
         val curve = when {
             Motion.reduced -> Motion.STANDARD
-            to == 1f -> Motion.EMPHASIZED_DECELERATE
-            else -> Motion.EMPHASIZED_ACCELERATE
+            to == 1f -> enterCurve
+            else -> exitCurve
         }
         return from + (to - from) * curve.at(t)
     }
 
     /** Still moving at [nowMs]. */
     fun running(nowMs: Long): Boolean = durationMs > 0L && nowMs < startMs + durationMs
+
+    companion object {
+        /** For a full-screen app, and what moves with it. */
+        fun fullScreen() = Appearance(Motion.FULL_SCREEN_MS, Motion.FULL_SCREEN_MS, Motion.STANDARD, Motion.STANDARD)
+    }
 
     /** How far to slide it at [nowMs], in dp: [Motion.ENTER_SLIDE_DP] coming in, [Motion.EXIT_SLIDE_DP] going out, 0 when reduced. */
     fun slideDp(nowMs: Long): Float {

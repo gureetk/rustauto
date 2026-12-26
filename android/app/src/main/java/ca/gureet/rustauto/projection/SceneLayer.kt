@@ -38,6 +38,11 @@ class SceneLayer(private val painter: CanvasLayer.Painter, private val z: Int, v
         layer?.let { layers.remove(it) }
     }
 
+    /** Puts it on top of the layers at the same height. */
+    fun raise(layers: LayerStack) {
+        layer?.let { layers.raise(it) }
+    }
+
     /** Frees the surface. Any thread. */
     fun release() {
         layer?.release()

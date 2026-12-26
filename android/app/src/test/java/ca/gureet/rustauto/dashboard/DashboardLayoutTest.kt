@@ -37,6 +37,36 @@ class DashboardLayoutTest {
         a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 
     @Test
+    fun aDockedRailLeavesTheAppTheRestOfTheScreen() {
+        for (l in listOf(layout(), layout(width = 800, height = 1000))) {
+            val docked = l.docked()
+            // Along the whole edge it was near, and as thick as before.
+            val bar = if (l.portrait) PixelRect(0, 928, 800, 72) else PixelRect(0, 0, 72, 480)
+            assertEquals(bar, docked.rail)
+            assertEquals(if (l.portrait) PixelRect(0, 0, 800, 928) else PixelRect(72, 0, 728, 480), l.appArea(fullScreen = true))
+            // Its buttons only move across it.
+            assertEquals(controls(l), controls(docked))
+            l.railButtons.zip(docked.railButtons).forEach { (from, to) ->
+                assertInside(docked.rail, to.rect)
+                if (l.portrait) assertEquals(from.rect.left, to.rect.left) else assertEquals(from.rect.top, to.rect.top)
+            }
+            assertInside(docked.rail, docked.clock)
+            // The map app keeps what it was told, so its map doesn't move.
+            assertEquals(l.map, docked.map)
+            assertEquals(l.clear, docked.clear)
+        }
+    }
+
+    @Test
+    fun theRailDocksFromWhereItFloats() {
+        val l = layout(width = 800, height = 1000)
+        assertEquals(l, l.docked(0f))
+        assertEquals(PixelRect(6, 922, 788, 72), l.docked(0.5f).rail)
+        // Floating apps stay a margin away from it and the edges.
+        assertEquals(PixelRect(12, 12, 776, 892), l.appArea(fullScreen = false))
+    }
+
+    @Test
     fun dhuSplitScreenMatchesTheDesign() {
         val l = layout()
         assertFalse(l.portrait)

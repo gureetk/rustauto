@@ -57,6 +57,7 @@ import ca.gureet.rustauto.template.TemplateController
 import ca.gureet.rustauto.template.TemplatePainter
 import ca.gureet.rustauto.theme.AppDetails
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.CardMotion
 import ca.gureet.rustauto.theme.Motion
 import kotlin.math.roundToInt
 
@@ -191,6 +192,11 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
  * left out of the app's visible area while it's open; the banner's isn't,
  * so the map doesn't shift for a few seconds' banner.
  *
+ * With the full screen apps setting on, those screens and the message panel
+ * cover the whole map instead, and the rail docks to the screen's edge while
+ * one is open. The app underneath isn't told: its map keeps running, and a
+ * copy of it on the driver display doesn't move.
+ *
  * A touch belongs to whatever the finger lands on first: rustauto's rail,
  * then a message banner or panel, then the media screen while it's open;
  * otherwise rustauto's player and cards, then the app's screen, then the
@@ -214,6 +220,8 @@ class CarAppScene(
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     private val apps = AppDetails(context)
+    /** Apps other than the map fill the screen instead of floating over it. */
+    private val fullScreenApps = HostSettings.fullScreenApps(context)
     private val statusPainter = StatusCardPainter()
     private val dashboardPainter = DashboardPainter()
     private val templatePainter = TemplatePainter()
@@ -225,11 +233,11 @@ class CarAppScene(
         rules = ButtonRules.of(app?.component?.packageName),
     )
     private val installedApps = InstalledApps(context) { onAppsChanged() }
-    private val mediaPainter = MediaPainter()
+    private val mediaPainter = MediaPainter(fullScreenApps)
     private val mediaScreen = MediaScreen(context, mediaPainter, installedApps)
-    private val launcherPainter = LauncherPainter()
+    private val launcherPainter = LauncherPainter(fullScreenApps)
     private val launcher = AppLauncher(context, launcherPainter, installedApps, apps) { entry, icon -> main.post { if (!stopped) launch(entry, icon) } }
-    private val phonePainter = PhonePainter()
+    private val phonePainter = PhonePainter(fullScreenApps)
     private val phoneScreen = PhoneScreen(
         context,
         phonePainter,
@@ -240,7 +248,7 @@ class CarAppScene(
     /** The phone screen opened by itself for a call over the media screen, which comes back when the call ends. */
     private var resumeMediaAfterCall = false
     private val bannerPainter = MessagePainter(MessagePainter.Part.BANNER)
-    private val panelPainter = MessagePainter(MessagePainter.Part.PANEL)
+    private val panelPainter = MessagePainter(MessagePainter.Part.PANEL, fullScreenApps)
     private val messages = MessageScreen(
         context,
         apps,
@@ -249,13 +257,8 @@ class CarAppScene(
             panelPainter.show(frame)
         },
         onChanged = { relayoutNeeded -> if (!stopped) if (relayoutNeeded) relayout() else render() },
-        onOpening = {
-            // The panel cuts off fingers on the map and the app's screen, and replaces the media screen.
-            cutOffMap()
-            closeMediaScreen()
-            closeLauncher()
-            closePhoneScreen()
-        },
+        onOpening = { onMessagesOpening() },
+        fullScreen = fullScreenApps,
     )
     /** The message panel's area as the app was last told it's covered, and the one it will be told next. */
     private var mapPanel: PixelRect? = null
@@ -311,7 +314,7 @@ class CarAppScene(
     private val phoneLayer = SceneLayer(phonePainter, LayerStack.Z_MEDIA, visible = false)
     private val dashboardLayer = SceneLayer(dashboardPainter, LayerStack.Z_DASHBOARD)
     // Their painters show them while there's something to show (and while it goes out).
-    private val panelLayer = SceneLayer(panelPainter, LayerStack.Z_MESSAGES, visible = false)
+    private val panelLayer = SceneLayer(panelPainter, if (fullScreenApps) LayerStack.Z_MEDIA else LayerStack.Z_MESSAGES, visible = false)
     private val bannerLayer = SceneLayer(bannerPainter, LayerStack.Z_MESSAGES, visible = false)
 
     /**
@@ -334,6 +337,17 @@ class CarAppScene(
     /** The screens that open over everything but the rail; one is open at a time. */
     private val cards: List<SceneCard> = listOf(phoneScreen, mediaScreen, launcher)
     private val openCard: SceneCard? get() = cards.firstOrNull { it.isOpen }
+
+    /** An app fills the screen, and the rail is docked. */
+    private val docked: Boolean get() = fullScreenApps && (openCard != null || messages.isOpen)
+
+    /** How the full-screen apps come and go ([comeForward]). */
+    private val cardMotions = listOfNotNull(
+        mediaPainter.cardMotion,
+        phonePainter.cardMotion,
+        launcherPainter.cardMotion,
+        panelPainter.cardMotion,
+    )
 
     /** Every screen, in the order they're drawn and stopped. */
     private val screens: List<SceneScreen> = listOf(templates, mediaScreen, launcher, phoneScreen, messages)
@@ -552,7 +566,7 @@ class CarAppScene(
 
     override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray, timeMs: Long) {
         if (stopped) return
-        val current = layout ?: return
+        val current = layout?.let { if (docked) it.docked() else it } ?: return
         val rawX = pointers.getOrNull(1) ?: return
         val rawY = pointers.getOrNull(2) ?: return
         if (action == TouchMapping.ACTION_PRESS) {
@@ -702,11 +716,12 @@ class CarAppScene(
             Control.APPS -> if (launcher.isOpen) closeLauncher() else openLauncher()
             Control.OPEN_PLAYER -> openMediaScreen()
             Control.END_NAVIGATION -> templates.endNavigation()
-            Control.TOGGLE -> if (openCard != null) {
+            Control.TOGGLE -> if (openCard != null || docked) {
                 closeLauncher()
                 // Its icon is split screen while the music screen fills the car screen.
                 closeMediaScreen()
                 closePhoneScreen()
+                if (fullScreenApps) messages.close()
                 setMode(DashboardMode.SPLIT)
             } else {
                 setMode(if (mode == DashboardMode.FULL) DashboardMode.SPLIT else DashboardMode.FULL)
@@ -722,8 +737,9 @@ class CarAppScene(
 
     /** Shows a media app full screen: the one playing, else the last one, else the app switcher. */
     private fun openMediaScreen(pkg: String? = nowPlaying?.packageName) {
+        if (mediaScreen.isOpen) return closeLauncher()
+        comeForward(mediaLayer, mediaPainter.cardMotion)
         closeLauncher()
-        if (mediaScreen.isOpen) return
         // Fingers on the map, the app's screen or the player are cut off by the media screen.
         cutOffMap()
         messages.close()
@@ -748,6 +764,7 @@ class CarAppScene(
     private fun openLauncher() {
         if (launcher.isOpen) return
         cutOffMap()
+        comeForward(launcherLayer, launcherPainter.cardMotion)
         messages.close()
         closeMediaScreen()
         closePhoneScreen()
@@ -782,7 +799,7 @@ class CarAppScene(
             is LauncherEntry.MediaApp -> {
                 HostSettings.saveMediaApp(context, entry.packageName)
                 closeLauncher(forApp = true)
-                mediaPainter.openFrom(icon)
+                mediaPainter.cardMotion.openFrom(icon)
                 openMediaScreen(entry.packageName)
             }
             is LauncherEntry.Phone -> {
@@ -842,12 +859,29 @@ class CarAppScene(
     private fun showPhoneLayer(open: Boolean) {
         if (open) {
             cutOffMap()
+            comeForward(phoneLayer, phonePainter.cardMotion)
             messages.close()
             closeMediaScreen()
             closeLauncher()
         }
         phoneLayer.visible = open
         relayout()
+    }
+
+    /** The message panel cuts off fingers on the map and the app's screen, and replaces the open card. */
+    private fun onMessagesOpening() {
+        cutOffMap()
+        comeForward(panelLayer, panelPainter.cardMotion)
+        closeMediaScreen()
+        closeLauncher()
+        closePhoneScreen()
+    }
+
+    /** Full screen apps: [layer]'s app is about to open. It grows over the one open now, which stays until it's covered. */
+    private fun comeForward(layer: SceneLayer, motion: CardMotion?) {
+        if (!fullScreenApps) return
+        layer.raise(layers)
+        cardMotions.forEach { if (it !== motion) it.leaveForApp() }
     }
 
     private fun setMode(next: DashboardMode) {
@@ -896,7 +930,7 @@ class CarAppScene(
             // The mini player would cover the app's lists and keyboard.
             hasMedia = nowPlaying != null && !templates.coversMap,
         )
-        val next = messages.place(base, playerPosition, mediaArea = if (openCard != null) mediaArea(base) else null)
+        val next = messages.place(base, playerPosition, mediaArea = if (openCard != null) base.appArea(fullScreenApps) else null)
         if (next != layout) {
             // Buttons may have moved under the finger.
             touch.cancel()
@@ -904,7 +938,9 @@ class CarAppScene(
             statusPainter.setArea(next.map)
         }
         mapGestures.density = next.density
-        cards.forEach { it.place(mediaArea(next), next.density, next.uiScale) }
+        val appArea = next.appArea(fullScreenApps)
+        cards.forEach { it.place(appArea, next.density, next.uiScale) }
+        placeHomes(base)
         // The map's areas come from the dashboard without the banner, so it doesn't shift for one.
         val ownCards = dashboardCards(base)
         templates.place(base.map, base.density, base.uiScale, ownCards, endInCard = base.nav.end != null)
@@ -942,6 +978,15 @@ class CarAppScene(
         mapClear = frame.onMap(clear)
         shareMap()
         render()
+    }
+
+    /** Full screen apps: where each one comes from and goes back to, on the floating dashboard [l]. */
+    private fun placeHomes(l: DashboardLayout) {
+        fun button(control: Control) = l.railButtons.firstOrNull { it.control == control }?.rect
+        mediaPainter.cardMotion.home = l.player?.art ?: button(Control.MUSIC)
+        phonePainter.cardMotion.home = l.clock
+        launcherPainter.cardMotion.home = button(Control.APPS)
+        panelPainter.cardMotion?.home = button(Control.MESSAGES)
     }
 
     /** Says what of the app's map the driver display may copy: nothing until the app draws, or once it stops. */
@@ -982,6 +1027,7 @@ class CarAppScene(
                 mediaOpen = mediaScreen.isOpen,
                 launcherOpen = launcher.isOpen,
                 phoneOpen = phoneScreen.isOpen,
+                docked = docked,
                 call = phoneScreen.railChip,
                 unread = messages.unreadCount,
                 messagesOpen = messages.isOpen,
@@ -1010,19 +1056,6 @@ class CarAppScene(
             music = apps.circle(nowPlaying?.packageName ?: HostSettings.mediaApp(context), size),
             messages = apps.circle(messages.railApp, size),
         )
-    }
-
-    /**
-     * Where the media screen goes: a widget card over everything beside the
-     * rail (above it on a portrait screen), 12 dp from the edges.
-     */
-    private fun mediaArea(l: DashboardLayout): PixelRect {
-        val m = l.px(DashboardLayout.MARGIN_DP).roundToInt()
-        return if (l.portrait) {
-            PixelRect(m, m, (l.width - 2 * m).coerceAtLeast(1), (l.rail.top - 2 * m).coerceAtLeast(1))
-        } else {
-            PixelRect(l.rail.right + m, m, (l.width - l.rail.right - 2 * m).coerceAtLeast(1), (l.height - 2 * m).coerceAtLeast(1))
-        }
     }
 
     private fun clock(): String {

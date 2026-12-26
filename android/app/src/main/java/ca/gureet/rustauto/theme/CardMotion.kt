@@ -2,6 +2,7 @@ package ca.gureet.rustauto.theme
 
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
+import ca.gureet.rustauto.compositor.RoundedRect
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
@@ -20,11 +21,15 @@ import kotlin.math.roundToInt
  *   shrinking to [Motion.DISMISS_SCALE], or growing to
  *   [Motion.LAUNCH_SCALE] when an app opens from it ([leaveForApp]).
  *
+ * With [fullScreen] (the full screen apps setting) either style zooms: out of
+ * [openFrom]'s rectangle, or else [home], and back into [home]. One that
+ * another app replaces ([leaveForApp]) stays put under it until it's covered.
+ *
  * With the phone's animations off, both only fade, over [Motion.REDUCED_MS].
- * [openFrom] and [leaveForApp] are for the main thread, before it shows or
+ * [home], [openFrom] and [leaveForApp] are for the main thread, before it shows or
  * hides the card; everything else is for the GL thread.
  */
-class CardMotion(private val style: Style) {
+class CardMotion(private val style: Style, private val fullScreen: Boolean = false) {
     enum class Style { SLIDE, SCALE }
 
     private val nextOrigin = AtomicReference<PixelRect?>(null)
@@ -32,7 +37,11 @@ class CardMotion(private val style: Style) {
     @Volatile
     private var nextLaunch = false
 
-    private val appearance = Appearance()
+    /** Where the card comes from and goes back to in full screen: its button on the dock, or the music player. */
+    @Volatile
+    var home: PixelRect? = null
+
+    private val appearance = if (fullScreen) Appearance.fullScreen() else Appearance()
 
     /** What the card coming in grows from, or its scale's pivot. */
     private var origin: PixelRect? = null
@@ -57,14 +66,17 @@ class CardMotion(private val style: Style) {
     fun sync(wanted: Boolean, nowMs: Long) {
         if (wanted == appearance.shown) return
         if (wanted) {
-            origin = nextOrigin.getAndSet(null)
+            val from = nextOrigin.getAndSet(null)
+            // Turning around midway keeps its place, so it never jumps.
+            if (!fullScreen) origin = from else if (!appearance.running(nowMs) || origin == null) origin = from ?: home
             nextLaunch = false
             launching = false
-            val zooming = style == Style.SLIDE && origin != null
-            appearance.show(nowMs, if (zooming) Motion.ZOOM_MS else Motion.ENTER_MS)
+            val zooming = !fullScreen && style == Style.SLIDE && origin != null
+            if (zooming) appearance.show(nowMs, Motion.ZOOM_MS) else appearance.show(nowMs)
         } else {
             launching = nextLaunch
             nextLaunch = false
+            if (fullScreen && !appearance.running(nowMs)) origin = home
             appearance.hide(nowMs)
         }
     }
@@ -81,14 +93,22 @@ class CardMotion(private val style: Style) {
      */
     fun motion(nowMs: Long, card: PixelRect?, unit: Float): CanvasLayer.LayerMotion {
         val value = appearance.value(nowMs)
+        if (fullScreen && launching && appearance.running(nowMs)) return CanvasLayer.LayerMotion.NONE
         if (!appearance.running(nowMs) || card == null || Motion.reduced) return CanvasLayer.LayerMotion(value)
         val cx = card.left + card.width / 2
         val cy = card.top + card.height / 2
         val from = origin
         return when {
-            style == Style.SLIDE && appearance.shown && from != null -> {
+            from != null && (fullScreen || style == Style.SLIDE && appearance.shown) -> {
                 val z = Motion.zoom(from, card, value)
-                CanvasLayer.LayerMotion(value, z.dx.roundToInt(), z.dy.roundToInt(), z.scale, cx, cy)
+                val move = CanvasLayer.LayerMotion(value, z.dx.roundToInt(), z.dy.roundToInt(), z.scale, cx, cy)
+                if (!fullScreen) return move
+                // Its corners are round on the way and square once it fills the screen.
+                val corner = (unit * CORNER_DP * (1f - value) / z.scale).roundToInt()
+                move.copy(
+                    alpha = (value / Motion.FULL_SCREEN_SOLID_AT).coerceAtMost(1f),
+                    clip = RoundedRect(card, corner.coerceAtMost(minOf(card.width, card.height) / 2)),
+                )
             }
             style == Style.SCALE -> {
                 val (scale, pivotX, pivotY) = if (appearance.shown) {
@@ -106,5 +126,10 @@ class CardMotion(private val style: Style) {
             }
             else -> CanvasLayer.LayerMotion(value, dy = (unit * appearance.slideDp(nowMs)).roundToInt())
         }
+    }
+
+    private companion object {
+        /** A floating card's corners. */
+        const val CORNER_DP = 28f
     }
 }

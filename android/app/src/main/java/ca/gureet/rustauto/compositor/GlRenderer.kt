@@ -24,6 +24,9 @@ class GlRenderer internal constructor() {
         // Triangle strip: bottom left, bottom right, top left, top right.
         put(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)).position(0)
     }
+    /** A [RoundedRect]'s corners in the frame and in the texture. */
+    private val fanVertices: FloatBuffer = floatBuffer(RoundedRect.FAN_POINTS * 2)
+    private val fanTexCoords: FloatBuffer = floatBuffer(RoundedRect.FAN_POINTS * 2)
     private var frameWidth = 1
     private var frameHeight = 1
 
@@ -61,7 +64,38 @@ class GlRenderer internal constructor() {
         vertices.position(0)
         vertices.put(x0).put(yBottom).put(x1).put(yBottom).put(x0).put(yTop).put(x1).put(yTop)
         vertices.position(0)
+        draw(texture, texMatrix, alpha, vertices, texCoords, GLES20.GL_TRIANGLE_STRIP, 4)
+    }
 
+    /**
+     * As above, but only the part of the texture inside [fan]
+     * ([RoundedRect.fan]); [dest] is still where all of it would go.
+     */
+    fun drawExternal(texture: Int, texMatrix: FloatArray, dest: PixelRect, alpha: Float, fan: FloatArray) {
+        fanVertices.position(0)
+        fanTexCoords.position(0)
+        for (i in fan.indices step 2) {
+            val x = fan[i]
+            val y = fan[i + 1]
+            fanVertices.put((dest.left + x * dest.width) * 2f / frameWidth - 1f)
+            fanVertices.put(1f - (dest.top + y * dest.height) * 2f / frameHeight)
+            // Texture coordinates start at the bottom left.
+            fanTexCoords.put(x).put(1f - y)
+        }
+        fanVertices.position(0)
+        fanTexCoords.position(0)
+        draw(texture, texMatrix, alpha, fanVertices, fanTexCoords, GLES20.GL_TRIANGLE_FAN, fan.size / 2)
+    }
+
+    private fun draw(
+        texture: Int,
+        texMatrix: FloatArray,
+        alpha: Float,
+        positions: FloatBuffer,
+        coords: FloatBuffer,
+        shape: Int,
+        count: Int,
+    ) {
         GLES20.glUseProgram(program)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
@@ -69,10 +103,10 @@ class GlRenderer internal constructor() {
         GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
         GLES20.glUniform1f(uAlpha, alpha.coerceIn(0f, 1f))
         GLES20.glEnableVertexAttribArray(aPosition)
-        GLES20.glVertexAttribPointer(aPosition, 2, GLES20.GL_FLOAT, false, 0, vertices)
+        GLES20.glVertexAttribPointer(aPosition, 2, GLES20.GL_FLOAT, false, 0, positions)
         GLES20.glEnableVertexAttribArray(aTexCoord)
-        GLES20.glVertexAttribPointer(aTexCoord, 2, GLES20.GL_FLOAT, false, 0, texCoords)
-        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glVertexAttribPointer(aTexCoord, 2, GLES20.GL_FLOAT, false, 0, coords)
+        GLES20.glDrawArrays(shape, 0, count)
         GLES20.glDisableVertexAttribArray(aPosition)
         GLES20.glDisableVertexAttribArray(aTexCoord)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, 0)
