@@ -258,10 +258,17 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   channels carry on.
 - Driver display: newer head units offer the screen behind the steering wheel
   as a second video channel (`display_type` 1). **Test drive settings** can
-  send a test picture there (off by default, from the next connection).
+  send a test picture or a copy of the main screen's map there (off by
+  default, from the next connection; switching between the two applies at once).
   `aap_core::driver_display` runs that channel beside the main one, and a
   refusal never ends the session. `DriverDisplay` has its own `VideoEncoder`
-  and layers. A second setting claims navigation: a navigation focus request,
+  and layers. The map's `SurfaceTexture` belongs to the main `Compositor`, so
+  that one draws the copy (`mirrorMap()`) into a surface the driver display's
+  compositor shows as a layer (`MapMirror`). It's a crop around the clear part
+  of the map, with the main screen's zoom and panning. It keeps going while
+  the car shows its own main screen, and goes blank when the app stops
+  drawing. A failed copy is given up on without touching the main screen. A
+  second setting claims navigation: a navigation focus request,
   and while the map app has a route, `ACTIVE` on the navigation channel. It
   applies at once. Not tried in a car yet.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`

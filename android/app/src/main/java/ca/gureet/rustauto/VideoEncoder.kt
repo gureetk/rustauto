@@ -162,8 +162,10 @@ class VideoEncoder(
                 val comp = compositor
                 if (current == null || comp == null || !pacer.isStreaming()) {
                     schedule.reset()
+                    // The driver display's copy of the map carries on while the car shows its own main screen.
+                    val mirroring = comp?.mirrorMapWhileIdle() == true
                     pacer.awaitDrawOrWake(
-                        timeoutNanos = 100_000_000L,
+                        timeoutNanos = if (mirroring) 1_000_000_000L / tuning().limit.fps else 100_000_000L,
                         wakeCondition = { pendingStart.get() != null },
                     )
                     continue
@@ -210,6 +212,7 @@ class VideoEncoder(
                 // Take in every layer's newest picture even if this frame is
                 // then left out, so the car app never waits for the car.
                 val changed = comp.update(current.target) || keyframeOwed
+                comp.mirrorMap()
                 val drawTimeNanos = System.nanoTime()
                 if (!schedule.shouldSend(drawTimeNanos, changed, settings.skipUnchanged)) {
                     schedule.onSkipped(drawTimeNanos, fps)

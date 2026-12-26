@@ -15,6 +15,7 @@ import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.carhost.VoiceAssistant
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
+import ca.gureet.rustauto.compositor.MapSource
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.SurfaceLayer
 import ca.gureet.rustauto.compositor.VideoGeometry
@@ -279,6 +280,9 @@ class CarAppScene(
     }
     private var appLayer: SurfaceLayer? = null
 
+    /** The part of the app's map that nothing covers, as the app was last told. */
+    private var mapClear: PixelRect? = null
+
     private val statusLayer = SceneLayer(statusPainter, LayerStack.Z_STATUS)
     private val templateLayer = SceneLayer(templatePainter, LayerStack.Z_TEMPLATE)
     private val launcherLayer = SceneLayer(launcherPainter, LayerStack.Z_MEDIA, visible = false)
@@ -331,6 +335,7 @@ class CarAppScene(
             statusPainter.show(app?.label.orEmpty(), message, problem)
             statusLayer.visible = true
             statusShowing = true
+            shareMap()
             render()
             onCarAppStatus("${app?.label}: $message")
         }
@@ -343,6 +348,7 @@ class CarAppScene(
                     if (!stopped) {
                         statusLayer.visible = false
                         statusShowing = false
+                        shareMap()
                         render()
                         onCarAppStatus("${app?.label}: running")
                     }
@@ -876,7 +882,26 @@ class CarAppScene(
             clear
         }
         bridge?.setAreas(visible = clear, stable = stable)
+        mapClear = clear
+        shareMap()
         render()
+    }
+
+    /** Says what of the app's map the driver display may copy: nothing until the app draws, or once it stops. */
+    private fun shareMap() {
+        val content = geometry?.content
+        val layer = appLayer
+        val clear = mapClear
+        if (stopped || statusShowing || content == null || layer == null || clear == null) {
+            layers.map = null
+            return
+        }
+        val shared = layers.map
+        if (shared == null || shared.layer !== layer || shared.clear != clear ||
+            shared.width != content.width || shared.height != content.height
+        ) {
+            layers.map = MapSource(layer, content.width, content.height, clear)
+        }
     }
 
     /** Hands the painter what to draw now. */
@@ -990,6 +1015,7 @@ class CarAppScene(
     }
 
     private fun removeLayers() {
+        layers.map = null
         appLayer?.let { layers.remove(it) }
         canvasLayers.forEach { it.removeFrom(layers) }
     }

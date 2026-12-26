@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
+import ca.gureet.rustauto.compositor.MapMirror
+import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.projection.DriverDisplayPainter
 
@@ -23,16 +25,31 @@ enum class DriverDisplayState {
     UNAVAILABLE,
 }
 
+/** What to put on the driver display: a debugging setting. */
+enum class DriverDisplayChoice {
+    /** Don't ask the car for it. */
+    OFF,
+
+    /** [DriverDisplayPainter]'s, to find out what the car shows of it and when. */
+    TEST_PICTURE,
+
+    /** A copy of the car app's map from the main screen ([MapMirror]). */
+    MAP,
+}
+
 /**
  * The car's second screen, behind the steering wheel, in one session: its own
- * video stream with its own encoder. For now it shows a test picture
- * ([DriverDisplayPainter]), to find out which cars show one and when.
+ * video stream with its own encoder. It shows a test picture
+ * ([DriverDisplayPainter]) or a copy of the main screen's map ([MapMirror]).
  *
  * Main thread only, except where noted.
  */
 class DriverDisplay(
     private val context: Context,
     handle: SessionHandle,
+    /** The main screen's layers, which the map is copied from. */
+    private val mainLayers: LayerStack,
+    private var choice: DriverDisplayChoice,
     onError: (String) -> Unit,
 ) {
     private val layers = LayerStack()
@@ -41,19 +58,25 @@ class DriverDisplay(
     val encoder = VideoEncoder(
         sessionHandle = handle,
         layers = layers,
-        // The test picture changes once a second, so this sends very little.
+        // Unchanged pictures are left out, so a map standing still sends very little.
         tuning = { VideoTuning() },
         onFrameSubmitted = {},
         onEncoderError = onError,
         stream = VideoStream.DRIVER_DISPLAY,
     )
-    private val painter = DriverDisplayPainter(context.getString(R.string.driver_display_picture_title))
+    private val painter = DriverDisplayPainter(
+        title = context.getString(R.string.driver_display_picture_title),
+        noMap = context.getString(R.string.driver_display_picture_no_map),
+    )
+    private var mirror: MapMirror? = null
+    private var showing = false
     private var layer: CanvasLayer? = null
     private var geometry: VideoGeometry? = null
     private var claimed = false
     private var route = false
 
     init {
+        painter.map = choice == DriverDisplayChoice.MAP
         describe()
     }
 
@@ -69,7 +92,45 @@ class DriverDisplay(
             existing.resize(content.width, content.height, content)
             painter.repaint()
         }
+        if (mirror == null || geometry != this.geometry) replaceMirror(mapArea(content))
         this.geometry = geometry
+        showing = true
+        applyChoice()
+    }
+
+    /** The car shows something of its own there, or won't show it at all. */
+    fun onHidden() {
+        showing = false
+        applyChoice()
+    }
+
+    /** Shows [next] from the next frame. Turning the display off waits for the next session. */
+    fun show(next: DriverDisplayChoice) {
+        if (next == choice || next == DriverDisplayChoice.OFF) return
+        choice = next
+        Log.i(TAG, "driver display: showing the ${if (next == DriverDisplayChoice.MAP) "map" else "test picture"}")
+        applyChoice()
+    }
+
+    private fun applyChoice() {
+        val map = choice == DriverDisplayChoice.MAP
+        painter.map = map
+        mirror?.let {
+            it.layer.visible = map
+            it.wanted = map && showing
+        }
+    }
+
+    private fun replaceMirror(area: PixelRect) {
+        val old = mirror
+        val next = MapMirror(area.width, area.height, area)
+        mirror = next
+        mainLayers.mirror = next
+        layers.add(next.layer, LayerStack.Z_TEMPLATE)
+        old?.let {
+            layers.remove(it.layer)
+            it.release()
+        }
     }
 
     /** Puts on the picture what the car was told: whether rustauto navigates, and whether a route is running. */
@@ -88,16 +149,40 @@ class DriverDisplay(
         )
     }
 
-    /** Frees everything. Waits for the encoder, so not on the main thread. */
+    /**
+     * Frees everything. Waits for the encoder, so not on the main thread, and
+     * only once the main screen's encoder is closed: it draws the map's copy.
+     */
     fun release() {
         encoder.closeAndJoin()
         layer?.let {
             layers.remove(it)
             it.release()
         }
+        mainLayers.mirror = null
+        mirror?.let {
+            layers.remove(it.layer)
+            it.release()
+        }
     }
 
-    private companion object {
-        const val TAG = "rustauto"
+    companion object {
+        private const val TAG = "rustauto"
+
+        /**
+         * Where the map goes in [content]: the middle, between the car's own
+         * gauges. The sizes fit the area a Volvo says it keeps clear, 720x405
+         * of 1920x720; other cars are a guess.
+         */
+        fun mapArea(content: PixelRect): PixelRect {
+            val width = (content.width * 3 / 8).coerceAtLeast(1)
+            val height = (content.height * 9 / 16).coerceAtLeast(1)
+            return PixelRect(
+                content.left + (content.width - width) / 2,
+                content.top + (content.height - height) / 2,
+                width,
+                height,
+            )
+        }
     }
 }

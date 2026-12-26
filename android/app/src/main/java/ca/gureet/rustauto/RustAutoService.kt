@@ -57,7 +57,7 @@ class RustAutoService : Service() {
         val source: VideoSourceChoice,
         val scene: Scene,
         val callReturn: CallReturn,
-        /** The test picture behind the steering wheel, when the setting is on. */
+        /** The screen behind the steering wheel, when the setting is on. */
         val driverDisplay: DriverDisplay?,
         /** The USB connection it runs on ([UsbConnection.number]); null in desk mode. */
         val usbConnection: Int?,
@@ -132,7 +132,10 @@ class RustAutoService : Service() {
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         mainHandler.removeCallbacks(applySettings)
         if (activeSession?.isIdle == true) mainHandler.postDelayed(applySettings, SETTINGS_SETTLE_MS)
-        activeSession?.let { tellNavigation(it) }
+        activeSession?.let {
+            it.driverDisplay?.show(HostSettings.driverDisplay(this))
+            tellNavigation(it)
+        }
     }
 
     override fun onCreate() {
@@ -411,13 +414,17 @@ class RustAutoService : Service() {
                 }
             },
         )
-        val driverDisplay = if (HostSettings.driverDisplay(this)) createDriverDisplay(sessionId, handle) else null
+        val driverDisplay = if (HostSettings.driverDisplay(this) == DriverDisplayChoice.OFF) {
+            null
+        } else {
+            createDriverDisplay(sessionId, handle, encoder.layers)
+        }
         return ActiveSession(sessionId, handle, encoder, source, scene, callReturn, driverDisplay, usbConnection, waiting)
     }
 
-    private fun createDriverDisplay(sessionId: Long, handle: SessionHandle): DriverDisplay {
+    private fun createDriverDisplay(sessionId: Long, handle: SessionHandle, mainLayers: LayerStack): DriverDisplay {
         Log.i(TAG, "Asking the car for its driver display")
-        return DriverDisplay(this, handle) { msg ->
+        return DriverDisplay(this, handle, mainLayers, HostSettings.driverDisplay(this)) { msg ->
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.setLastError(getString(R.string.driver_display_error, msg))
@@ -683,7 +690,10 @@ class RustAutoService : Service() {
 
         override fun onDriverDisplayPaused() {
             session.driverDisplay?.encoder?.onVideoPaused()
-            mainHandler.post { showDriverDisplay(DriverDisplayState.HIDDEN) }
+            mainHandler.post {
+                session.driverDisplay?.onHidden()
+                showDriverDisplay(DriverDisplayState.HIDDEN)
+            }
         }
 
         override fun onDriverDisplayWindow(available: Int) {
@@ -697,7 +707,10 @@ class RustAutoService : Service() {
 
         override fun onDriverDisplayUnavailable() {
             session.driverDisplay?.encoder?.onVideoPaused()
-            mainHandler.post { showDriverDisplay(DriverDisplayState.UNAVAILABLE) }
+            mainHandler.post {
+                session.driverDisplay?.onHidden()
+                showDriverDisplay(DriverDisplayState.UNAVAILABLE)
+            }
         }
 
         /** Main thread. */

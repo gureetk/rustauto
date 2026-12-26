@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.util.Log
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
@@ -149,6 +150,28 @@ open class SurfaceLayer(
             if (next == null) return
             surfaceTexture.getTransformMatrix(texMatrix)
             renderer.drawExternal(texture, texMatrix, next.place, next.alpha)
+        }
+    }
+
+    /** When the picture last taken in was posted, or null if there's none. GL thread. */
+    internal fun pictureTimestamp(): Long? = synchronized(lock) {
+        if (released || texture == 0 || !hasImage) null else surfaceTexture.timestamp
+    }
+
+    /**
+     * Draws [part] of the picture last taken in, which is [width] x [height]
+     * pixels, into [dest] of another frame. Changes nothing about what [draw]
+     * does. Returns false if there's no picture. GL thread.
+     */
+    internal fun drawPart(renderer: GlRenderer, part: PixelRect, width: Int, height: Int, dest: PixelRect): Boolean {
+        synchronized(lock) {
+            if (released || texture == 0 || !hasImage) return false
+            surfaceTexture.getTransformMatrix(texMatrix)
+            // Texture coordinates start at the bottom left.
+            Matrix.translateM(texMatrix, 0, part.left / width.toFloat(), 1f - part.bottom / height.toFloat(), 0f)
+            Matrix.scaleM(texMatrix, 0, part.width / width.toFloat(), part.height / height.toFloat(), 1f)
+            renderer.drawExternal(texture, texMatrix, dest)
+            return true
         }
     }
 

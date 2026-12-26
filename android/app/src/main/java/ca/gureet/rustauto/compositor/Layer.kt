@@ -38,6 +38,14 @@ class LayerStack {
     private var entries: List<Entry> = emptyList()
     private var nextOrder = 0L
 
+    /** The car app's map among the layers, while the app draws one; for [mirror]. */
+    @Volatile
+    var map: MapSource? = null
+
+    /** Where the compositor also draws a copy of [map], if anywhere. */
+    @Volatile
+    var mirror: MapMirror? = null
+
     /** Adds [layer] at [z]; higher z draws on top. Equal z keeps insertion order. */
     fun add(layer: Layer, z: Int) {
         synchronized(lock) {

@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import ca.gureet.rustauto.DriverDisplayChoice
 import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.VideoTuning
 import ca.gureet.rustauto.dashboard.DashboardMode
@@ -53,7 +54,7 @@ object HostSettings {
     private const val KEY_SKIP_UNCHANGED = "skip_unchanged_frames"
     private const val KEY_RESTART_BUTTON = "restart_picture_button"
     private const val KEY_RETURN_AFTER_CALL = "return_after_call"
-    private const val KEY_DRIVER_DISPLAY = "driver_display_test"
+    private const val KEY_DRIVER_DISPLAY = "driver_display_choice"
     private const val KEY_CLAIM_NAVIGATION = "claim_navigation"
     private const val TEST_PATTERN = "test_pattern"
 
@@ -187,11 +188,16 @@ object HostSettings {
         prefs(context).edit().putBoolean(KEY_SKIP_UNCHANGED, on).apply()
     }
 
-    /** Debugging: a test picture on the screen behind the steering wheel. Read when the car connects. */
-    fun driverDisplay(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_DISPLAY, false)
+    /**
+     * Debugging: what goes on the screen behind the steering wheel. Whether
+     * the car is asked for that screen at all is read when it connects;
+     * another picture on it applies at once.
+     */
+    fun driverDisplay(context: Context): DriverDisplayChoice =
+        enumOrNull<DriverDisplayChoice>(prefs(context).getString(KEY_DRIVER_DISPLAY, null)) ?: DriverDisplayChoice.OFF
 
-    fun saveDriverDisplay(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean(KEY_DRIVER_DISPLAY, on).apply()
+    fun saveDriverDisplay(context: Context, choice: DriverDisplayChoice) {
+        prefs(context).edit().putString(KEY_DRIVER_DISPLAY, choice.name).apply()
     }
 
     /**

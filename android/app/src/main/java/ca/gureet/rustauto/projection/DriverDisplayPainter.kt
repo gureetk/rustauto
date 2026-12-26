@@ -13,14 +13,27 @@ import java.time.format.DateTimeFormatter
  * so that a photo shows which part of the picture the car leaves visible, and
  * in the middle, where cars keep their own gauges away, a clock that shows
  * the picture is live and [lines] that say what is being tried.
+ *
+ * With [map] it's only what goes behind the copy of the map: black, with
+ * [noMap] in the middle, where the map covers it once there is one.
  */
-class DriverDisplayPainter(private val title: String) : CanvasLayer.Painter {
+class DriverDisplayPainter(private val title: String, private val noMap: String) : CanvasLayer.Painter {
     /** What is being tried. Any thread. */
     @Volatile
     var lines: List<String> = emptyList()
         set(value) {
             field = value
             stale = true
+        }
+
+    /** Paint what goes behind the map instead of the test picture. Any thread. */
+    @Volatile
+    var map: Boolean = false
+        set(value) {
+            if (value != field) {
+                field = value
+                stale = true
+            }
         }
 
     @Volatile
@@ -46,7 +59,7 @@ class DriverDisplayPainter(private val title: String) : CanvasLayer.Painter {
         stale = true
     }
 
-    override fun needsPaint(): Boolean = stale || LocalTime.now().second != paintedSecond
+    override fun needsPaint(): Boolean = stale || (!map && LocalTime.now().second != paintedSecond)
 
     override fun paint(canvas: Canvas) {
         stale = false
@@ -55,6 +68,13 @@ class DriverDisplayPainter(private val title: String) : CanvasLayer.Painter {
         val w = canvas.width.toFloat()
         val h = canvas.height.toFloat()
         val scale = minOf(w / DESIGN_WIDTH, h / DESIGN_HEIGHT)
+
+        if (map) {
+            canvas.drawColor(Color.BLACK)
+            textPaint.textSize = 40f * scale
+            canvas.drawText(noMap, w / 2f, h / 2f, textPaint)
+            return
+        }
 
         canvas.drawColor(BACKGROUND)
         labelPaint.textSize = 22f * scale
