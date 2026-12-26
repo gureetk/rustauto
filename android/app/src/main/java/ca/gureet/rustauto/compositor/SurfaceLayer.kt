@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.opengl.GLES20
+import android.opengl.Matrix
 import android.util.Log
 import android.view.Surface
 import java.util.concurrent.atomic.AtomicLong
@@ -35,7 +36,7 @@ open class SurfaceLayer(
     private val nextFrameCallback = AtomicReference<(() -> Unit)?>(null)
 
     /** What [draw] puts in the frame: the producer's picture from [timestamp], where, and how opaque. */
-    private data class Look(val timestamp: Long, val place: PixelRect, val alpha: Float)
+    private data class Look(val timestamp: Long, val place: PixelRect, val alpha: Float, val frame: MapFrame?)
 
     // Guarded by lock.
     private var texture = 0
@@ -52,6 +53,10 @@ open class SurfaceLayer(
     /** Where the layer goes in the video frame. */
     @Volatile
     var dest: PixelRect = dest
+
+    /** Which part of the picture goes in [dest], or null for all of it. */
+    @Volatile
+    var frame: MapFrame? = null
 
     /** Hidden layers still consume new frames but aren't drawn. */
     @Volatile
@@ -139,7 +144,7 @@ open class SurfaceLayer(
         if (!hasImage) hasImage = frames.get() > 0L || timestamp != 0L
         val opacity = alpha
         if (!shown() || !hasImage || opacity <= 0f) return null
-        return Look(timestamp, placed(dest), opacity)
+        return Look(timestamp, placed(dest), opacity, frame)
     }
 
     override fun draw(renderer: GlRenderer) {
@@ -148,8 +153,36 @@ open class SurfaceLayer(
             drawn = next
             if (next == null) return
             surfaceTexture.getTransformMatrix(texMatrix)
+            next.frame?.let { cropTo(it.shown, it.width, it.height) }
             renderer.drawExternal(texture, texMatrix, next.place, next.alpha)
         }
+    }
+
+    /** When the picture last taken in was posted, or null if there's none. GL thread. */
+    internal fun pictureTimestamp(): Long? = synchronized(lock) {
+        if (released || texture == 0 || !hasImage) null else surfaceTexture.timestamp
+    }
+
+    /**
+     * Draws [part] of the picture last taken in, which is [width] x [height]
+     * pixels, into [dest] of another frame. Changes nothing about what [draw]
+     * does. Returns false if there's no picture. GL thread.
+     */
+    internal fun drawPart(renderer: GlRenderer, part: PixelRect, width: Int, height: Int, dest: PixelRect): Boolean {
+        synchronized(lock) {
+            if (released || texture == 0 || !hasImage) return false
+            surfaceTexture.getTransformMatrix(texMatrix)
+            cropTo(part, width, height)
+            renderer.drawExternal(texture, texMatrix, dest)
+            return true
+        }
+    }
+
+    /** Narrows [texMatrix] to [part] of a [width] x [height] picture. Holds [lock]. */
+    private fun cropTo(part: PixelRect, width: Int, height: Int) {
+        // Texture coordinates start at the bottom left.
+        Matrix.translateM(texMatrix, 0, part.left / width.toFloat(), 1f - part.bottom / height.toFloat(), 0f)
+        Matrix.scaleM(texMatrix, 0, part.width / width.toFloat(), part.height / height.toFloat(), 1f)
     }
 
     override fun detach() {

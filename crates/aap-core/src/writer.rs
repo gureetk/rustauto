@@ -373,16 +373,16 @@ impl WriterQueue {
     /// - On normal close, finishes any message already in flight, drops and
     ///   logs remaining queued messages, and returns `Ok(())`.
     pub fn run<W: Write>(self, writer: W, tls: SharedTls) -> Result<(), TransportError> {
-        self.run_with(writer, tls, || {})
+        self.run_with(writer, tls, |_| {})
     }
 
-    /// [`Self::run`], calling `video_written` after each video frame or codec
-    /// config is written.
+    /// [`Self::run`], calling `video_written` with the channel after each video
+    /// frame or codec config is written.
     pub(crate) fn run_with<W: Write>(
         self,
         mut writer: W,
         tls: SharedTls,
-        video_written: impl Fn(),
+        video_written: impl Fn(u8),
     ) -> Result<(), TransportError> {
         loop {
             let msg = match self.pop_next() {
@@ -399,6 +399,7 @@ impl WriterQueue {
                 }
             };
 
+            let channel = msg.channel;
             let is_video = msg.priority == Priority::Video && av::is_media(&msg.payload);
             if let Err(err) = write_message(&mut writer, &tls, msg) {
                 let dropped = close_and_drain(&self.inner);
@@ -417,7 +418,7 @@ impl WriterQueue {
             }
             drop(state);
             if is_video {
-                video_written();
+                video_written(channel);
             }
         }
     }

@@ -23,9 +23,11 @@ use rustls::CertificateError;
 
 use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
+use aap_core::driver_display::DriverDisplayEvent;
 use aap_core::error::{Error, SessionError, TlsError};
 use aap_core::events::event_channel;
 use aap_core::framing::{FrameDecoder, Message, MessageFlags, Reassembler};
+use aap_core::navigation::{self, NavigationClaim};
 use aap_core::runner::run_session;
 use aap_core::sensor::SensorKind;
 use aap_core::session::{
@@ -62,6 +64,7 @@ fn test_config() -> SessionConfig {
         shutdown_timeout: Duration::from_secs(3),
         keycodes: Vec::new(),
         h265: true,
+        driver_display: false,
     }
 }
 
@@ -170,6 +173,15 @@ fn drive_unit_to_auth_complete(
     cert_pem: &[u8],
     now: Instant,
 ) -> rustls::ClientConnection {
+    drive_unit_to_auth_complete_at(session, cert_pem, now, (1, 7))
+}
+
+fn drive_unit_to_auth_complete_at(
+    session: &mut Session,
+    cert_pem: &[u8],
+    now: Instant,
+    (major, minor): (u16, u16),
+) -> rustls::ClientConnection {
     assert_eq!(session.state(), SessionState::AwaitingVersion);
 
     let out = session
@@ -178,13 +190,13 @@ fn drive_unit_to_auth_complete(
                 CONTROL_CHANNEL_ID,
                 false,
                 false,
-                &ControlMessage::VersionRequest { major: 1, minor: 7 },
+                &ControlMessage::VersionRequest { major, minor },
             )),
             now,
         )
         .expect("version request");
     assert_eq!(session.state(), SessionState::TlsHandshake);
-    assert_eq!(session.negotiated_version(), Some((1, 7)));
+    assert_eq!(session.negotiated_version(), Some((major, minor)));
 
     let sends = sent_messages(&out);
     assert_eq!(sends.len(), 1);
@@ -195,8 +207,8 @@ fn drive_unit_to_auth_complete(
     assert_eq!(
         control::decode(&ver_resp.payload).expect("decode version response"),
         ControlMessage::VersionResponse {
-            major: 1,
-            minor: 7,
+            major,
+            minor,
             status: VersionStatus::Match,
         }
     );
@@ -2024,8 +2036,17 @@ fn drive_unit_through_discovery(
     now: Instant,
     discovery: wifi::ServiceDiscoveryResponse,
 ) -> Vec<SessionOutput> {
+    drive_unit_through_discovery_at(session, now, discovery, (1, 7))
+}
+
+fn drive_unit_through_discovery_at(
+    session: &mut Session,
+    now: Instant,
+    discovery: wifi::ServiceDiscoveryResponse,
+    version: (u16, u16),
+) -> Vec<SessionOutput> {
     let mut last = Vec::new();
-    let _client = drive_unit_to_auth_complete(session, RSA_V1_CERT, now);
+    let _client = drive_unit_to_auth_complete_at(session, RSA_V1_CERT, now, version);
     for msg in [
         ControlMessage::AuthComplete(wifi::AuthCompleteIndication {
             status: wifi::AuthCompleteIndicationStatus::Ok as i32,
@@ -3364,4 +3385,294 @@ fn unit_a_video_size_rustauto_does_not_know_is_skipped() {
         "{outputs:?}"
     );
     assert!(sent_messages(&outputs).into_iter().any(is_shutdown_request));
+}
+
+const CH_DRIVER_DISPLAY: u8 = 40;
+const CH_NAVIGATION: u8 = 41;
+
+/// A head unit with a driver display and a navigation channel.
+fn discovery_with_driver_display() -> wifi::ServiceDiscoveryResponse {
+    let mut discovery = realistic_service_discovery_response();
+    let mut display = discovery
+        .channels
+        .iter()
+        .find(|channel| channel.channel_id == u32::from(CH_VIDEO))
+        .expect("a video channel")
+        .clone();
+    display.channel_id = u32::from(CH_DRIVER_DISPLAY);
+    display.av_channel.as_mut().expect("av").display_type = Some(1);
+    discovery.channels.push(display);
+    discovery.channels.push(wifi::ChannelDescriptor {
+        channel_id: u32::from(CH_NAVIGATION),
+        navigation_channel: Some(wifi::NavigationChannel::default()),
+        ..Default::default()
+    });
+    discovery
+}
+
+fn driver_display_session() -> Session {
+    let config = SessionConfig {
+        driver_display: true,
+        ..test_config()
+    };
+    Session::new(config, test_backend(), new_shared_tls())
+}
+
+/// Lets the head unit open every channel that was asked for in `outputs`,
+/// except `except`.
+fn open_requested(
+    session: &mut Session,
+    now: Instant,
+    outputs: &[SessionOutput],
+    except: Option<u8>,
+) {
+    let requested: BTreeSet<u8> = sent_messages(outputs)
+        .iter()
+        .map(|msg| msg.channel)
+        .filter(|&channel| channel != CONTROL_CHANNEL_ID && Some(channel) != except)
+        .collect();
+    for channel in requested {
+        open_channel(session, now, channel);
+    }
+}
+
+fn av_msg(channel: u8, msg: &AvMessage) -> SessionInput {
+    SessionInput::Message(Message {
+        channel,
+        flags: MessageFlags::new(false, true),
+        payload: av::encode(msg),
+    })
+}
+
+fn setup_response(status: wifi::av_channel_setup_status::Enum, max_unacked: u32) -> AvMessage {
+    AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+        media_status: status as i32,
+        max_unacked,
+        configs: vec![0],
+    })
+}
+
+fn driver_display_events(outputs: &[SessionOutput]) -> Vec<&DriverDisplayEvent> {
+    events_only(outputs)
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::DriverDisplay(event) => Some(event),
+            _ => None,
+        })
+        .collect()
+}
+
+fn driver_frame() -> SessionInput {
+    SessionInput::DriverDisplayFrame {
+        data: Bytes::from_static(&[0, 0, 0, 1, 0x65]),
+        timestamp_us: 1,
+        codec_config: false,
+    }
+}
+
+/// `Ready`, with both screens showing rustauto. The head unit acknowledges
+/// frames, and takes one at a time on the main screen and two on the other.
+fn drive_unit_to_both_screens(session: &mut Session, now: Instant, version: (u16, u16)) {
+    let discovery = discovery_with_driver_display();
+    let outputs = drive_unit_through_discovery_at(session, now, discovery, version);
+    open_requested(session, now, &outputs, None);
+    assert_eq!(session.state(), SessionState::Ready);
+    let ok = wifi::av_channel_setup_status::Enum::Ok;
+    let focus = AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
+        focus_mode: 1,
+        unrequested: false,
+    });
+    for (channel, window) in [(CH_VIDEO, 1), (CH_DRIVER_DISPLAY, 2)] {
+        session
+            .handle(av_msg(channel, &setup_response(ok, window)), now)
+            .expect("setup");
+        session.handle(av_msg(channel, &focus), now).expect("focus");
+    }
+}
+
+#[test]
+fn unit_the_driver_display_streams_beside_the_main_screen() {
+    let now = Instant::now();
+    let mut session = driver_display_session();
+    drive_unit_to_both_screens(&mut session, now, (1, 7));
+    assert_eq!(session.max_video_in_flight(), 3);
+
+    // Its frames go to its own channel and use up its own window.
+    for _ in 0..2 {
+        let outputs = session.handle(driver_frame(), now).expect("frame");
+        let sent = sent_messages(&outputs);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].channel, CH_DRIVER_DISPLAY);
+    }
+    let outputs = session.handle(driver_frame(), now).expect("not an error");
+    assert!(sent_messages(&outputs).is_empty());
+    assert!(matches!(
+        driver_display_events(&outputs)[..],
+        [DriverDisplayEvent::FrameRejected { .. }]
+    ));
+    let outputs = session.handle(video_frame(1, false), now).expect("frame");
+    assert_eq!(sent_video(&outputs).len(), 1, "the main screen has room");
+
+    // The car taking it back stops only that one.
+    let native = AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
+        focus_mode: 2,
+        unrequested: true,
+    });
+    let outputs = session
+        .handle(av_msg(CH_DRIVER_DISPLAY, &native), now)
+        .expect("focus lost");
+    let events = events_only(&outputs);
+    assert!(!events.is_empty());
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, SessionEvent::DriverDisplay(_)))
+    );
+    assert_eq!(
+        session.video().map(|video| video.state()),
+        Some(aap_core::video::VideoState::Focused)
+    );
+
+    // Both streams stop before the goodbye.
+    let mut session = driver_display_session();
+    drive_unit_to_both_screens(&mut session, now, (1, 7));
+    let outputs = session.handle(SessionInput::Shutdown, now).expect("quit");
+    let sent = sent_messages(&outputs);
+    let channels: Vec<u8> = sent.iter().map(|msg| msg.channel).collect();
+    assert_eq!(channels, [CH_VIDEO, CH_DRIVER_DISPLAY, CONTROL_CHANNEL_ID]);
+}
+
+#[test]
+fn unit_a_refused_driver_display_never_ends_the_session() {
+    let now = Instant::now();
+    let unavailable = |outputs: &[SessionOutput]| {
+        assert!(close_causes(outputs).is_empty());
+        assert!(sent_messages(outputs).is_empty());
+        matches!(
+            driver_display_events(outputs)[..],
+            [DriverDisplayEvent::Unavailable { .. }]
+        )
+    };
+
+    // The head unit refuses to open the channel.
+    let mut session = driver_display_session();
+    let outputs = drive_unit_through_discovery(&mut session, now, discovery_with_driver_display());
+    open_requested(&mut session, now, &outputs, Some(CH_DRIVER_DISPLAY));
+    let refusal = ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse {
+        status: wifi::status::Enum::Fail as i32,
+    });
+    let outputs = session
+        .handle(
+            SessionInput::Message(incoming_msg(CH_DRIVER_DISPLAY, true, true, &refusal)),
+            now,
+        )
+        .expect("refusal");
+    assert!(unavailable(&outputs));
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // It never answers.
+    let mut session = driver_display_session();
+    let outputs = drive_unit_through_discovery(&mut session, now, discovery_with_driver_display());
+    open_requested(&mut session, now, &outputs, Some(CH_DRIVER_DISPLAY));
+    let outputs = session
+        .handle(SessionInput::Tick, now + Duration::from_secs(4))
+        .expect("tick");
+    assert!(unavailable(&outputs));
+    assert_eq!(session.state(), SessionState::Ready);
+
+    // It refuses the setup.
+    let mut session = driver_display_session();
+    let outputs = drive_unit_through_discovery(&mut session, now, discovery_with_driver_display());
+    open_requested(&mut session, now, &outputs, None);
+    let fail = setup_response(wifi::av_channel_setup_status::Enum::Fail, 1);
+    let outputs = session
+        .handle(av_msg(CH_DRIVER_DISPLAY, &fail), now)
+        .expect("setup refused");
+    assert!(unavailable(&outputs));
+    assert_eq!(session.state(), SessionState::Ready);
+    let outputs = session.handle(driver_frame(), now).expect("late frame");
+    assert!(sent_messages(&outputs).is_empty());
+
+    // It has none.
+    let mut session = driver_display_session();
+    let outputs =
+        drive_unit_through_discovery(&mut session, now, realistic_service_discovery_response());
+    assert!(matches!(
+        driver_display_events(&outputs)[..],
+        [DriverDisplayEvent::Unavailable { .. }]
+    ));
+    open_requested(&mut session, now, &outputs, None);
+    assert_eq!(session.state(), SessionState::Ready);
+}
+
+#[test]
+fn unit_written_frames_free_the_window_of_the_screen_they_went_to() {
+    let now = Instant::now();
+    let mut session = driver_display_session();
+    // From this version on, head units don't acknowledge frames.
+    drive_unit_to_both_screens(&mut session, now, (6, 1));
+
+    session.handle(driver_frame(), now).expect("frame");
+    let window = |outputs: &[SessionOutput]| match driver_display_events(outputs)[..] {
+        [DriverDisplayEvent::Window { available }] => Some(*available),
+        _ => None,
+    };
+    let main = SessionInput::VideoWritten { channel: CH_VIDEO };
+    assert_eq!(window(&session.handle(main, now).expect("written")), None);
+    let driver = SessionInput::VideoWritten {
+        channel: CH_DRIVER_DISPLAY,
+    };
+    assert_eq!(
+        window(&session.handle(driver, now).expect("written")),
+        Some(2)
+    );
+}
+
+#[test]
+fn unit_navigation_is_claimed_once_ready_and_given_back() {
+    let now = Instant::now();
+    let mut session = driver_display_session();
+    let claim = |session: &mut Session, claim| {
+        let outputs = session
+            .handle(SessionInput::Navigation(claim), now)
+            .expect("claim");
+        sent_messages(&outputs)
+            .iter()
+            .map(|msg| (msg.channel, msg.payload.clone()))
+            .collect::<Vec<_>>()
+    };
+    let phone = navigation::focus_request(navigation::NavigationFocus::Phone);
+    let car = navigation::focus_request(navigation::NavigationFocus::Car);
+
+    // Kept until the head unit can take it.
+    assert_eq!(claim(&mut session, NavigationClaim::Focus), []);
+    let outputs = drive_unit_through_discovery(&mut session, now, discovery_with_driver_display());
+    open_requested(&mut session, now, &outputs, Some(CH_NAVIGATION));
+    let outputs = open_channel(&mut session, now, CH_NAVIGATION);
+    let sent = sent_messages(&outputs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].payload, phone);
+
+    assert_eq!(claim(&mut session, NavigationClaim::Focus), []);
+    assert_eq!(
+        claim(&mut session, NavigationClaim::Route),
+        [(CH_NAVIGATION, navigation::status(true))]
+    );
+    // The car's answer is only logged.
+    let answer = Message {
+        channel: CONTROL_CHANNEL_ID,
+        flags: MessageFlags::new(false, true),
+        payload: Bytes::from_static(&[0x00, 0x0e, 0x08, 0x02]),
+    };
+    let outputs = session
+        .handle(SessionInput::Message(answer), now)
+        .expect("answer");
+    assert!(outputs.is_empty());
+    assert_eq!(
+        claim(&mut session, NavigationClaim::None),
+        [
+            (CH_NAVIGATION, navigation::status(false)),
+            (CONTROL_CHANNEL_ID, car)
+        ]
+    );
 }

@@ -196,9 +196,9 @@ impl Transport {
                         writer: writer_close,
                         hub: Arc::clone(&writer_hub),
                     };
-                    if let Err(err) = writer_queue.run_with(writer, writer_tls, || {
+                    if let Err(err) = writer_queue.run_with(writer, writer_tls, |channel| {
                         // Fails only once the session is over.
-                        let _ = written.command(SessionInput::VideoWritten);
+                        let _ = written.command(SessionInput::VideoWritten { channel });
                     }) {
                         finish_hub(&writer_hub, writer_close_reason(err));
                     }

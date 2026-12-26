@@ -26,6 +26,7 @@ data class SessionStatus(
     /** What the car screen is showing: the car app and how it's doing, or the test pattern. */
     val carApp: String = "—",
     val screen: ScreenOwner = ScreenOwner.UNKNOWN,
+    val driverDisplay: DriverDisplayState = DriverDisplayState.OFF,
     val framesSent: Long = 0L,
     val lastError: String? = null,
     val isRunning: Boolean = false,

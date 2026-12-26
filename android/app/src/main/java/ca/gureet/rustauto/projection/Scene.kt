@@ -15,6 +15,8 @@ import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.carhost.VoiceAssistant
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
+import ca.gureet.rustauto.compositor.MapFrame
+import ca.gureet.rustauto.compositor.MapSource
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.SurfaceLayer
 import ca.gureet.rustauto.compositor.VideoGeometry
@@ -78,6 +80,12 @@ interface Scene {
      */
     fun onTouch(action: Int, actionIndex: Int, pointers: IntArray, timeMs: Long) {}
 
+    /**
+     * The driver display shows a copy of the map, [width] x [height] pixels:
+     * from now on the app's map has to be at least that big.
+     */
+    fun onMapCopy(width: Int, height: Int) {}
+
     /** The car reported day ([night] false) or night, from its light sensor or headlights. */
     fun onCarNight(night: Boolean) {}
 
@@ -101,12 +109,14 @@ interface Scene {
             onCarAppStatus: (String) -> Unit,
             onExitToCar: () -> Unit,
             onRestartPicture: () -> Unit,
+            /** The map app started or stopped navigating a route. */
+            onNavigating: (Boolean) -> Unit,
         ): Scene = when (choice) {
             VideoSourceChoice.TestPattern -> TestPatternScene(layers)
             VideoSourceChoice.NoMapApp ->
-                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture)
+                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating)
             is VideoSourceChoice.CarApp ->
-                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture)
+                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating)
         }
     }
 }
@@ -191,6 +201,7 @@ class CarAppScene(
     private val onExitToCar: () -> Unit,
     /** The rail's Restart picture button: stop the video and start it again. */
     private val onRestartPicture: () -> Unit,
+    private val onNavigating: (Boolean) -> Unit = {},
     /** The app launcher picked another car app: the session should show it instead ([SwitchingScene]). */
     private val onSwitchApp: (VideoSourceChoice.CarApp) -> Unit = {},
 ) : Scene {
@@ -276,6 +287,16 @@ class CarAppScene(
     }
     private var appLayer: SurfaceLayer? = null
 
+    /** The part of the app's map that nothing covers, as the app was last told. */
+    private var mapClear: PixelRect? = null
+
+    /** How big a copy of the map the driver display shows; 0 for none. Stays for the session once set. */
+    private var copyWidth = 0
+    private var copyHeight = 0
+
+    /** The app's surface, and the part of it on the main screen. */
+    private var mapFrame: MapFrame? = null
+
     private val statusLayer = SceneLayer(statusPainter, LayerStack.Z_STATUS)
     private val templateLayer = SceneLayer(templatePainter, LayerStack.Z_TEMPLATE)
     private val launcherLayer = SceneLayer(launcherPainter, LayerStack.Z_MEDIA, visible = false)
@@ -328,6 +349,7 @@ class CarAppScene(
             statusPainter.show(app?.label.orEmpty(), message, problem)
             statusLayer.visible = true
             statusShowing = true
+            shareMap()
             render()
             onCarAppStatus("${app?.label}: $message")
         }
@@ -340,6 +362,7 @@ class CarAppScene(
                     if (!stopped) {
                         statusLayer.visible = false
                         statusShowing = false
+                        shareMap()
                         render()
                         onCarAppStatus("${app?.label}: running")
                     }
@@ -352,6 +375,10 @@ class CarAppScene(
             val partsChanged = display?.parts != navigation?.parts
             navigation = display
             if (partsChanged) relayout() else render()
+        }
+
+        override fun onNavigating(active: Boolean) {
+            if (!stopped) this@CarAppScene.onNavigating(active)
         }
 
         override fun onScreen(screen: CarScreen?) {
@@ -399,8 +426,11 @@ class CarAppScene(
             content.height,
         )
         val surfaceLayer = appLayer
+        val frame = MapFrame.of(content.width, content.height, copyWidth, copyHeight)
+        mapFrame = frame
         if (surfaceLayer == null) {
-            val created = SurfaceLayer(content.width, content.height, content, statsLabel = "map app")
+            val created = SurfaceLayer(frame.width, frame.height, content, statsLabel = "map app")
+            created.frame = frame
             appLayer = created
             layers.add(created, LayerStack.Z_BASE)
             canvasLayers.forEach { it.addTo(layers, content) }
@@ -421,14 +451,32 @@ class CarAppScene(
             main.post(ticker)
             // The app needs the screen size and day or night in onAppCreate, so set them first.
             newBridge?.setNight(theme.night)
-            newBridge?.setSurface(created.surface, geometry)
+            newBridge?.setSurface(created.surface, geometry, frame)
             newBridge?.start()
         } else if (geometry != previous) {
-            surfaceLayer.resize(content.width, content.height, content)
             canvasLayers.forEach { it.resize(content) }
-            relayout()
-            bridge?.setSurface(surfaceLayer.surface, geometry)
+            resizeMap(surfaceLayer, geometry, frame)
         }
+    }
+
+    override fun onMapCopy(width: Int, height: Int) {
+        if (stopped || (width == copyWidth && height == copyHeight)) return
+        copyWidth = width
+        copyHeight = height
+        val geom = geometry ?: return
+        val layer = appLayer ?: return
+        val frame = MapFrame.of(geom.content.width, geom.content.height, width, height)
+        if (frame == mapFrame) return
+        mapFrame = frame
+        Log.i(TAG, "map: ${frame.width}x${frame.height} so that the driver display's copy is sharp")
+        resizeMap(layer, geom, frame)
+    }
+
+    private fun resizeMap(layer: SurfaceLayer, geometry: VideoGeometry, frame: MapFrame) {
+        layer.resize(frame.width, frame.height, geometry.content)
+        layer.frame = frame
+        relayout()
+        bridge?.setSurface(layer.surface, geometry, frame)
     }
 
     /**
@@ -587,7 +635,9 @@ class CarAppScene(
                 is MapGesture.Scale -> if (gesture.factor == MapGestures.DOUBLE_TAP_FACTOR) Log.i(TAG, "map: double tap")
                 else -> Unit
             }
-            bridge?.sendMapGesture(gesture)
+            // Fingers are in the visible area's pixels; the app's surface may start further out.
+            val shown = mapFrame?.shown
+            bridge?.sendMapGesture(if (shown == null) gesture else gesture.movedBy(shown.left, shown.top))
         }
     }
 
@@ -868,8 +918,28 @@ class CarAppScene(
         } else {
             clear
         }
-        bridge?.setAreas(visible = clear, stable = stable)
+        val frame = mapFrame ?: return
+        bridge?.setAreas(visible = frame.onMap(clear), stable = frame.onMap(stable))
+        mapClear = frame.onMap(clear)
+        shareMap()
         render()
+    }
+
+    /** Says what of the app's map the driver display may copy: nothing until the app draws, or once it stops. */
+    private fun shareMap() {
+        val frame = mapFrame
+        val layer = appLayer
+        val clear = mapClear
+        if (stopped || statusShowing || frame == null || layer == null || clear == null) {
+            layers.map = null
+            return
+        }
+        val shared = layers.map
+        if (shared == null || shared.layer !== layer || shared.clear != clear ||
+            shared.width != frame.width || shared.height != frame.height
+        ) {
+            layers.map = MapSource(layer, frame.width, frame.height, clear)
+        }
     }
 
     /** Hands the painter what to draw now. */
@@ -983,6 +1053,7 @@ class CarAppScene(
     }
 
     private fun removeLayers() {
+        layers.map = null
         appLayer?.let { layers.remove(it) }
         canvasLayers.forEach { it.removeFrom(layers) }
     }

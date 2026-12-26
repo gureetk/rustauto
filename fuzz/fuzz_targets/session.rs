@@ -7,6 +7,7 @@ use aap_core::av::{self, AvMessage};
 use aap_core::control::{self, ControlMessage};
 use aap_core::error::TlsError;
 use aap_core::framing::{Message, MessageFlags};
+use aap_core::navigation::NavigationClaim;
 use aap_core::session::{Session, SessionConfig, SessionInput, SessionOutput, SessionState};
 use aap_core::tls::{ClientHelloInfo, TlsBackend, TlsSession};
 use aap_core::transport::new_shared_tls;
@@ -17,6 +18,8 @@ use libfuzzer_sys::fuzz_target;
 const SENSOR: u8 = 1;
 const VIDEO: u8 = 3;
 const INPUT: u8 = 4;
+const DRIVER_DISPLAY: u8 = 5;
+const NAVIGATION: u8 = 6;
 
 // Run with: cargo +nightly fuzz run session
 //
@@ -30,6 +33,7 @@ fuzz_target!(|data: &[u8]| {
     };
     let config = SessionConfig {
         keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
+        driver_display: progress & 0x40 != 0,
         ..SessionConfig::default()
     };
     let mut session = Session::new(config, Arc::new(StubBackend), new_shared_tls());
@@ -52,10 +56,22 @@ fuzz_target!(|data: &[u8]| {
                 now += Duration::from_millis(u64::from(op) * 40);
                 SessionInput::Tick
             }
-            1 if op & 0x80 != 0 => SessionInput::VideoWritten,
+            1 if op & 0x80 != 0 => SessionInput::VideoWritten {
+                channel: video_channel(op),
+            },
             1 => SessionInput::RestartVideo,
             2 => SessionInput::ExitToNative,
+            3 if op & 0x80 != 0 => SessionInput::Navigation(match op >> 5 & 0x3 {
+                0 => NavigationClaim::None,
+                1 => NavigationClaim::Focus,
+                _ => NavigationClaim::Route,
+            }),
             3 => SessionInput::ReturnFromNative,
+            4 if op & 0x40 != 0 => SessionInput::DriverDisplayFrame {
+                data: Bytes::from_static(b"\0\0\0\x01\x65\x88"),
+                timestamp_us: u64::from(op),
+                codec_config: op & 0x80 != 0,
+            },
             4 => SessionInput::VideoFrame {
                 data: Bytes::from_static(b"\0\0\0\x01\x65\x88"),
                 timestamp_us: u64::from(op),
@@ -112,43 +128,60 @@ fn setup_messages(major: u16, minor: u16) -> Vec<SessionInput> {
             &ControlMessage::ServiceDiscoveryResponse(Box::new(service_discovery())),
         ),
     ];
-    for channel in [SENSOR, VIDEO, INPUT] {
+    for channel in [SENSOR, VIDEO, INPUT, NAVIGATION, DRIVER_DISPLAY] {
         messages.push(control_message(
             channel,
             true,
             &ControlMessage::ChannelOpenResponse(wifi::ChannelOpenResponse { status: 0 }),
         ));
     }
-    messages.push(av_message(&AvMessage::SetupResponse(
-        wifi::AvChannelSetupResponse {
-            media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
-            max_unacked: 4,
-            configs: vec![0],
-        },
-    )));
-    messages.push(video_focus(1));
+    for channel in [VIDEO, DRIVER_DISPLAY] {
+        messages.push(av_message(
+            channel,
+            &AvMessage::SetupResponse(wifi::AvChannelSetupResponse {
+                media_status: wifi::av_channel_setup_status::Enum::Ok as i32,
+                max_unacked: 4,
+                configs: vec![0],
+            }),
+        ));
+        messages.push(video_focus(channel, 1));
+    }
     messages
 }
 
 /// A valid video message, so that focus changes and ACKs come up often.
 fn video_message(op: u8) -> SessionInput {
+    let channel = video_channel(op);
     if op & 0x80 == 0 {
-        video_focus(i32::from(op >> 4 & 0x3))
+        video_focus(channel, i32::from(op >> 4 & 0x3))
     } else {
-        av_message(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
-            session: i32::from(op >> 5 & 0x3),
-            value: u32::from(op >> 4 & 0x1) + 1,
-        }))
+        av_message(
+            channel,
+            &AvMessage::MediaAck(wifi::AvMediaAckIndication {
+                session: i32::from(op >> 5 & 0x3),
+                value: u32::from(op >> 4 & 0x1) + 1,
+            }),
+        )
     }
 }
 
-fn video_focus(focus_mode: i32) -> SessionInput {
-    av_message(&AvMessage::VideoFocusIndication(
-        wifi::VideoFocusIndication {
+/// Which of the two screens a byte is about.
+const fn video_channel(op: u8) -> u8 {
+    if op & 0x40 == 0 {
+        VIDEO
+    } else {
+        DRIVER_DISPLAY
+    }
+}
+
+fn video_focus(channel: u8, focus_mode: i32) -> SessionInput {
+    av_message(
+        channel,
+        &AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
             focus_mode,
             unrequested: true,
-        },
-    ))
+        }),
+    )
 }
 
 fn control_message(channel: u8, encrypted: bool, message: &ControlMessage) -> SessionInput {
@@ -159,9 +192,9 @@ fn control_message(channel: u8, encrypted: bool, message: &ControlMessage) -> Se
     })
 }
 
-fn av_message(message: &AvMessage) -> SessionInput {
+fn av_message(channel: u8, message: &AvMessage) -> SessionInput {
     SessionInput::Message(Message {
-        channel: VIDEO,
+        channel,
         flags: MessageFlags::new(false, true),
         payload: av::encode(message),
     })
@@ -209,8 +242,18 @@ fn service_discovery() -> wifi::ServiceDiscoveryResponse {
         }),
         ..Default::default()
     };
+    let mut driver_display = video.clone();
+    driver_display.channel_id = u32::from(DRIVER_DISPLAY);
+    if let Some(av) = driver_display.av_channel.as_mut() {
+        av.display_type = Some(1);
+    }
+    let navigation = wifi::ChannelDescriptor {
+        channel_id: u32::from(NAVIGATION),
+        navigation_channel: Some(wifi::NavigationChannel::default()),
+        ..Default::default()
+    };
     wifi::ServiceDiscoveryResponse {
-        channels: vec![sensor, video, input],
+        channels: vec![sensor, video, input, navigation, driver_display],
         ..Default::default()
     }
 }

@@ -21,9 +21,11 @@ use bytes::Bytes;
 
 use crate::av::{self, AvMessage};
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
+use crate::driver_display::{self, DriverDisplay, DriverDisplayEvent};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
 use crate::input::{self, InputMessage, KeyInput, TouchInput};
+use crate::navigation::{self, NavigationClaim, NavigationFocus};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
@@ -76,6 +78,9 @@ const VIDEO_FOCUS_WARNING: Duration = Duration::from_secs(5);
 // How long the video window may stay full before it is reported as stalled.
 const VIDEO_STALL_WARNING: Duration = Duration::from_secs(2);
 
+// `display_type` of the screen behind the steering wheel.
+const DISPLAY_TYPE_CLUSTER: u32 = 1;
+
 /// Configuration for a [`Session`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionConfig {
@@ -103,6 +108,10 @@ pub struct SessionConfig {
     /// Whether the video source can send H.265 to a head unit that asks for
     /// it. If not, a config for H.264 is used, if there is one.
     pub h265: bool,
+    /// Whether to use the driver display too, if the head unit offers one
+    /// ([`HeadUnitInfo::driver_display_channel`]). Otherwise it's left to the
+    /// car.
+    pub driver_display: bool,
 }
 
 impl Default for SessionConfig {
@@ -117,6 +126,7 @@ impl Default for SessionConfig {
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
             keycodes: Vec::new(),
             h265: false,
+            driver_display: false,
         }
     }
 }
@@ -178,10 +188,26 @@ pub enum SessionInput {
         /// `false` to send as `AV_MEDIA_WITH_TIMESTAMP_INDICATION` consuming one credit.
         codec_config: bool,
     },
-    /// The transport finished writing a [`Self::VideoFrame`]. It says so for
-    /// every one, in order; the session only needs it when the head unit
-    /// doesn't acknowledge frames.
-    VideoWritten,
+    /// [`Self::VideoFrame`] for the driver display
+    /// ([`SessionConfig::driver_display`]).
+    DriverDisplayFrame {
+        /// Raw Annex B payload, as for [`Self::VideoFrame`].
+        data: Bytes,
+        /// Monotonic presentation timestamp in microseconds.
+        timestamp_us: u64,
+        /// Whether it's codec config rather than a frame.
+        codec_config: bool,
+    },
+    /// The transport finished writing a [`Self::VideoFrame`] or
+    /// [`Self::DriverDisplayFrame`]. It says so for every one, in order; the
+    /// session only needs it when the head unit doesn't acknowledge frames.
+    VideoWritten {
+        /// The video channel it went to.
+        channel: u8,
+    },
+    /// Tell the head unit whether the phone navigates. Can come at any time:
+    /// before `Ready` it's kept until then.
+    Navigation(NavigationClaim),
     /// Ask the head unit to show its own screen instead of rustauto's (the
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
@@ -418,6 +444,8 @@ pub enum SessionEvent {
         /// Why the frame was rejected.
         reason: VideoRejectReason,
     },
+    /// News about the driver display ([`SessionConfig::driver_display`]).
+    DriverDisplay(DriverDisplayEvent),
     /// A touch on the head unit's screen, in its touch screen's coordinates
     /// ([`HeadUnitInfo::touch_screen`]).
     Touch(TouchInput),
@@ -815,6 +843,18 @@ impl HeadUnitInfo {
             .or(first)
     }
 
+    /// Returns the video channel of the driver display (the instrument
+    /// cluster), if the head unit offers one.
+    #[must_use]
+    pub fn driver_display_channel(&self) -> Option<&ChannelInfo> {
+        let main = self.video_channel().map(|ch| ch.id);
+        self.channels.iter().find(|ch| {
+            matches!(ch.kind, ChannelType::Video)
+                && ch.display_type == Some(DISPLAY_TYPE_CLUSTER)
+                && main != Some(ch.id)
+        })
+    }
+
     /// Returns the hardware keys (Android key codes) of every input channel.
     #[must_use]
     pub fn keycodes(&self) -> Vec<u32> {
@@ -892,6 +932,12 @@ pub struct Session {
     head_unit: Option<HeadUnitInfo>,
     channels: BTreeMap<u8, TrackedChannel>,
     video: Option<VideoChannel>,
+    /// The driver display, once its channel was asked for.
+    driver_display: Option<DriverDisplay>,
+    /// What the app wants the head unit to know about navigation, and what
+    /// it has been told.
+    navigation: NavigationClaim,
+    navigation_told: NavigationClaim,
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
@@ -945,6 +991,9 @@ impl Session {
             head_unit: None,
             channels: BTreeMap::new(),
             video: None,
+            driver_display: None,
+            navigation: NavigationClaim::None,
+            navigation_told: NavigationClaim::None,
             ready_at: None,
             next_ping_at: None,
             pending_ping: None,
@@ -1021,10 +1070,108 @@ impl Session {
                 timestamp_us,
                 codec_config,
             } => self.handle_video_frame(data, timestamp_us, codec_config, now),
-            SessionInput::VideoWritten => Ok(self.handle_video_written(now)),
+            SessionInput::DriverDisplayFrame {
+                data,
+                timestamp_us,
+                codec_config,
+            } => Ok(self
+                .driver_display
+                .as_mut()
+                .map(|display| display.submit_frame(data, timestamp_us, codec_config))
+                .unwrap_or_default()),
+            SessionInput::VideoWritten { channel } => Ok(self.handle_video_written(channel, now)),
+            SessionInput::Navigation(claim) => {
+                self.navigation = claim;
+                let mut outputs = Vec::new();
+                self.tell_navigation(&mut outputs);
+                Ok(outputs)
+            }
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
             SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
             SessionInput::RestartVideo => Ok(self.handle_restart_video(now)),
+        }
+    }
+
+    /// Most video frames that can be on their way at once, for both screens.
+    #[must_use]
+    pub fn max_video_in_flight(&self) -> u32 {
+        let main = self.video.as_ref().and_then(VideoChannel::max_unacked);
+        let driver = self
+            .driver_display
+            .as_ref()
+            .map_or(0, DriverDisplay::max_unacked);
+        main.unwrap_or(0).saturating_add(driver)
+    }
+
+    /// Whether `channel` is the driver display's.
+    fn is_driver_display(&self, channel: u8) -> bool {
+        self.driver_display
+            .as_ref()
+            .is_some_and(|display| display.channel() == channel)
+    }
+
+    fn handle_driver_display_message(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<Vec<SessionOutput>, SessionError> {
+        let state = self.state;
+        self.driver_display
+            .as_mut()
+            .map_or_else(|| Ok(Vec::new()), |d| d.handle_message(payload, state))
+    }
+
+    /// The head unit answered the request to open the driver display.
+    fn on_driver_display_opened(&mut self, opened: bool) -> Vec<SessionOutput> {
+        let configs = self
+            .head_unit
+            .as_ref()
+            .and_then(HeadUnitInfo::driver_display_channel)
+            .map_or(&[][..], |ch| ch.video_configs.as_slice());
+        let config = choose_video_config(configs, 0, self.config.h265);
+        let Some(display) = self.driver_display.as_mut() else {
+            return Vec::new();
+        };
+        match config {
+            _ if !opened => vec![display.unavailable("the head unit refused to open it")],
+            None => vec![display.unavailable("it has no video size rustauto knows")],
+            Some((index, config)) => display.open(index, config, self.video_acks),
+        }
+    }
+
+    /// Tells the head unit what changed about navigation since it was last
+    /// told, once the channels are open.
+    fn tell_navigation(&mut self, outputs: &mut Vec<SessionOutput>) {
+        if self.state != SessionState::Ready || self.navigation == self.navigation_told {
+            return;
+        }
+        let before = self.navigation_told;
+        let now = self.navigation;
+        self.navigation_told = now;
+        tracing::info!(before = ?before, now = ?now, "telling the head unit about navigation: {now:?}");
+        let mut send = |channel, payload| {
+            outputs.push(SessionOutput::Send(OutgoingMessage {
+                channel,
+                flags: MessageFlags::new(false, true),
+                priority: Priority::Control,
+                payload,
+            }));
+        };
+        if before == NavigationClaim::None {
+            let request = navigation::focus_request(NavigationFocus::Phone);
+            send(CONTROL_CHANNEL_ID, request);
+        }
+        let route = now == NavigationClaim::Route;
+        if route != (before == NavigationClaim::Route) {
+            let channel = self.channels.iter().find(|(_, ch)| {
+                ch.state == ChannelState::Open && matches!(ch.kind, ChannelType::Navigation)
+            });
+            if let Some((&channel, _)) = channel {
+                send(channel, navigation::status(route));
+            }
+        }
+        if now == NavigationClaim::None {
+            let request = navigation::focus_request(NavigationFocus::Car);
+            send(CONTROL_CHANNEL_ID, request);
         }
     }
 
@@ -1218,6 +1365,13 @@ impl Session {
                     && peek_msg_id(&msg.payload).ok() == Some(msg_id::PING_RESPONSE);
                 if !is_pong {
                     self.last_heard_at = Some(now);
+                }
+                if channel == CONTROL_CHANNEL_ID
+                    && msg.flags.encrypted
+                    && let Ok(Some(focus)) = navigation::decode_focus_response(&msg.payload)
+                {
+                    tracing::info!(focus = ?focus, "the head unit says who navigates: {focus:?}");
+                    return Ok(Vec::new());
                 }
                 let result = if state == SessionState::Ready {
                     self.on_message_ready(msg, now)
@@ -1533,12 +1687,25 @@ impl Session {
                 let mut to_open = Vec::new();
                 self.channels.clear();
                 self.video = None;
+                self.driver_display = None;
                 let main_screen = info.video_channel().map(|ch| ch.id);
+                let driver_display = if self.config.driver_display {
+                    let id = info.driver_display_channel().map(|ch| ch.id);
+                    if id.is_none() {
+                        outputs.push(driver_display::unavailable("the head unit offers none"));
+                    }
+                    id
+                } else {
+                    None
+                };
                 for ch in &info.channels {
                     if !ch.kind.should_open() {
                         continue;
                     }
-                    if matches!(ch.kind, ChannelType::Video) && main_screen != Some(ch.id) {
+                    if matches!(ch.kind, ChannelType::Video)
+                        && main_screen != Some(ch.id)
+                        && driver_display != Some(ch.id)
+                    {
                         // Opening it without ever setting it up would leave
                         // the head unit with a half-open screen.
                         tracing::info!(
@@ -1567,6 +1734,7 @@ impl Session {
                 }
 
                 self.head_unit = Some(info);
+                self.driver_display = driver_display.map(DriverDisplay::new);
 
                 if to_open.is_empty() {
                     self.enter_ready(now, &mut outputs);
@@ -1624,6 +1792,9 @@ impl Session {
             {
                 return self.handle_video_message(&msg.payload, now);
             }
+            if self.is_driver_display(msg.channel) {
+                return self.handle_driver_display_message(&msg.payload);
+            }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
             }
@@ -1672,7 +1843,11 @@ impl Session {
                 }
 
                 let mut outputs = Vec::new();
-                let is_video = matches!(tracked.kind, ChannelType::Video);
+                let is_driver_display = self
+                    .driver_display
+                    .as_ref()
+                    .is_some_and(|display| display.channel() == msg.channel);
+                let is_video = matches!(tracked.kind, ChannelType::Video) && !is_driver_display;
                 let is_input = matches!(tracked.kind, ChannelType::Input);
                 let is_sensor = matches!(tracked.kind, ChannelType::Sensor);
                 let is_audio = matches!(tracked.kind, ChannelType::Audio { .. });
@@ -1779,6 +1954,11 @@ impl Session {
                     }
                 }
 
+                if is_driver_display {
+                    let opened = resp.status == wifi::status::Enum::Ok as i32;
+                    outputs.extend(self.on_driver_display_opened(opened));
+                }
+
                 let all_answered = self
                     .channels
                     .values()
@@ -1817,6 +1997,9 @@ impl Session {
                 .is_some_and(|v| v.channel() == msg.channel)
             {
                 return self.handle_video_message(&msg.payload, now);
+            }
+            if self.is_driver_display(msg.channel) {
+                return self.handle_driver_display_message(&msg.payload);
             }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
@@ -1987,7 +2170,14 @@ impl Session {
         Ok(outputs)
     }
 
-    fn handle_video_written(&mut self, now: Instant) -> Vec<SessionOutput> {
+    fn handle_video_written(&mut self, channel: u8, now: Instant) -> Vec<SessionOutput> {
+        if let Some(display) = self
+            .driver_display
+            .as_mut()
+            .filter(|display| display.channel() == channel)
+        {
+            return display.on_frame_written();
+        }
         let Some(video) = self.video.as_mut().filter(|video| !video.acks()) else {
             return Vec::new();
         };
@@ -2127,6 +2317,7 @@ impl Session {
     /// becomes Ready with the rest.
     fn give_up_on_silent_channels(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
         let mut video_missing = None;
+        let driver_display = self.driver_display.as_ref().map(DriverDisplay::channel);
         for (&id, tracked) in &mut self.channels {
             if tracked.state != ChannelState::Opening {
                 continue;
@@ -2140,7 +2331,10 @@ impl Session {
             outputs.push(SessionOutput::Event(SessionEvent::ChannelFailed {
                 channel: id,
             }));
-            if matches!(tracked.kind, ChannelType::Video) {
+            if driver_display == Some(id) {
+                let reason = "the head unit didn't answer the request to open it";
+                outputs.push(driver_display::unavailable(reason));
+            } else if matches!(tracked.kind, ChannelType::Video) {
                 video_missing.get_or_insert(id);
             }
         }
@@ -2159,6 +2353,9 @@ impl Session {
                 self.video_stats.started(now);
                 outputs.extend(restarted);
             }
+        }
+        if let Some(display) = self.driver_display.as_mut() {
+            display.tick(now);
         }
         self.check_video_focus(now);
         self.check_video_stall(now);
@@ -2246,6 +2443,9 @@ impl Session {
                 if let Some(video) = self.video.as_mut() {
                     outputs.extend(video.stop());
                 }
+                if let Some(display) = self.driver_display.as_mut() {
+                    outputs.extend(display.stop());
+                }
                 self.pending_ping = None;
                 self.next_ping_at = None;
                 self.shutdown_deadline = now.checked_add(self.config.shutdown_timeout);
@@ -2294,6 +2494,7 @@ impl Session {
         self.pending_ping = None;
         self.next_ping_at = now.checked_add(self.config.ping_interval);
         self.transition_to(SessionState::Ready, outputs);
+        self.tell_navigation(outputs);
     }
 
     fn transition_to(&mut self, next: SessionState, outputs: &mut Vec<SessionOutput>) {
@@ -2304,6 +2505,9 @@ impl Session {
     fn close_with(&mut self, cause: CloseCause, outputs: &mut Vec<SessionOutput>) {
         if let Some(video) = self.video.as_mut() {
             video.mark_closed();
+        }
+        if let Some(display) = self.driver_display.as_mut() {
+            display.mark_closed();
         }
         self.pending_ping = None;
         self.next_ping_at = None;
@@ -2460,9 +2664,12 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
         }
         let fields = raw_fields.get(index).map_or(&[][..], Vec::as_slice);
         let (kind, video_configs) = parse_channel_descriptor(desc, fields);
-        if matches!(kind, ChannelType::Input | ChannelType::Video) {
-            // Video and input descriptors hold only sizes, rates and key
-            // codes. The raw bytes show fields this crate doesn't read yet
+        if matches!(
+            kind,
+            ChannelType::Input | ChannelType::Video | ChannelType::Navigation
+        ) {
+            // These descriptors hold only sizes, rates, key codes and what
+            // turn data the car takes. The raw bytes show fields this crate doesn't read yet
             // (newer video config fields, touch screen extras), which is
             // what a car whose picture or touches are off needs.
             if let Some(bytes) = raw_descriptors.get(index) {

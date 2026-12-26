@@ -415,6 +415,7 @@ pub fn run_desk_listener(
             keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
             // Its video files are H.264.
             h265: false,
+            driver_display: false,
         };
         let session = Session::new(
             session_cfg,
@@ -842,6 +843,8 @@ impl SessionObserver for DeskObserver {
                     if *night { "night" } else { "day" }
                 );
             }
+            // Not used here: its video files are for the main screen.
+            SessionEvent::DriverDisplay(_) => {}
             SessionEvent::Closed(cause) => {
                 if let Some(ctrl) = &self.video_control {
                     ctrl.on_closed();

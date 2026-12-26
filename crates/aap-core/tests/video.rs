@@ -52,6 +52,7 @@ fn test_config() -> SessionConfig {
         shutdown_timeout: Duration::from_secs(3),
         keycodes: Vec::new(),
         h265: true,
+        driver_display: false,
     }
 }
 

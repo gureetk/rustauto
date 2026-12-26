@@ -30,11 +30,13 @@ object RustAuto {
      * which only `adb` can connect to (`adb forward tcp:5277
      * localabstract:rustauto`), and runs an AAP session with it. With
      * [wheelKeys] it asks the head unit for its steering wheel's media and
-     * call keys ([RustAutoCallback.onKey]).
+     * call keys ([RustAutoCallback.onKey]). With [driverDisplay] it uses the
+     * screen behind the steering wheel too, if there is one
+     * ([RustAutoCallback.onDriverDisplayStarted]).
      *
      * @return opaque non-zero handle on success, or `0` on failure.
      */
-    external fun nativeStartDesk(wheelKeys: Boolean, callback: RustAutoCallback): Long
+    external fun nativeStartDesk(wheelKeys: Boolean, driverDisplay: Boolean, callback: RustAutoCallback): Long
 
     /**
      * Takes sole ownership of a detached USB accessory `fd` obtained from
@@ -50,21 +52,23 @@ object RustAuto {
     /**
      * Runs an AAP session on the USB connection of [nativeOpenUsb]. If one
      * ran on it before, this one waits for the head unit to start over.
-     * [wheelKeys] as for [nativeStartDesk].
+     * [wheelKeys] and [driverDisplay] as for [nativeStartDesk].
      *
      * @return opaque non-zero handle on success, or `0` on failure. Either
      * way the connection stays open.
      */
-    external fun nativeStartUsb(wheelKeys: Boolean, callback: RustAutoCallback): Long
+    external fun nativeStartUsb(wheelKeys: Boolean, driverDisplay: Boolean, callback: RustAutoCallback): Long
 
     /**
      * Copies one encoded H.264 or H.265 access unit (or codec config) once out of a
-     * direct `MediaCodec` output `ByteBuffer` and queues it onto the session.
+     * direct `MediaCodec` output `ByteBuffer` and queues it onto the session,
+     * for the main screen or, with [driverDisplay], the one behind the wheel.
      *
      * @return `0` on success, non-zero if the session is closed or arguments are invalid.
      */
     external fun nativeSubmitVideo(
         handle: Long,
+        driverDisplay: Boolean,
         buffer: ByteBuffer,
         offset: Int,
         size: Int,
@@ -74,6 +78,13 @@ object RustAuto {
 
     /** Triggers graceful local shutdown on a live session handle. Non-blocking. */
     external fun nativeStop(handle: Long)
+
+    /**
+     * Tells the head unit that the phone navigates ([claimed]), and whether a
+     * [route] is running. Claiming may stop a route in the car's own maps.
+     * Kept until the session is ready. Same threading rules as [nativeStop].
+     */
+    external fun nativeSetNavigation(handle: Long, claimed: Boolean, route: Boolean)
 
     /**
      * Asks the head unit to show its own screen (the "exit" button on the

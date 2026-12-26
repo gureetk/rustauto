@@ -27,6 +27,7 @@ class SwitchingScene(
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
     private val onRestartPicture: () -> Unit,
+    private val onNavigating: (Boolean) -> Unit,
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     @Volatile
@@ -38,6 +39,7 @@ class SwitchingScene(
     private var video: Pair<VideoGeometry, Int>? = null
     private var touchScreen: Pair<Int, Int>? = null
     private var carNight: Boolean? = null
+    private var mapCopy: Pair<Int, Int>? = null
 
     private fun create(app: VideoSourceChoice.CarApp?) = CarAppScene(
         context,
@@ -46,6 +48,7 @@ class SwitchingScene(
         onCarAppStatus,
         onExitToCar,
         onRestartPicture,
+        onNavigating,
         onSwitchApp = { next -> main.post { switchTo(next) } },
     )
 
@@ -53,6 +56,8 @@ class SwitchingScene(
         if (stopped || switching) return
         Log.i(TAG, "switching car app to ${LogNames.component(app.component)}")
         switching = true
+        // The old app's route goes with it, and it can't say so any more.
+        onNavigating(false)
         val old = current
         old.stop {
             old.release()
@@ -66,6 +71,7 @@ class SwitchingScene(
             current = next
             touchScreen?.let { (w, h) -> next.onTouchScreen(w, h) }
             carNight?.let { next.onCarNight(it) }
+            mapCopy?.let { (w, h) -> next.onMapCopy(w, h) }
             video?.let { (geometry, fps) -> next.onVideoStarted(geometry, fps) }
         }
     }
@@ -91,6 +97,11 @@ class SwitchingScene(
     override fun onCarNight(night: Boolean) {
         carNight = night
         if (!switching) current.onCarNight(night)
+    }
+
+    override fun onMapCopy(width: Int, height: Int) {
+        mapCopy = width to height
+        if (!switching) current.onMapCopy(width, height)
     }
 
     override fun stop(onStopped: () -> Unit) {

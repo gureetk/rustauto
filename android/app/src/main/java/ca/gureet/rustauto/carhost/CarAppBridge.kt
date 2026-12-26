@@ -35,6 +35,7 @@ import androidx.car.app.navigation.model.Trip
 import androidx.car.app.serialization.Bundleable
 import androidx.car.app.versioning.CarAppApiLevels
 import ca.gureet.rustauto.LogNames
+import ca.gureet.rustauto.compositor.MapFrame
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.overlay.NavDisplay
@@ -92,6 +93,9 @@ class CarAppBridge(
          */
         fun onNavigation(display: NavDisplay?)
 
+        /** The app started or stopped navigating a route, or stopped altogether. Main thread. */
+        fun onNavigating(active: Boolean)
+
         /**
          * The app's current screen, or null when it has none (it stopped).
          * Called after every template fetch, often with an equal screen.
@@ -122,6 +126,11 @@ class CarAppBridge(
     private var surface: Surface? = null
     private var geometry: VideoGeometry? = null
 
+    /** What the app is told about its surface. */
+    private data class SurfaceSize(val width: Int, val height: Int, val dpi: Int)
+
+    private var surfaceSize: SurfaceSize? = null
+
     /** Day or night for the app's map and screens; null follows the phone's theme. */
     private var night: Boolean? = null
 
@@ -140,7 +149,7 @@ class CarAppBridge(
         var appManager: IAppManager? = null
         var surfaceCallback: ISurfaceCallback? = null
         var created = false
-        var sentGeometry: VideoGeometry? = null
+        var sentSize: SurfaceSize? = null
         var sentVisible: Rect? = null
         var sentStable: Rect? = null
         var lastTemplate: String? = null
@@ -186,6 +195,7 @@ class CarAppBridge(
             log("app called navigationStarted")
             connection?.let { conn ->
                 conn.navigating = true
+                listener.onNavigating(true)
                 publishNavigation(conn)
             }
         }
@@ -194,6 +204,7 @@ class CarAppBridge(
             log("app called navigationEnded")
             connection?.let { conn ->
                 conn.navigating = false
+                listener.onNavigating(false)
                 conn.trip = null
                 publishNavigation(conn)
             }
@@ -220,6 +231,7 @@ class CarAppBridge(
             log("app process went away; Android will restart it")
             connection = null
             listener.onNavigation(null)
+            listener.onNavigating(false)
             listener.onScreen(null)
             listener.onStatus("${label()} stopped, restarting it…", true)
             watchStart()
@@ -230,6 +242,7 @@ class CarAppBridge(
             log("binding died")
             connection = null
             listener.onNavigation(null)
+            listener.onNavigating(false)
             listener.onScreen(null)
             unbind()
             if (rebinds < MAX_REBINDS) {
@@ -258,11 +271,13 @@ class CarAppBridge(
 
     /**
      * Gives the app [surface] to draw into, sized for [geometry]'s visible
-     * area. Call again if the head unit's video config changes.
+     * area, or bigger if [frame] says so. The app is still told that the
+     * screen is the visible area. Call again if either changes.
      */
-    fun setSurface(surface: Surface, geometry: VideoGeometry) {
+    fun setSurface(surface: Surface, geometry: VideoGeometry, frame: MapFrame) {
         if (stopped) return
         this.surface = surface
+        this.surfaceSize = SurfaceSize(frame.width, frame.height, geometry.dpi)
         val old = this.geometry
         this.geometry = geometry
         val conn = connection ?: return
@@ -354,12 +369,12 @@ class CarAppBridge(
             }
         }
         val callback = conn?.surfaceCallback
-        val sent = conn?.sentGeometry
+        val sent = conn?.sentSize
         val sentSurface = surface
         if (callback != null && sent != null && sentSurface != null) {
             try {
                 callback.onSurfaceDestroyed(
-                    Bundleable.create(SurfaceContainer(sentSurface, sent.content.width, sent.content.height, sent.dpi)),
+                    Bundleable.create(SurfaceContainer(sentSurface, sent.width, sent.height, sent.dpi)),
                     object : IOnDoneCallback.Stub() {
                         override fun getInterfaceVersion(): Int = IOnDoneCallback.VERSION
                         override fun onSuccess(response: Bundleable?) = post(finish)
@@ -612,7 +627,7 @@ class CarAppBridge(
     private fun onSurfaceCallback(callback: ISurfaceCallback?) {
         val conn = connection ?: return
         conn.surfaceCallback = callback
-        conn.sentGeometry = null
+        conn.sentSize = null
         if (callback == null) {
             log("app cleared its surface callback")
             return
@@ -624,22 +639,21 @@ class CarAppBridge(
     private fun sendSurfaceIfReady(conn: Connection) {
         val callback = conn.surfaceCallback ?: return
         val surface = surface ?: return
-        val geom = geometry ?: return
-        val previous = conn.sentGeometry
-        if (previous == geom) return
-        conn.sentGeometry = geom
+        val size = surfaceSize ?: return
+        val previous = conn.sentSize
+        if (previous == size) return
+        conn.sentSize = size
         guarded("surface handoff") {
             if (previous != null) {
                 callback.onSurfaceDestroyed(
-                    Bundleable.create(SurfaceContainer(surface, previous.content.width, previous.content.height, previous.dpi)),
+                    Bundleable.create(SurfaceContainer(surface, previous.width, previous.height, previous.dpi)),
                     done(conn, "onSurfaceDestroyed"),
                 )
             }
-            val content = geom.content
-            log("sending a ${content.width}x${content.height} surface at ${geom.dpi} dpi")
+            log("sending a ${size.width}x${size.height} surface at ${size.dpi} dpi")
             listener.onSurfaceSent()
             callback.onSurfaceAvailable(
-                Bundleable.create(SurfaceContainer(surface, content.width, content.height, geom.dpi)),
+                Bundleable.create(SurfaceContainer(surface, size.width, size.height, size.dpi)),
                 done(conn, "onSurfaceAvailable"),
             )
             conn.sentVisible = null
@@ -651,9 +665,9 @@ class CarAppBridge(
     /** Sends the visible and stable areas if the app has its surface and they changed. */
     private fun sendAreas(conn: Connection) {
         val callback = conn.surfaceCallback ?: return
-        val geom = conn.sentGeometry ?: return
-        val visible = areaWithin(visibleArea, geom)
-        val stable = areaWithin(stableArea, geom)
+        val size = conn.sentSize ?: return
+        val visible = areaWithin(visibleArea, size)
+        val stable = areaWithin(stableArea, size)
         if (visible == conn.sentVisible && stable == conn.sentStable) return
         conn.sentVisible = visible
         conn.sentStable = stable
@@ -664,10 +678,9 @@ class CarAppBridge(
         }
     }
 
-    /** [area] clipped to the surface for [geometry]; the whole surface if it's unset or empty. */
-    private fun areaWithin(area: PixelRect?, geometry: VideoGeometry): Rect {
-        val content = geometry.content
-        val whole = Rect(0, 0, content.width, content.height)
+    /** [area] clipped to a surface of [size]; the whole surface if it's unset or empty. */
+    private fun areaWithin(area: PixelRect?, size: SurfaceSize): Rect {
+        val whole = Rect(0, 0, size.width, size.height)
         if (area == null) return whole
         val rect = Rect(area.left, area.top, area.right, area.bottom)
         return if (rect.intersect(whole) && !rect.isEmpty) rect else whole
