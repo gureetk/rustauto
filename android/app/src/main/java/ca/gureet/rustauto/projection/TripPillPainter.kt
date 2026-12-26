@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
@@ -44,6 +45,7 @@ class TripPillPainter(typeface: Typeface) : CanvasLayer.Painter {
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { this.typeface = typeface }
     private val maneuvers = ManeuverPainter()
     private val icon = RectF()
+    private val digit = Rect()
 
     /** Shows [trip] where [layout] puts it, or nothing if either is null. Any thread. */
     fun show(trip: TripPill?, layout: DriverMapLayout?) {
@@ -65,24 +67,28 @@ class TripPillPainter(typeface: Typeface) : CanvasLayer.Painter {
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         val (trip, layout) = content ?: return
         val parts = parts(trip)
-        val iconSize = if (trip.turn == null) 0f else layout.pillHeight * ICON_SIZE
-        val iconRoom = iconSize * (1 + ICON_GAP)
+        val visible = trip.turn?.let(maneuvers::visible)
+        // The side of the whole icon, edges included, for the arrow in it to be the right height.
+        val iconSide = if (visible == null) 0f else layout.pillHeight * ICON_HEIGHT / visible.height()
+        val iconRoom = if (visible == null) 0f else iconSide * visible.width() + layout.pillHeight * ICON_GAP
         text.textSize = layout.pillHeight * TEXT_SIZE
         val whole = text.measureText(parts.joinToString("") { it.first })
         val pill = layout.pill((iconRoom + whole).toInt() + 1)
         canvas.drawRoundRect(pill.toRectF(), pill.height / 2f, pill.height / 2f, fill)
         var x = pill.left + layout.pillPadding.toFloat()
-        if (trip.turn != null) {
-            val top = pill.top + (pill.height - iconSize) / 2f
-            icon.set(x, top, x + iconSize, top + iconSize)
+        val middle = pill.top + pill.height / 2f
+        if (trip.turn != null && visible != null) {
+            val left = x - iconSide * visible.left
+            val top = middle - iconSide * visible.centerY()
+            icon.set(left, top, left + iconSide, top + iconSide)
             maneuvers.draw(canvas, trip.turn, icon, WHITE, BACKGROUND)
             x += iconRoom
         }
         // Text too long for the pill is squeezed to fit.
         val room = pill.width - 2 * layout.pillPadding - iconRoom
         if (whole > room) text.textSize *= room / whole
-        val metrics = text.fontMetrics
-        val baseline = pill.top + pill.height / 2f - (metrics.ascent + metrics.descent) / 2f
+        text.getTextBounds("0", 0, 1, digit)
+        val baseline = middle - digit.exactCenterY()
         for ((part, color) in parts) {
             text.color = color
             canvas.drawText(part, x, baseline, text)
@@ -92,10 +98,10 @@ class TripPillPainter(typeface: Typeface) : CanvasLayer.Painter {
 
     companion object {
         private const val TEXT_SIZE = 0.52f
-        private const val ICON_SIZE = 0.68f
 
-        /** The space after the turn's icon, as a share of its size. */
-        private const val ICON_GAP = 0.15f
+        /** The turn's arrow, without the icon's empty edges, and the space after it. */
+        private const val ICON_HEIGHT = 0.46f
+        private const val ICON_GAP = 0.22f
         private const val BACKGROUND = 0xE61B1D22.toInt()
         private const val MIN_LUMA = 90
         private const val SEPARATOR = " \u00b7 "

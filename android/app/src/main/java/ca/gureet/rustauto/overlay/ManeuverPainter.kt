@@ -46,6 +46,27 @@ class ManeuverPainter {
     }
 
     /**
+     * Where [step]'s maneuver shows inside a square it's drawn in, as shares
+     * of the side: icons have empty edges, not always even. Null if nothing shows.
+     */
+    fun visible(step: StepCard): RectF? {
+        val bitmap = Bitmap.createBitmap(PROBE_PX, PROBE_PX, Bitmap.Config.ARGB_8888)
+        val side = PROBE_PX.toFloat()
+        draw(Canvas(bitmap), step, RectF(0f, 0f, side, side), Color.WHITE, Color.BLACK)
+        val pixels = IntArray(PROBE_PX * PROBE_PX)
+        bitmap.getPixels(pixels, 0, PROBE_PX, 0, 0, PROBE_PX, PROBE_PX)
+        bitmap.recycle()
+        val shown = pixels.indices.filter { Color.alpha(pixels[it]) >= 128 }
+        if (shown.isEmpty()) return null
+        return RectF(
+            shown.minOf { it % PROBE_PX } / side,
+            shown.first() / PROBE_PX / side,
+            (shown.maxOf { it % PROBE_PX } + 1) / side,
+            (shown.last() / PROBE_PX + 1) / side,
+        )
+    }
+
+    /**
      * Draws [image] fitted and centred in [area], over [background]. A
      * colourless image (an arrow meant to be tinted) is drawn in [onColor];
      * so is one whose tint wouldn't show on the background. Otherwise the
@@ -175,6 +196,7 @@ class ManeuverPainter {
     companion object {
         private const val TAG = "rustauto"
         private const val MAX_IMAGE_PX = 2048
+        private const val PROBE_PX = 96
         private const val MAX_CACHED_IMAGES = 6
 
         private fun opaque(color: Int): Int = color or (0xFF shl 24)
