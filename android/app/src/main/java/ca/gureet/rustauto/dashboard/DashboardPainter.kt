@@ -154,7 +154,7 @@ class DashboardPainter : CanvasLayer.Painter {
     }
 
     // The rail docking and floating again, in step with the app's card (CardMotion). GL thread only.
-    private val dock = Appearance(enterMs = Motion.ZOOM_MS, exitMs = Motion.ZOOM_MS)
+    private val dock = Appearance.fullScreen()
     private var drawnDock = 0f
 
     /** How far the rail is docked, 0 to 1. With animations off it's there at once. */
@@ -304,9 +304,9 @@ class DashboardPainter : CanvasLayer.Painter {
                 Control.MAPS -> drawAppIcon(canvas, f.icons.maps, Icon.MAPS, cx, cy, appIcon, theme, active)
                 Control.MUSIC -> drawAppIcon(canvas, f.icons.music, Icon.MUSIC, cx, cy, appIcon, theme, active)
                 Control.MESSAGES -> drawAppIcon(canvas, f.icons.messages, Icon.MESSAGES, cx, cy, appIcon, theme, active)
-                // The music screen is full screen too, so the toggle leads back to split screen.
+                // The other screens are full screen too, so the toggle leads back to split screen.
                 Control.TOGGLE -> {
-                    val icon = if (f.mediaOpen || f.launcherOpen || f.phoneOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
+                    val icon = if (f.docked || f.mediaOpen || f.launcherOpen || f.phoneOpen || layout.mode == DashboardMode.FULL) Icon.SPLIT else Icon.EXPAND
                     icons.draw(canvas, icon, cx, cy, layout.px(26f), theme.onSurface)
                 }
                 Control.APPS -> icons.draw(canvas, Icon.APPS, cx, cy, layout.px(26f), theme.onSurface)

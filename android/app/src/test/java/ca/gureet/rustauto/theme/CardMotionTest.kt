@@ -103,13 +103,17 @@ class CardMotionTest {
             val start = m.motion(0, card, 1f)
             assertTrue(start.scale < 0.2f)
             assertEquals(332 - start.pivotX, start.dx)
-            assertEquals(1f, m.motion(Motion.ZOOM_MS, card, 1f).scale, 0f)
+            // Round on the way, solid well before it's there, and square once it is.
+            val mid = m.motion(Motion.FULL_SCREEN_MS / 2, card, 1f)
+            assertEquals(1f, mid.alpha, 0f)
+            assertTrue(mid.clip!!.corner > 0)
+            assertEquals(CanvasLayer.LayerMotion.NONE, m.motion(Motion.FULL_SCREEN_MS, card, 1f))
 
             m.sync(false, 1_000)
-            val end = m.motion(1_000 + Motion.ZOOM_MS - 1, card, 1f)
+            val end = m.motion(1_000 + Motion.FULL_SCREEN_MS - 1, card, 1f)
             assertTrue(end.scale < 0.3f)
             assertTrue(end.alpha < 0.2f)
-            assertFalse(m.visible(1_000 + Motion.ZOOM_MS))
+            assertFalse(m.visible(1_000 + Motion.FULL_SCREEN_MS))
         }
     }
 
@@ -122,7 +126,7 @@ class CardMotionTest {
         m.sync(true, 0)
         assertEquals(332, m.motion(0, card, 1f).let { it.pivotX + it.dx })
         m.sync(false, 1_000)
-        val end = m.motion(1_000 + Motion.ZOOM_MS - 1, card, 1f)
+        val end = m.motion(1_000 + Motion.FULL_SCREEN_MS - 1, card, 1f)
         assertTrue(end.pivotX + end.dx < 100)
     }
 
@@ -133,8 +137,8 @@ class CardMotionTest {
         m.sync(true, 0)
         m.leaveForApp()
         m.sync(false, 1_000)
-        assertEquals(CanvasLayer.LayerMotion.NONE, m.motion(1_000 + Motion.ZOOM_MS - 1, card, 1f))
-        assertFalse(m.visible(1_000 + Motion.ZOOM_MS))
+        assertEquals(CanvasLayer.LayerMotion.NONE, m.motion(1_000 + Motion.FULL_SCREEN_MS - 1, card, 1f))
+        assertFalse(m.visible(1_000 + Motion.FULL_SCREEN_MS))
     }
 
     @Test
