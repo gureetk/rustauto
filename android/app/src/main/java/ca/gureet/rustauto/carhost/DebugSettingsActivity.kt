@@ -60,9 +60,6 @@ class DebugSettingsActivity : SettingsPage() {
                 HostSettings.saveDriverDisplay(this, choice)
             })
         }
-        content.addView(switch(R.string.driver_display_fade, HostSettings.driverDisplayFade(this)) {
-            HostSettings.saveDriverDisplayFade(this, it)
-        })
         content.addView(switch(R.string.driver_display_arrival, HostSettings.driverDisplayArrival(this)) {
             HostSettings.saveDriverDisplayArrival(this, it)
         })

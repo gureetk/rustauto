@@ -281,9 +281,10 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   map for that screen (Vela Maps needs a version that draws one). The car says
   which edges it draws its gauges over (`content_insets`, field 2 of the video
   config's `UiConfig`); the app is told to keep the vehicle inside them
-  (`DriverMapLayout`). Two settings apply at once: darkening a map's edges
-  (off, since cars seem to do it themselves), and a pill with the time and distance left and the arrival
-  (`ArrivalPillPainter`, off). rustauto draws no turn strip there: a Volvo
+  (`DriverMapLayout`). A setting that
+  applies at once adds a pill with the time and distance left and the arrival
+  (`ArrivalPillPainter`, off). The car fades the edges under its gauges itself.
+  rustauto draws no turn strip there: a Volvo
   draws its own from turn data on the navigation channel, which rustauto
   doesn't send yet. A
   further setting claims navigation: a navigation focus request,

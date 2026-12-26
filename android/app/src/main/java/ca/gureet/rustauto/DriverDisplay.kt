@@ -12,7 +12,6 @@ import ca.gureet.rustauto.projection.CoveredEdges
 import ca.gureet.rustauto.projection.DriverAppMap
 import ca.gureet.rustauto.projection.DriverDisplayPainter
 import ca.gureet.rustauto.projection.DriverMapLayout
-import ca.gureet.rustauto.projection.EdgeFadePainter
 import ca.gureet.rustauto.projection.MapApp
 
 /** What became of the driver display in a session. */
@@ -49,8 +48,6 @@ enum class DriverDisplayChoice {
 /** The driver display's settings. */
 data class DriverDisplayOptions(
     val choice: DriverDisplayChoice,
-    /** Darken a map's edges, under the car's gauges. */
-    val fade: Boolean,
     /** Show the time and distance left and the arrival over the app's own map. */
     val arrival: Boolean,
 )
@@ -91,10 +88,6 @@ class DriverDisplay(
     )
     private var mirror: MapMirror? = null
 
-    /** Darkens the map's edges, over the map. */
-    private var fade: CanvasLayer? = null
-    private val fadePainter = EdgeFadePainter()
-
     /** Time and distance left, over the app's own map. */
     private var pill: CanvasLayer? = null
     private val pillPainter = ArrivalPillPainter()
@@ -121,17 +114,12 @@ class DriverDisplay(
             val created = CanvasLayer(content.width, content.height, content, painter)
             layer = created
             layers.add(created, LayerStack.Z_BASE)
-            val edges = CanvasLayer(content.width, content.height, content, fadePainter)
-            fade = edges
-            layers.add(edges, LayerStack.Z_STATUS)
             val arrival = CanvasLayer(content.width, content.height, content, pillPainter)
             pill = arrival
             layers.add(arrival, LayerStack.Z_STATUS)
         } else if (geometry != this.geometry) {
             existing.resize(content.width, content.height, content)
             painter.repaint()
-            fade?.resize(content.width, content.height, content)
-            fadePainter.repaint()
             pill?.resize(content.width, content.height, content)
             pillPainter.repaint()
         }
@@ -153,8 +141,7 @@ class DriverDisplay(
         options = next
         Log.i(
             TAG,
-            "driver display: ${next.choice.name.lowercase()}, edges ${if (next.fade) "faded" else "as they are"}, " +
-                "arrival ${if (next.arrival) "shown" else "left out"}",
+            "driver display: ${next.choice.name.lowercase()}, arrival ${if (next.arrival) "shown" else "left out"}",
         )
         applyChoice()
     }
@@ -168,7 +155,6 @@ class DriverDisplay(
     private fun applyChoice() {
         val copy = options.choice == DriverDisplayChoice.MAP
         painter.map = options.choice != DriverDisplayChoice.TEST_PICTURE
-        fade?.visible = painter.map && options.fade
         mirror?.let {
             it.layer.visible = copy
             it.wanted = copy && showing
@@ -238,10 +224,6 @@ class DriverDisplay(
     fun release() {
         encoder.closeAndJoin()
         layer?.let {
-            layers.remove(it)
-            it.release()
-        }
-        fade?.let {
             layers.remove(it)
             it.release()
         }
