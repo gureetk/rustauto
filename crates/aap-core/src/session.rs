@@ -28,7 +28,7 @@ use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
 use crate::video::{VideoChannel, VideoRejectReason, VideoState};
-use crate::video_stats::VideoStats;
+use crate::video_stats::{Report, VideoStats};
 use crate::wire_fields::{channel_descriptor_bytes, channel_descriptor_field_numbers, hex};
 use crate::writer::{OutgoingMessage, Priority};
 
@@ -40,6 +40,9 @@ use crate::writer::{OutgoingMessage, Priority};
 const LEGACY_MAJOR_VERSION: u16 = 1;
 const NEWEST_LEGACY_VERSION: (u16, u16) = (1, 7);
 const NEWEST_VERSION: (u16, u16) = (6, 1);
+
+// Head units that ask for this major version or newer don't acknowledge media.
+const ACKLESS_MAJOR_VERSION: u16 = 6;
 
 // Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio,
 // mic and video channels.
@@ -175,6 +178,10 @@ pub enum SessionInput {
         /// `false` to send as `AV_MEDIA_WITH_TIMESTAMP_INDICATION` consuming one credit.
         codec_config: bool,
     },
+    /// The transport finished writing a [`Self::VideoFrame`]. It says so for
+    /// every one, in order; the session only needs it when the head unit
+    /// doesn't acknowledge frames.
+    VideoWritten,
     /// Ask the head unit to show its own screen instead of rustauto's (the
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
@@ -878,6 +885,8 @@ pub struct Session {
     state: SessionState,
     tls_installed: bool,
     negotiated_version: Option<(u16, u16)>,
+    /// Whether the version the head unit asked for has it acknowledge video.
+    video_acks: bool,
     /// When the head unit last sent anything.
     last_heard: Option<Instant>,
     head_unit: Option<HeadUnitInfo>,
@@ -931,6 +940,7 @@ impl Session {
             state: SessionState::AwaitingVersion,
             tls_installed: false,
             negotiated_version: None,
+            video_acks: true,
             last_heard: None,
             head_unit: None,
             channels: BTreeMap::new(),
@@ -1011,6 +1021,7 @@ impl Session {
                 timestamp_us,
                 codec_config,
             } => self.handle_video_frame(data, timestamp_us, codec_config, now),
+            SessionInput::VideoWritten => Ok(self.handle_video_written(now)),
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
             SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
             SessionInput::RestartVideo => Ok(self.handle_restart_video(now)),
@@ -1307,6 +1318,7 @@ impl Session {
             );
         }
         self.negotiated_version = Some(answer);
+        self.video_acks = major < ACKLESS_MAJOR_VERSION;
         outputs.push(SessionOutput::Send(control_outgoing(
             ControlMessage::VersionResponse {
                 major: answer.0,
@@ -1740,8 +1752,14 @@ impl Session {
                             self.close_with_goodbye(cause, &mut outputs);
                             return Ok(outputs);
                         };
-                        let (video, setup_outputs) =
+                        let (mut video, setup_outputs) =
                             VideoChannel::open(msg.channel, config_index_u32, chosen_config);
+                        if !self.video_acks {
+                            tracing::info!(
+                                "this protocol version has no video acknowledgements; pacing by what is written"
+                            );
+                            video.expect_no_acks();
+                        }
                         self.video = Some(video);
                         outputs.extend(setup_outputs);
                     }
@@ -1969,6 +1987,14 @@ impl Session {
         Ok(outputs)
     }
 
+    fn handle_video_written(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let Some(video) = self.video.as_mut().filter(|video| !video.acks()) else {
+            return Vec::new();
+        };
+        self.video_stats.acked(now, 1);
+        video.on_frame_written()
+    }
+
     /// Logs the periodic video summary, and warns once when the phone has
     /// sent no frame for a while although the head unit has room: then the
     /// freeze is on the phone's side (drawing or encoding), not the car's.
@@ -1992,6 +2018,10 @@ impl Session {
             .video_stats
             .report(now, focused, video.in_flight(), max_unacked)
         {
+            let report = Report {
+                acks: video.acks(),
+                ..report
+            };
             tracing::info!(channel = video.channel(), "{report}");
         }
         let native = video.state() == VideoState::Unfocused;
@@ -2010,7 +2040,7 @@ impl Session {
     fn check_video_stall(&mut self, now: Instant) {
         let Some(video) = self.video.as_ref().filter(|v| v.window_is_full()) else {
             if self.video_stall_logged {
-                tracing::info!("video is moving again; the head unit acknowledged a frame");
+                tracing::info!("video is moving again; the head unit took a frame");
             }
             self.video_full_since = None;
             self.video_stall_logged = false;
@@ -2028,7 +2058,8 @@ impl Session {
                 quiet_ms = self
                     .last_heard
                     .map(|heard| now.saturating_duration_since(heard).as_millis()),
-                "video stalled: the head unit has not acknowledged a frame, so no new frames can be sent"
+                acks = video.acks(),
+                "video stalled: the head unit has not taken a frame, so no new frames can be sent"
             );
         }
     }

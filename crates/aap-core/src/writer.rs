@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 
+use crate::av;
 use crate::error::{TlsError, TransportError};
 use crate::framing::{self, Frame, MessageFlags};
 use crate::transport::SharedTls;
@@ -371,7 +372,18 @@ impl WriterQueue {
     ///   messages, and returns the error.
     /// - On normal close, finishes any message already in flight, drops and
     ///   logs remaining queued messages, and returns `Ok(())`.
-    pub fn run<W: Write>(self, mut writer: W, tls: SharedTls) -> Result<(), TransportError> {
+    pub fn run<W: Write>(self, writer: W, tls: SharedTls) -> Result<(), TransportError> {
+        self.run_with(writer, tls, || {})
+    }
+
+    /// [`Self::run`], calling `video_written` after each video frame or codec
+    /// config is written.
+    pub(crate) fn run_with<W: Write>(
+        self,
+        mut writer: W,
+        tls: SharedTls,
+        video_written: impl Fn(),
+    ) -> Result<(), TransportError> {
         loop {
             let msg = match self.pop_next() {
                 Ok(NextAction::Message(msg)) => msg,
@@ -387,6 +399,7 @@ impl WriterQueue {
                 }
             };
 
+            let is_video = msg.priority == Priority::Video && av::is_media(&msg.payload);
             if let Err(err) = write_message(&mut writer, &tls, msg) {
                 let dropped = close_and_drain(&self.inner);
                 log_exit_dropped(dropped, Some(&err));
@@ -401,6 +414,10 @@ impl WriterQueue {
             state.in_flight = false;
             if state.is_empty() {
                 self.inner.drained.notify_all();
+            }
+            drop(state);
+            if is_video {
+                video_written();
             }
         }
     }

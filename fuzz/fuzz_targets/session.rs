@@ -35,7 +35,9 @@ fuzz_target!(|data: &[u8]| {
     let mut session = Session::new(config, Arc::new(StubBackend), new_shared_tls());
     let mut now = Instant::now();
 
-    let setup = setup_messages();
+    // Newer head units don't acknowledge video, which changes the pacing.
+    let (major, minor) = if progress & 0x80 == 0 { (1, 7) } else { (6, 1) };
+    let setup = setup_messages(major, minor);
     let steps = usize::from(progress) % (setup.len() + 1);
     for input in setup.into_iter().take(steps) {
         session
@@ -50,6 +52,7 @@ fuzz_target!(|data: &[u8]| {
                 now += Duration::from_millis(u64::from(op) * 40);
                 SessionInput::Tick
             }
+            1 if op & 0x80 != 0 => SessionInput::VideoWritten,
             1 => SessionInput::RestartVideo,
             2 => SessionInput::ExitToNative,
             3 => SessionInput::ReturnFromNative,
@@ -90,13 +93,9 @@ fuzz_target!(|data: &[u8]| {
 });
 
 /// What a head unit sends from the start until its screen shows the phone.
-fn setup_messages() -> Vec<SessionInput> {
+fn setup_messages(major: u16, minor: u16) -> Vec<SessionInput> {
     let mut messages = vec![
-        control_message(
-            0,
-            false,
-            &ControlMessage::VersionRequest { major: 1, minor: 7 },
-        ),
+        control_message(0, false, &ControlMessage::VersionRequest { major, minor }),
         control_message(
             0,
             false,

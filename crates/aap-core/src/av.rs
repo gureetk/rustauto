@@ -178,6 +178,18 @@ impl AvMessage {
     }
 }
 
+/// Whether an encoded message carries media: a frame or codec config.
+#[must_use]
+pub(crate) fn is_media(payload: &[u8]) -> bool {
+    let [hi, lo, ..] = payload else {
+        return false;
+    };
+    matches!(
+        u16::from_be_bytes([*hi, *lo]),
+        msg_id::AV_MEDIA_WITH_TIMESTAMP_INDICATION | msg_id::AV_MEDIA_INDICATION
+    )
+}
+
 /// Encodes an [`AvMessage`] into its plaintext wire payload (2-byte big-endian
 /// message id followed by the message body).
 #[must_use]
