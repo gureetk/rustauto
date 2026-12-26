@@ -22,6 +22,8 @@ import androidx.car.app.ICarApp
 import androidx.car.app.IOnDoneCallback
 import androidx.car.app.ISurfaceCallback
 import androidx.car.app.OnDoneCallback
+import androidx.car.app.SessionInfo
+import androidx.car.app.SessionInfoIntentEncoder
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.OnCheckedChangeDelegate
 import androidx.car.app.model.OnClickDelegate
@@ -42,6 +44,7 @@ import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.template.CarScreen
 import ca.gureet.rustauto.template.MapGesture
 import ca.gureet.rustauto.template.TemplateTap
+import java.util.UUID
 import kotlin.math.min
 
 /**
@@ -78,6 +81,8 @@ class CarAppBridge(
     private val context: Context,
     private val target: ComponentName,
     private val listener: Listener,
+    /** Host the app's session for the instrument cluster, the driver display, instead of the main screen's. */
+    private val driverDisplay: Boolean = false,
 ) {
     interface Listener {
         /** Progress or a problem, for the car screen and the phone UI. Main thread. */
@@ -108,6 +113,10 @@ class CarAppBridge(
     }
 
     private val main = Handler(Looper.getMainLooper())
+
+    /** A new id for each bridge, so that a new one never gets the session an old one is leaving. */
+    private val sessionInfo =
+        if (driverDisplay) SessionInfo(SessionInfo.DISPLAY_TYPE_CLUSTER, UUID.randomUUID().toString()) else null
 
     private var bound = false
     private var stopped = false
@@ -391,8 +400,15 @@ class CarAppBridge(
         }
     }
 
-    private fun bind() {
+    /** Names the app, and for the driver display its screen: Android then gives each session a binder of its own. */
+    private fun appIntent(): Intent {
         val intent = Intent(CarApps.ACTION_CAR_APP_SERVICE).setComponent(target)
+        sessionInfo?.let { SessionInfoIntentEncoder.encode(it, intent) }
+        return intent
+    }
+
+    private fun bind() {
+        val intent = appIntent()
         val accepted = try {
             context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         } catch (e: SecurityException) {
@@ -442,6 +458,10 @@ class CarAppBridge(
                     )
                     return@done
                 }
+                if (driverDisplay && level < DRIVER_DISPLAY_API_LEVEL) {
+                    fail("no driver display at API level $level", "${label()} has no map for this screen")
+                    return@done
+                }
                 handshake(conn, level)
             },
         )
@@ -460,7 +480,7 @@ class CarAppBridge(
 
     private fun create(conn: Connection) {
         val geom = geometry ?: return fail("no video geometry before onAppCreate", "Internal error: no screen size")
-        val intent = Intent(CarApps.ACTION_CAR_APP_SERVICE).setComponent(target)
+        val intent = appIntent()
         conn.app.onAppCreate(
             carHost,
             intent,
@@ -769,7 +789,7 @@ class CarAppBridge(
     }
 
     private fun log(line: String) {
-        Log.i(TAG, line)
+        Log.i(TAG, if (driverDisplay) "driver display: $line" else line)
     }
 
     companion object {
@@ -783,6 +803,9 @@ class CarAppBridge(
 
         /** `CarToast.LENGTH_LONG`. */
         private const val TOAST_LONG = 1
+
+        /** The first Car App API level with sessions for the instrument cluster. */
+        private const val DRIVER_DISPLAY_API_LEVEL = 6
 
         private const val MAX_REBINDS = 3
         private const val REBIND_DELAY_MS = 1_000L

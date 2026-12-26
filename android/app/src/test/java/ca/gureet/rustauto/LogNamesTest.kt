@@ -21,6 +21,7 @@ class LogNamesTest {
     @Test
     fun velaKeepsItsName() {
         assertEquals("Vela", LogNames.app("app.vela"))
+        assertEquals("Vela test", LogNames.app("app.vela.dev"))
     }
 
     @Test

@@ -28,6 +28,7 @@ class SwitchingScene(
     private val onExitToCar: () -> Unit,
     private val onRestartPicture: () -> Unit,
     private val onNavigating: (Boolean) -> Unit,
+    private val onMapApp: (MapApp) -> Unit = {},
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     @Volatile
@@ -49,6 +50,7 @@ class SwitchingScene(
         onExitToCar,
         onRestartPicture,
         onNavigating,
+        onMapApp,
         onSwitchApp = { next -> main.post { switchTo(next) } },
     )
 

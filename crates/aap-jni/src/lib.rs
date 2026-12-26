@@ -50,7 +50,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use aap_core::navigation::NavigationClaim;
-use aap_core::session::{SessionConfig, SessionEnd};
+use aap_core::session::{CoveredEdges, SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use jni::errors::Error as JniError;
@@ -365,7 +365,21 @@ impl HostEvents for JniEvents {
         self.frame_rejected("onFrameRejected", jni_str!("onFrameRejected"), reason);
     }
 
-    fn on_driver_display_started(&mut self, video: &VideoStart) {
+    fn on_driver_display_started(&mut self, video: &VideoStart, covered: CoveredEdges) {
+        self.invoke("onDriverDisplayCovered", |env, cb| {
+            env.call_method(
+                cb,
+                jni_str!("onDriverDisplayCovered"),
+                jni_sig!((left: jint, top: jint, right: jint, bottom: jint) -> void),
+                &[
+                    JValue::Int(clamp_u32_to_jint(covered.left)),
+                    JValue::Int(clamp_u32_to_jint(covered.top)),
+                    JValue::Int(clamp_u32_to_jint(covered.right)),
+                    JValue::Int(clamp_u32_to_jint(covered.bottom)),
+                ],
+            )?;
+            Ok(())
+        });
         self.video_started(
             "onDriverDisplayStarted",
             jni_str!("onDriverDisplayStarted"),

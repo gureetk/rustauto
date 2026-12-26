@@ -633,6 +633,36 @@ impl VideoCodec {
     }
 }
 
+/// How many pixels in from each side of the shown picture (the stream without
+/// its margins) a head unit may cover with something of its own, such as the
+/// gauges on a driver display. Zero if it doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CoveredEdges {
+    /// From the left.
+    pub left: u32,
+    /// From the top.
+    pub top: u32,
+    /// From the right.
+    pub right: u32,
+    /// From the bottom.
+    pub bottom: u32,
+}
+
+impl CoveredEdges {
+    fn from_config(config: &wifi::VideoConfig) -> Self {
+        config
+            .ui_config
+            .as_ref()
+            .and_then(|ui| ui.content_insets.as_ref())
+            .map_or_else(Self::default, |insets| Self {
+                left: insets.left(),
+                top: insets.top(),
+                right: insets.right(),
+                bottom: insets.bottom(),
+            })
+    }
+}
+
 /// Plain Rust representation of one advertised video configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoConfigInfo {
@@ -648,6 +678,8 @@ pub struct VideoConfigInfo {
     pub margin_left: u32,
     /// How much of `margin_height` is above the picture.
     pub margin_top: u32,
+    /// The edges of the shown picture the head unit draws over itself.
+    pub covered: CoveredEdges,
     /// Display density in DPI.
     pub dpi: u32,
     /// Optional additional color/pixel depth value.
@@ -2814,6 +2846,7 @@ fn parse_channel_descriptor(
                         margin_height: margins.height,
                         margin_left: margins.left,
                         margin_top: margins.top,
+                        covered: CoveredEdges::from_config(cfg),
                         dpi: cfg.dpi,
                         additional_depth: cfg.additional_depth,
                         codec: VideoCodec::from_wire(cfg.video_codec_type),
@@ -2935,6 +2968,7 @@ mod tests {
                     left: Some(left),
                     right: Some(right),
                 }),
+                content_insets: None,
             }),
         };
         let margins = |width, height, left, top| Margins {
@@ -2978,6 +3012,34 @@ mod tests {
     }
 
     #[test]
+    fn the_edges_a_car_draws_over_are_read_from_the_wire() {
+        use prost::Message as _;
+        // ui_config (11) as a Volvo's driver display has it: { margins (1)
+        // { bottom 360 }, content insets (2) { top 160, bottom 155, left 600,
+        // right 600 }, and two fields this crate doesn't read }.
+        let wire = [
+            0x5a, 0x29, 0x0a, 0x09, 0x08, 0x00, 0x10, 0xe8, 0x02, 0x18, 0x00, 0x20, 0x00, 0x12,
+            0x0c, 0x08, 0xa0, 0x01, 0x10, 0x9b, 0x01, 0x18, 0xd8, 0x04, 0x20, 0xd8, 0x04, 0x1a,
+            0x0c, 0x08, 0xa0, 0x01, 0x10, 0x9b, 0x01, 0x18, 0xd8, 0x04, 0x20, 0xd8, 0x04, 0x20,
+            0x02,
+        ];
+        let config = wifi::VideoConfig::decode(&wire[..]).expect("decodes");
+        assert_eq!(
+            CoveredEdges::from_config(&config),
+            CoveredEdges {
+                left: 600,
+                top: 160,
+                right: 600,
+                bottom: 155,
+            }
+        );
+        assert_eq!(
+            CoveredEdges::from_config(&wifi::VideoConfig::default()),
+            CoveredEdges::default()
+        );
+    }
+
+    #[test]
     fn a_video_config_in_a_codec_rustauto_can_send_is_preferred() {
         // MediaCodecType of each config, whether rustauto can send H.265, and
         // the chosen index and codec.
@@ -3003,6 +3065,7 @@ mod tests {
                     margin_height: 0,
                     margin_left: 0,
                     margin_top: 0,
+                    covered: CoveredEdges::default(),
                     dpi: 160,
                     additional_depth: None,
                     codec: VideoCodec::from_wire(raw),
@@ -3024,6 +3087,7 @@ mod tests {
                     margin_height: 0,
                     margin_left: 0,
                     margin_top: 0,
+                    covered: CoveredEdges::default(),
                     dpi: 160,
                     additional_depth: None,
                     codec: VideoCodec::H264,

@@ -22,8 +22,8 @@ pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
 use aap_core::navigation::NavigationClaim;
 use aap_core::runner::run_session;
 use aap_core::session::{
-    CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
-    VideoCodec, VideoConfigInfo, VideoFps, VideoResolution,
+    CloseCause, CoveredEdges, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput,
+    SessionState, VideoCodec, VideoConfigInfo, VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
@@ -346,8 +346,9 @@ pub trait HostEvents: Send + 'static {
     /// full window ([`VideoRejectReason::WindowFull`]) shouldn't happen.
     fn on_frame_rejected(&mut self, reason: &VideoRejectReason);
     /// The head unit shows the driver display's stream: like
-    /// [`Self::on_video_started`], for [`SessionHost::submit_driver_display`].
-    fn on_driver_display_started(&mut self, _video: &VideoStart) {}
+    /// [`Self::on_video_started`], for [`SessionHost::submit_driver_display`],
+    /// and `covered` is what the car draws over it.
+    fn on_driver_display_started(&mut self, _video: &VideoStart, _covered: CoveredEdges) {}
     /// Like [`Self::on_keyframe_needed`], for the driver display.
     fn on_driver_display_keyframe_needed(&mut self) {}
     /// The head unit shows something of its own on the driver display.
@@ -818,8 +819,14 @@ fn dispatch_driver_display_event<E: HostEvents>(events: &mut E, event: DriverDis
             max_unacked,
         } => {
             let video = VideoStart::new(&config, max_unacked);
-            tracing::info!("driver display started: {video}");
-            events.on_driver_display_started(&video);
+            tracing::info!(
+                "driver display started: {video}, the car covers {} left, {} top, {} right, {} bottom",
+                config.covered.left,
+                config.covered.top,
+                config.covered.right,
+                config.covered.bottom
+            );
+            events.on_driver_display_started(&video, config.covered);
         }
         DriverDisplayEvent::KeyframeNeeded => events.on_driver_display_keyframe_needed(),
         DriverDisplayEvent::Paused => {

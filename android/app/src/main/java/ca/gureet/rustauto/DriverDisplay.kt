@@ -7,8 +7,13 @@ import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.MapMirror
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
+import ca.gureet.rustauto.projection.ArrivalPillPainter
+import ca.gureet.rustauto.projection.CoveredEdges
+import ca.gureet.rustauto.projection.DriverAppMap
 import ca.gureet.rustauto.projection.DriverDisplayPainter
+import ca.gureet.rustauto.projection.DriverMapLayout
 import ca.gureet.rustauto.projection.EdgeFadePainter
+import ca.gureet.rustauto.projection.MapApp
 
 /** What became of the driver display in a session. */
 enum class DriverDisplayState {
@@ -36,12 +41,25 @@ enum class DriverDisplayChoice {
 
     /** A copy of the car app's map from the main screen ([MapMirror]). */
     MAP,
+
+    /** The map the car app draws for this screen itself ([DriverAppMap]). */
+    APP_MAP,
 }
+
+/** The driver display's settings. */
+data class DriverDisplayOptions(
+    val choice: DriverDisplayChoice,
+    /** Darken a map's edges, under the car's gauges. */
+    val fade: Boolean,
+    /** Show the time and distance left and the arrival over the app's own map. */
+    val arrival: Boolean,
+)
 
 /**
  * The car's second screen, behind the steering wheel, in one session: its own
  * video stream with its own encoder. It shows a test picture
- * ([DriverDisplayPainter]) or a copy of the main screen's map ([MapMirror]).
+ * ([DriverDisplayPainter]), a copy of the main screen's map ([MapMirror]) or
+ * the map the app draws for it ([DriverAppMap]).
  *
  * Main thread only, except where noted.
  */
@@ -52,7 +70,7 @@ class DriverDisplay(
     private val mainLayers: LayerStack,
     /** Told how big a map the copy needs, when it's about to be shown. */
     private val onMapCopy: (width: Int, height: Int) -> Unit,
-    private var choice: DriverDisplayChoice,
+    private var options: DriverDisplayOptions,
     onError: (String) -> Unit,
 ) {
     private val layers = LayerStack()
@@ -76,6 +94,13 @@ class DriverDisplay(
     /** Darkens the map's edges, over the map. */
     private var fade: CanvasLayer? = null
     private val fadePainter = EdgeFadePainter()
+
+    /** Time and distance left, over the app's own map. */
+    private var pill: CanvasLayer? = null
+    private val pillPainter = ArrivalPillPainter()
+    private val appMap = DriverAppMap(context, layers) { painter.noMap = it }
+    private var mapApp = MapApp()
+    private var covered = CoveredEdges()
     private var showing = false
     private var layer: CanvasLayer? = null
     private var geometry: VideoGeometry? = null
@@ -83,12 +108,13 @@ class DriverDisplay(
     private var route = false
 
     init {
-        painter.map = choice == DriverDisplayChoice.MAP
+        painter.map = options.choice != DriverDisplayChoice.TEST_PICTURE
         describe()
     }
 
-    /** The car shows the stream, laid out as [geometry]. */
-    fun onStarted(geometry: VideoGeometry) {
+    /** The car shows the stream, laid out as [geometry], and may cover its [covered] edges. */
+    fun onStarted(geometry: VideoGeometry, covered: CoveredEdges) {
+        this.covered = covered
         val content = geometry.content
         val existing = layer
         if (existing == null) {
@@ -98,11 +124,16 @@ class DriverDisplay(
             val edges = CanvasLayer(content.width, content.height, content, fadePainter)
             fade = edges
             layers.add(edges, LayerStack.Z_STATUS)
+            val arrival = CanvasLayer(content.width, content.height, content, pillPainter)
+            pill = arrival
+            layers.add(arrival, LayerStack.Z_STATUS)
         } else if (geometry != this.geometry) {
             existing.resize(content.width, content.height, content)
             painter.repaint()
             fade?.resize(content.width, content.height, content)
             fadePainter.repaint()
+            pill?.resize(content.width, content.height, content)
+            pillPainter.repaint()
         }
         if (mirror == null || geometry != this.geometry) replaceMirror(content)
         this.geometry = geometry
@@ -116,23 +147,60 @@ class DriverDisplay(
         applyChoice()
     }
 
-    /** Shows [next] from the next frame. Turning the display off waits for the next session. */
-    fun show(next: DriverDisplayChoice) {
-        if (next == choice || next == DriverDisplayChoice.OFF) return
-        choice = next
-        Log.i(TAG, "driver display: showing the ${if (next == DriverDisplayChoice.MAP) "map" else "test picture"}")
+    /** Applies [next] from the next frame. Turning the display off waits for the next session. */
+    fun show(next: DriverDisplayOptions) {
+        if (next == options || next.choice == DriverDisplayChoice.OFF) return
+        options = next
+        Log.i(
+            TAG,
+            "driver display: ${next.choice.name.lowercase()}, edges ${if (next.fade) "faded" else "as they are"}, " +
+                "arrival ${if (next.arrival) "shown" else "left out"}",
+        )
         applyChoice()
     }
 
+    /** Which map app runs on the main screen, its theme or its turn data changed. */
+    fun onMapApp(app: MapApp) {
+        mapApp = app
+        showAppMap()
+    }
+
     private fun applyChoice() {
-        val map = choice == DriverDisplayChoice.MAP
-        painter.map = map
-        fade?.visible = map
+        val copy = options.choice == DriverDisplayChoice.MAP
+        painter.map = options.choice != DriverDisplayChoice.TEST_PICTURE
+        fade?.visible = painter.map && options.fade
         mirror?.let {
-            it.layer.visible = map
-            it.wanted = map && showing
+            it.layer.visible = copy
+            it.wanted = copy && showing
             if (it.wanted) onMapCopy(it.width, it.height)
         }
+        showAppMap()
+    }
+
+    /** Starts, updates or stops the app's own map. While the car shows something else, the app needn't draw it. */
+    private fun showAppMap() {
+        val wanted = options.choice == DriverDisplayChoice.APP_MAP
+        if (!wanted) painter.noMap = context.getString(R.string.driver_display_picture_no_map)
+        val geometry = geometry
+        val app = mapApp.component
+        if (!wanted || !showing || geometry == null || app == null) {
+            pillPainter.show(null, null)
+            appMap.show(null)
+            return
+        }
+        val eta = mapApp.navigation?.eta.takeIf { options.arrival }
+        val layout = DriverMapLayout.of(geometry.content.width, geometry.content.height, covered, pill = eta != null)
+        pillPainter.show(eta, layout)
+        appMap.show(DriverAppMap.Wanted(app, geometry, layout.map, mapApp.night))
+    }
+
+    /**
+     * The session is ending: tells the app to stop drawing its map.
+     * [onStopped] runs on the main thread once it has.
+     */
+    fun stop(onStopped: () -> Unit) {
+        pillPainter.show(null, null)
+        appMap.stop(onStopped)
     }
 
     private fun replaceMirror(area: PixelRect) {
@@ -164,7 +232,7 @@ class DriverDisplay(
     }
 
     /**
-     * Frees everything. Waits for the encoder, so not on the main thread, and
+     * Frees everything. Call after [stop] finished. Waits for the encoder, so not on the main thread, and
      * only once the main screen's encoder is closed: it draws the map's copy.
      */
     fun release() {
@@ -174,6 +242,10 @@ class DriverDisplay(
             it.release()
         }
         fade?.let {
+            layers.remove(it)
+            it.release()
+        }
+        pill?.let {
             layers.remove(it)
             it.release()
         }

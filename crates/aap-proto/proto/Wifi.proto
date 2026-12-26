@@ -426,11 +426,13 @@ message Insets
     optional uint32 right = 4;
 }
 
-// How newer head units describe the layout. Only the margins, the pixels they
-// don't show, are read.
+// How newer head units describe the layout: the margins, which they don't show,
+// and inside those the edges they draw over themselves, such as the gauges
+// beside a driver display's map.
 message UiConfig
 {
     optional Insets margins = 1;
+    optional Insets content_insets = 2;
 }
 
 message AVChannel

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import ca.gureet.rustauto.DriverDisplayChoice
+import ca.gureet.rustauto.DriverDisplayOptions
 import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.VideoTuning
 import ca.gureet.rustauto.dashboard.DashboardMode
@@ -55,6 +56,8 @@ object HostSettings {
     private const val KEY_RESTART_BUTTON = "restart_picture_button"
     private const val KEY_RETURN_AFTER_CALL = "return_after_call"
     private const val KEY_DRIVER_DISPLAY = "driver_display_choice"
+    private const val KEY_DRIVER_FADE = "driver_display_fade"
+    private const val KEY_DRIVER_ARRIVAL = "driver_display_arrival"
     private const val KEY_CLAIM_NAVIGATION = "claim_navigation"
     private const val TEST_PATTERN = "test_pattern"
 
@@ -199,6 +202,27 @@ object HostSettings {
     fun saveDriverDisplay(context: Context, choice: DriverDisplayChoice) {
         prefs(context).edit().putString(KEY_DRIVER_DISPLAY, choice.name).apply()
     }
+
+    /** Debugging: darken the edges of a map on the driver display, under the car's gauges. Applies at once. */
+    fun driverDisplayFade(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_FADE, true)
+
+    fun saveDriverDisplayFade(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DRIVER_FADE, on).apply()
+    }
+
+    /**
+     * Debugging: the time and distance left over the app's own map on the
+     * driver display. Off until a test shows what the car adds by itself.
+     * Applies at once.
+     */
+    fun driverDisplayArrival(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_ARRIVAL, false)
+
+    fun saveDriverDisplayArrival(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DRIVER_ARRIVAL, on).apply()
+    }
+
+    fun driverDisplayOptions(context: Context) =
+        DriverDisplayOptions(driverDisplay(context), driverDisplayFade(context), driverDisplayArrival(context))
 
     /**
      * Debugging: tell the car that rustauto navigates, while [driverDisplay]
