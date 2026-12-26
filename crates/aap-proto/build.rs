@@ -3,7 +3,7 @@
 
 use std::error::Error;
 
-const PROTOS: &[&str] = &["proto/Wifi.proto"];
+const PROTOS: &[&str] = &["proto/Wifi.proto", "proto/Navigation.proto"];
 
 fn main() -> Result<(), Box<dyn Error>> {
     for proto in PROTOS {

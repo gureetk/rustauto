@@ -49,7 +49,7 @@ use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use aap_core::navigation::NavigationClaim;
+use aap_core::navigation::{NavigationClaim, Turn, TurnDistance};
 use aap_core::session::{CoveredEdges, SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
@@ -927,6 +927,66 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetNavigation<'caller>(
             }
         }
     }));
+}
+
+/// Tells the head unit the next turn and how far it is; a negative number is a
+/// value that isn't known. Non-blocking; it's sent while a route is claimed.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetTurn<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+    maneuver: jint,
+    exit_number: jint,
+    exit_angle: jint,
+    road: JString<'caller>,
+    cue: JString<'caller>,
+    meters: jint,
+    display_value: JString<'caller>,
+    display_unit: jint,
+    seconds: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = unowned_env.with_env(|env| -> Result<(), JniError> {
+            let turn = Turn {
+                maneuver: u32::try_from(maneuver).unwrap_or_default(),
+                exit_number: u32::try_from(exit_number).ok(),
+                exit_angle: u32::try_from(exit_angle).ok(),
+                road: road.try_to_string(env)?,
+                cue: cue.try_to_string(env)?,
+            };
+            let distance = TurnDistance {
+                meters: u32::try_from(meters).unwrap_or_default(),
+                display_value: display_value.try_to_string(env)?,
+                display_unit: u32::try_from(display_unit).unwrap_or_default(),
+                seconds: u64::try_from(seconds).ok(),
+            };
+            set_turn(handle, Some((turn, distance)));
+            Ok(())
+        });
+        outcome.resolve::<jni::errors::LogErrorAndDefault>();
+    }));
+}
+
+/// Tells the head unit that there's no turn to show. Non-blocking.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeClearTurn<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| set_turn(handle, None)));
+}
+
+fn set_turn(handle: jlong, turn: Option<(Turn, TurnDistance)>) {
+    if let Some(ptr) = handle_to_ptr(handle) {
+        // SAFETY: Caller guarantees `handle` is live and not concurrently
+        // freed by `nativeRelease`. `SessionHost::set_turn` takes `&self`.
+        let host = unsafe { &*ptr };
+        if host.set_turn(turn).is_err() {
+            tracing::debug!("turn ignored: session closed");
+        }
+    }
 }
 
 /// Asks the head unit to show its own screen instead of rustauto's.

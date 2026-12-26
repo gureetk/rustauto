@@ -10,6 +10,7 @@ import android.text.format.DateFormat
 import android.util.Log
 import android.view.KeyEvent
 import ca.gureet.rustauto.carhost.CarAppBridge
+import ca.gureet.rustauto.carhost.CarTurn
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.carhost.VoiceAssistant
@@ -111,14 +112,16 @@ interface Scene {
             onRestartPicture: () -> Unit,
             /** The map app started or stopped navigating a route. */
             onNavigating: (Boolean) -> Unit,
+            /** The next turn of its route changed, or there's none. A route that stops ends it too. */
+            onTurn: (CarTurn?) -> Unit,
             /** Which map app runs, its theme or its turn data changed. */
             onMapApp: (MapApp) -> Unit = {},
         ): Scene = when (choice) {
             VideoSourceChoice.TestPattern -> TestPatternScene(layers)
             VideoSourceChoice.NoMapApp ->
-                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating, onMapApp)
+                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating, onTurn, onMapApp)
             is VideoSourceChoice.CarApp ->
-                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating, onMapApp)
+                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating, onTurn, onMapApp)
         }
     }
 }
@@ -204,6 +207,7 @@ class CarAppScene(
     /** The rail's Restart picture button: stop the video and start it again. */
     private val onRestartPicture: () -> Unit,
     private val onNavigating: (Boolean) -> Unit = {},
+    private val onTurn: (CarTurn?) -> Unit = {},
     private val onMapApp: (MapApp) -> Unit = {},
     /** The app launcher picked another car app: the session should show it instead ([SwitchingScene]). */
     private val onSwitchApp: (VideoSourceChoice.CarApp) -> Unit = {},
@@ -383,6 +387,10 @@ class CarAppScene(
 
         override fun onNavigating(active: Boolean) {
             if (!stopped) this@CarAppScene.onNavigating(active)
+        }
+
+        override fun onTurn(turn: CarTurn?) {
+            if (!stopped) this@CarAppScene.onTurn(turn)
         }
 
         override fun onScreen(screen: CarScreen?) {

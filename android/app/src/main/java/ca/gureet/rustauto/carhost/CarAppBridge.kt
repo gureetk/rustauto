@@ -101,6 +101,9 @@ class CarAppBridge(
         /** The app started or stopped navigating a route, or stopped altogether. Main thread. */
         fun onNavigating(active: Boolean)
 
+        /** The next turn of the app's route changed, or there's none (null). Main thread. */
+        fun onTurn(turn: CarTurn?)
+
         /**
          * The app's current screen, or null when it has none (it stopped).
          * Called after every template fetch, often with an equal screen.
@@ -206,6 +209,7 @@ class CarAppBridge(
                 conn.navigating = true
                 listener.onNavigating(true)
                 publishNavigation(conn)
+                publishTurn(conn)
             }
         }
 
@@ -620,6 +624,18 @@ class CarAppBridge(
         }
         conn.trip = trip
         publishNavigation(conn)
+        publishTurn(conn)
+    }
+
+    private fun publishTurn(conn: Connection) {
+        if (!conn.alive || !conn.navigating) return
+        val turn = try {
+            conn.trip?.let { reader.turn(it) }
+        } catch (e: Exception) {
+            log("couldn't read the trip's next turn: $e")
+            null
+        }
+        listener.onTurn(turn)
     }
 
     /** Reads the turn cards from the current template and trip, and hands them to the listener. */

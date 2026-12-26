@@ -1,0 +1,58 @@
+// The turn messages of the navigation channel that Wifi.proto doesn't have.
+// Written for rustauto; see README.md for where the field numbers are from.
+syntax = "proto2";
+
+package rustauto.navigation;
+
+// 0x8006, phone -> head unit: the turns ahead, nearest first.
+message NavigationState
+{
+    repeated NavigationStep steps = 1;
+}
+
+message NavigationStep
+{
+    optional NavigationManeuver maneuver = 1;
+    optional NavigationRoad road = 2;
+    optional NavigationCue cue = 4;
+}
+
+message NavigationManeuver
+{
+    // The numbers of androidx.car.app.navigation.model.Maneuver.
+    optional uint32 type = 1;
+    optional uint32 roundabout_exit_number = 2;
+    optional uint32 roundabout_exit_angle = 3;
+}
+
+message NavigationRoad
+{
+    optional string name = 1;
+}
+
+message NavigationCue
+{
+    // The same instruction in one or more lengths.
+    repeated string alternate_text = 1;
+}
+
+// 0x8007, phone -> head unit: how far the next turn is.
+message NavigationCurrentPosition
+{
+    optional NavigationStepDistance step_distance = 1;
+}
+
+message NavigationStepDistance
+{
+    optional NavigationDistance distance = 1;
+    optional uint64 time_to_step_seconds = 2;
+}
+
+message NavigationDistance
+{
+    optional uint32 meters = 1;
+    // The number to show, without its unit.
+    optional string display_value = 2;
+    // The numbers of androidx.car.app.model.Distance.
+    optional uint32 display_unit = 3;
+}

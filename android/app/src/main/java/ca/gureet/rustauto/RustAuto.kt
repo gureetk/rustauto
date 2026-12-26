@@ -87,6 +87,28 @@ object RustAuto {
     external fun nativeSetNavigation(handle: Long, claimed: Boolean, route: Boolean)
 
     /**
+     * Tells the head unit the next turn, for a driver display that draws it
+     * itself; -1 is a number that isn't known. It's sent only while
+     * [nativeSetNavigation] claims a route. Same threading rules as
+     * [nativeStop].
+     */
+    external fun nativeSetTurn(
+        handle: Long,
+        maneuver: Int,
+        exitNumber: Int,
+        exitAngle: Int,
+        road: String,
+        cue: String,
+        meters: Int,
+        displayValue: String,
+        displayUnit: Int,
+        seconds: Long,
+    )
+
+    /** Tells the head unit that there's no turn to show. Same threading rules as [nativeStop]. */
+    external fun nativeClearTurn(handle: Long)
+
+    /**
      * Asks the head unit to show its own screen (the "exit" button on the
      * rail). The session stays connected; the car's Android Auto icon brings
      * it back. Same threading rules as [nativeStop].

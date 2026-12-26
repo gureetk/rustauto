@@ -414,6 +414,7 @@ class RustAutoService : Service() {
                     tellNavigation(it)
                 }
             },
+            onTurn = { turn -> activeSession?.takeIf { it.id == sessionId }?.handle?.setTurn(turn) },
             onMapApp = { app -> activeSession?.takeIf { it.id == sessionId }?.driverDisplay?.onMapApp(app) },
         )
         val driverDisplay = if (HostSettings.driverDisplay(this) == DriverDisplayChoice.OFF) {
@@ -437,7 +438,8 @@ class RustAutoService : Service() {
 
     /**
      * Tells the car whether rustauto navigates, and with a route or without:
-     * only while the driver display is in use and the setting is on.
+     * only while the driver display is in use and the setting is on. With a
+     * route claimed the car also gets its turns ([SessionHandle.setTurn]).
      */
     private fun tellNavigation(session: ActiveSession) {
         val display = session.driverDisplay ?: return

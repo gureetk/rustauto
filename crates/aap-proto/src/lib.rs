@@ -6,6 +6,7 @@
 //! - [`wifi`]: the main AAP protocol (control, AV, input, sensor, navigation,
 //!   media and Wi-Fi channels). The upstream package is named
 //!   `androidauto.wifi`, but it covers the whole protocol.
+//! - [`navigation`]: the turn messages [`wifi`] lacks.
 
 #![allow(
     missing_docs,
@@ -19,6 +20,11 @@
 /// Main AAP protocol messages (`androidauto.wifi` package).
 pub mod wifi {
     include!(concat!(env!("OUT_DIR"), "/androidauto.wifi.rs"));
+}
+
+/// Turn messages of the navigation channel (`rustauto.navigation` package).
+pub mod navigation {
+    include!(concat!(env!("OUT_DIR"), "/rustauto.navigation.rs"));
 }
 
 #[cfg(test)]

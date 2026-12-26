@@ -113,19 +113,8 @@ internal class AppContent(private val context: Context) {
         return RouteInfo(duration, length, notes)
     }
 
-    fun distance(distance: Distance): String? {
-        val unit = when (distance.displayUnit) {
-            Distance.UNIT_METERS -> DistanceUnit.METERS
-            Distance.UNIT_KILOMETERS -> DistanceUnit.KILOMETERS
-            Distance.UNIT_KILOMETERS_P1 -> DistanceUnit.KILOMETERS_P1
-            Distance.UNIT_MILES -> DistanceUnit.MILES
-            Distance.UNIT_MILES_P1 -> DistanceUnit.MILES_P1
-            Distance.UNIT_FEET -> DistanceUnit.FEET
-            Distance.UNIT_YARDS -> DistanceUnit.YARDS
-            else -> DistanceUnit.METERS
-        }
-        return NavFormat.distance(distance.displayDistance, unit)
-    }
+    fun distance(distance: Distance): String? =
+        NavFormat.distance(distance.displayDistance, DistanceUnit.of(distance.displayUnit))
 
     /** The app's icon, loaded, with the tint it asked for; null for a standard icon or one that won't load. */
     fun image(icon: CarIcon?): AppImage? {

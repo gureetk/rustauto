@@ -8,6 +8,7 @@ import android.util.Log
 import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.R
 import ca.gureet.rustauto.carhost.CarAppBridge
+import ca.gureet.rustauto.carhost.CarTurn
 import ca.gureet.rustauto.carhost.CarApps
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.MapFrame
@@ -154,6 +155,7 @@ class DriverAppMap(
         // The main screen's session has the route, the buttons and the messages.
         override fun onNavigation(display: NavDisplay?) = Unit
         override fun onNavigating(active: Boolean) = Unit
+        override fun onTurn(turn: CarTurn?) = Unit
         override fun onScreen(screen: CarScreen?) = Unit
         override fun onToast(text: String, long: Boolean) = Unit
     }
