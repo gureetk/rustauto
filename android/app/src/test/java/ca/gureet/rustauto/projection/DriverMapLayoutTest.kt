@@ -20,7 +20,7 @@ class DriverMapLayoutTest {
     @Test
     fun theArrivalPillGetsRoomBelowTheMap() {
         val layout = DriverMapLayout.of(1920, 720, covered, pill = true)
-        val pill = layout.pill(300)
+        val pill = layout.pill(301)
         assertTrue(layout.map.bottom < pill.top)
         assertTrue(pill.bottom < layout.clear.bottom)
         assertEquals(960, pill.left + pill.width / 2)
