@@ -59,6 +59,8 @@ fuzz_target!(|data: &[u8]| {
             1 if op & 0x80 != 0 => SessionInput::VideoWritten {
                 channel: video_channel(op),
             },
+            1 if op & 0x40 != 0 => SessionInput::RecoverDriverDisplay,
+            1 if op & 0x20 != 0 => SessionInput::RecoverVideo,
             1 => SessionInput::RestartVideo,
             2 => SessionInput::ExitToNative,
             3 if op & 0x80 != 0 => SessionInput::Navigation(match op >> 5 & 0x3 {

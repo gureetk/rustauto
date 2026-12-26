@@ -3546,6 +3546,72 @@ fn unit_the_driver_display_streams_beside_the_main_screen() {
 }
 
 #[test]
+fn unit_each_screen_recovers_without_the_other() {
+    use aap_core::video::{RESTART_GAP, VideoState};
+
+    let now = Instant::now();
+    let mut session = driver_display_session();
+    drive_unit_to_both_screens(&mut session, now, (1, 7));
+    let main_state = |session: &Session| session.video().map(|video| video.state());
+
+    // The driver display: STOP, then START after the gap. It isn't reported
+    // as paused, which would mean that the car shows something else there.
+    let outputs = session
+        .handle(SessionInput::RecoverDriverDisplay, now)
+        .expect("recover");
+    let sent = sent_messages(&outputs);
+    assert_eq!(sent.len(), 1, "{outputs:?}");
+    assert_eq!(sent[0].channel, CH_DRIVER_DISPLAY);
+    assert!(matches!(
+        driver_display_events(&outputs)[..],
+        [DriverDisplayEvent::Window { available: 0 }]
+    ));
+    assert_eq!(main_state(&session), Some(VideoState::Focused));
+    let now = now + RESTART_GAP;
+    let outputs = session.handle(SessionInput::Tick, now).expect("tick");
+    assert!(matches!(
+        driver_display_events(&outputs)[..],
+        [
+            DriverDisplayEvent::Started { .. },
+            DriverDisplayEvent::KeyframeNeeded,
+            DriverDisplayEvent::Window { available: 2 }
+        ]
+    ));
+
+    // The main screen: the same, without a request for the screen.
+    let outputs = session
+        .handle(SessionInput::RecoverVideo, now)
+        .expect("recover");
+    assert!(matches!(
+        sent_video(&outputs)[..],
+        [AvMessage::StopIndication(_)]
+    ));
+    assert!(driver_display_events(&outputs).is_empty());
+    let now = now + RESTART_GAP;
+    let outputs = session.handle(SessionInput::Tick, now).expect("tick");
+    assert!(matches!(
+        sent_video(&outputs)[..],
+        [AvMessage::StartIndication(_)]
+    ));
+
+    // While the car shows its own screens, it does nothing.
+    let native = AvMessage::VideoFocusIndication(wifi::VideoFocusIndication {
+        focus_mode: 2,
+        unrequested: true,
+    });
+    for (channel, recover) in [
+        (CH_VIDEO, SessionInput::RecoverVideo),
+        (CH_DRIVER_DISPLAY, SessionInput::RecoverDriverDisplay),
+    ] {
+        session
+            .handle(av_msg(channel, &native), now)
+            .expect("focus lost");
+        let outputs = session.handle(recover, now).expect("ignored");
+        assert!(outputs.is_empty(), "{outputs:?}");
+    }
+}
+
+#[test]
 fn unit_a_refused_driver_display_never_ends_the_session() {
     let now = Instant::now();
     let unavailable = |outputs: &[SessionOutput]| {

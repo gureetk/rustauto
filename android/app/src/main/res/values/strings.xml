@@ -24,6 +24,7 @@
     <string name="restart_restarting">Restarting the picture</string>
     <string name="restart_asking">Asking the car to show rustauto</string>
     <string name="restart_not_ready">Still connecting to the car</string>
+    <string name="picture_gave_up">The picture on the car screen stopped and restarting it didn\'t help. Press Restart picture to try again.</string>
     <string name="restart_not_connected">rustauto isn\'t connected to the car</string>
     <string name="btn_choose_nav_app">Car screen settings</string>
     <string name="btn_export_logs">Export logs</string>
@@ -116,7 +117,7 @@
     <string name="driver_display_showing">Now: the car accepted the picture and is being sent it</string>
     <string name="driver_display_hidden">Now: the car is keeping its own picture there</string>
     <string name="driver_display_unavailable">Now: this car didn\'t offer it or refused it. The log says why.</string>
-    <string name="driver_display_error">Driver display: %1$s</string>
+    <string name="driver_display_gave_up">The driver display\'s picture stopped and restarting it didn\'t help. Plug the phone in again to get it back.</string>
     <string name="driver_display_choice_off">Off</string>
     <string name="driver_display_choice_picture">Test picture</string>
     <string name="driver_display_choice_map">Map from the main screen</string>

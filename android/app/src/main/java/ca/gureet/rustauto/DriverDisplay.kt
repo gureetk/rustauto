@@ -69,7 +69,8 @@ class DriverDisplay(
     /** Told how big a map the copy needs, when it's about to be shown. */
     private val onMapCopy: (width: Int, height: Int) -> Unit,
     private var options: DriverDisplayOptions,
-    onError: (String) -> Unit,
+    /** Its picture failed and restarting it hasn't helped. Called on the encoder's thread. */
+    onGaveUp: () -> Unit,
 ) {
     private val layers = LayerStack()
 
@@ -80,7 +81,7 @@ class DriverDisplay(
         // Unchanged pictures are left out, so a map standing still sends very little.
         tuning = { VideoTuning() },
         onFrameSubmitted = {},
-        onEncoderError = onError,
+        onGaveUp = onGaveUp,
         stream = VideoStream.DRIVER_DISPLAY,
     )
     private val painter = DriverDisplayPainter(

@@ -153,8 +153,30 @@ impl DriverDisplay {
             .unwrap_or_default()
     }
 
-    /// Logs once when the head unit doesn't answer the request for the screen.
-    pub(crate) fn tick(&mut self, now: Instant) {
+    /// Restarts the stream because the phone's encoder failed. Leaves out
+    /// [`DriverDisplayEvent::Paused`], which says the head unit shows
+    /// something else.
+    pub(crate) fn recover(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let mut outputs = self
+            .video
+            .as_mut()
+            .map(|video| video.recover(now))
+            .unwrap_or_default();
+        outputs.retain(|output| !matches!(output, SessionOutput::Event(SessionEvent::VideoPaused)));
+        translate(outputs)
+    }
+
+    /// Starts the stream again after [`Self::recover`], and logs once when the
+    /// head unit doesn't answer the request for the screen.
+    pub(crate) fn tick(&mut self, now: Instant) -> Vec<SessionOutput> {
+        self.check_focus(now);
+        self.video
+            .as_mut()
+            .map(|video| translate(video.tick(now)))
+            .unwrap_or_default()
+    }
+
+    fn check_focus(&mut self, now: Instant) {
         if self.video.as_ref().map(VideoChannel::state) != Some(VideoState::AwaitingFocus) {
             self.asked_since = None;
             self.silence_logged = false;

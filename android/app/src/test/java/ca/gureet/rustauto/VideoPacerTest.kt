@@ -56,6 +56,28 @@ class VideoPacerTest {
     }
 
     @Test
+    fun waitingWithoutAnEncoderReallyWaitsAlthoughCreditsAreFree() {
+        val pacer = VideoPacer(frozenClock)
+        pacer.onVideoStarted(maxUnacked = 2, fps = 30)
+        assertTrue(pacer.canDraw())
+        val waiting = CountDownLatch(1)
+        val woke = CountDownLatch(1)
+        val waiter = Thread {
+            waiting.countDown()
+            pacer.awaitWake(TimeUnit.SECONDS.toNanos(30)) { false }
+            woke.countDown()
+        }.apply { start() }
+        waiting.await()
+        assertFalse(woke.await(100, TimeUnit.MILLISECONDS))
+        pacer.onClosed()
+        assertTrue(woke.await(5, TimeUnit.SECONDS))
+        waiter.join()
+
+        // A start that's already waiting ends it at once.
+        VideoPacer(frozenClock).awaitWake(TimeUnit.SECONDS.toNanos(30)) { true }
+    }
+
+    @Test
     fun encoderOutputResetsStallTimerAndOverdrawIsCapped() {
         var now = 0L
         val pacer = VideoPacer { now }
