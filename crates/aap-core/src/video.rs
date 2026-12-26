@@ -12,6 +12,10 @@
 //!    frames against `max_unacked`, rejects out-of-window or unfocused frames
 //!    without dropping or queuing silently, and sends codec config (SPS/PPS)
 //!    without consuming credits.
+//!    Head units on newer protocol versions send no acknowledgements
+//!    ([`VideoChannel::expect_no_acks`]); there a frame counts as in flight
+//!    until the transport has written it, so a slow connection still holds the
+//!    phone back.
 //! 5. Restarting the stream on request ([`VideoChannel::restart`]): it stops,
 //!    and [`RESTART_GAP`] later starts again with a new session id, without
 //!    giving up video focus.
@@ -145,6 +149,10 @@ pub struct VideoChannel {
     current_session_id: Option<i32>,
     in_flight: u32,
     last_emitted_available: u32,
+    /// Whether the head unit acknowledges frames. If not, `in_flight` counts
+    /// the frames the transport hasn't written yet, whichever stream they
+    /// belong to, so it carries over from one stream to the next.
+    acks: bool,
     /// Latest focus the head unit announced before `SETUP_RESPONSE` arrived.
     /// Applied once setup completes instead of being thrown away.
     early_focus: Option<FocusKind>,
@@ -172,6 +180,7 @@ impl VideoChannel {
             current_session_id: None,
             in_flight: 0,
             last_emitted_available: 0,
+            acks: true,
             early_focus: None,
             session_mismatch_logged: false,
         };
@@ -181,6 +190,39 @@ impl VideoChannel {
             config_index: video.config.codec.to_wire(),
         }));
         (video, vec![SessionOutput::Send(setup_req)])
+    }
+
+    /// The head unit won't acknowledge frames: a credit comes back when the
+    /// frame is written ([`Self::on_frame_written`]). Called right after
+    /// [`Self::open`].
+    pub fn expect_no_acks(&mut self) {
+        self.acks = false;
+    }
+
+    /// Whether the head unit acknowledges frames.
+    #[must_use]
+    pub const fn acks(&self) -> bool {
+        self.acks
+    }
+
+    /// The transport wrote a frame. That frees its credit if the head unit
+    /// doesn't acknowledge frames, and means nothing otherwise.
+    pub fn on_frame_written(&mut self) -> Vec<SessionOutput> {
+        let mut outputs = Vec::new();
+        if !self.acks {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            self.emit_window_if_changed(&mut outputs);
+        }
+        outputs
+    }
+
+    /// Forgets the frames of a stream that is over: the head unit won't
+    /// acknowledge them any more. Without acknowledgements they are still
+    /// waiting to be written.
+    const fn forget_in_flight(&mut self) {
+        if self.acks {
+            self.in_flight = 0;
+        }
     }
 
     /// Logical AAP channel id of this video channel.
@@ -319,7 +361,7 @@ impl VideoChannel {
             start_at: now.checked_add(RESTART_GAP).unwrap_or(now),
         };
         self.current_session_id = None;
-        self.in_flight = 0;
+        self.forget_in_flight();
         let mut outputs = vec![
             SessionOutput::Send(self.stop_msg()),
             SessionOutput::Send(self.media_msg(&Self::projected_focus())),
@@ -428,13 +470,13 @@ impl VideoChannel {
             outputs.push(SessionOutput::Send(self.stop_msg()));
             self.state = VideoState::Closed;
             self.current_session_id = None;
-            self.in_flight = 0;
+            self.forget_in_flight();
             outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
             self.emit_window_if_changed(&mut outputs);
         } else {
             self.state = VideoState::Closed;
             self.current_session_id = None;
-            self.in_flight = 0;
+            self.forget_in_flight();
         }
         outputs
     }
@@ -444,7 +486,7 @@ impl VideoChannel {
     pub fn mark_closed(&mut self) {
         self.state = VideoState::Closed;
         self.current_session_id = None;
-        self.in_flight = 0;
+        self.forget_in_flight();
     }
 
     fn on_setup_response(
@@ -634,7 +676,7 @@ impl VideoChannel {
     fn start_session(&mut self, cause: StartCause) -> Vec<SessionOutput> {
         let session_id = self.allocate_session_id();
         self.current_session_id = Some(session_id);
-        self.in_flight = 0;
+        self.forget_in_flight();
         self.state = VideoState::Focused;
         self.session_mismatch_logged = false;
 
@@ -675,6 +717,13 @@ impl VideoChannel {
             }),
             SessionOutput::Event(SessionEvent::KeyframeNeeded),
         ];
+        if self.available_credits() == 0 {
+            // The previous stream's frames still take up the whole window,
+            // which VideoStarted presents as free.
+            outputs.push(SessionOutput::Event(SessionEvent::VideoWindow {
+                available: 0,
+            }));
+        }
         self.emit_window_if_changed(&mut outputs);
         outputs
     }
@@ -685,7 +734,7 @@ impl VideoChannel {
         let was_unfocused = self.state == VideoState::Unfocused;
         self.state = VideoState::Unfocused;
         self.current_session_id = None;
-        self.in_flight = 0;
+        self.forget_in_flight();
 
         tracing::info!(
             channel = self.channel,
@@ -714,6 +763,16 @@ impl VideoChannel {
     }
 
     fn on_media_ack(&mut self, ack: wifi::AvMediaAckIndication) -> VideoStep {
+        if !self.acks {
+            // Its credits already came back when the frames were written.
+            tracing::debug!(
+                channel = self.channel,
+                session = ack.session,
+                value = ack.value,
+                "ignoring AV_MEDIA_ACK_INDICATION: this protocol version doesn't use them"
+            );
+            return VideoStep::empty();
+        }
         if self.state != VideoState::Focused {
             tracing::debug!(
                 channel = self.channel,
@@ -1584,6 +1643,77 @@ mod tests {
             .handle_message(&stale_ack, SessionState::Ready)
             .expect("stale ack ignored");
         assert!(stale_step.outputs.is_empty());
+        assert_eq!(video.in_flight(), 1);
+    }
+
+    #[test]
+    fn without_acks_a_written_frame_frees_its_credit() {
+        let (mut video, session) = setup_and_focus(2);
+        video.expect_no_acks();
+        let frame = Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]);
+        for ts in [100, 200] {
+            video.submit_frame(frame.clone(), ts, false).expect("room");
+        }
+        assert!(video.window_is_full());
+        assert!(matches!(
+            video.submit_frame(frame.clone(), 300, false),
+            Err(SessionError::VideoWindowFull { .. })
+        ));
+
+        // A head unit that acknowledges them anyway changes nothing.
+        let ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session,
+            value: 2,
+        }));
+        let step = video
+            .handle_message(&ack, SessionState::Ready)
+            .expect("ack ignored");
+        assert!(step.outputs.is_empty());
+        assert!(video.window_is_full());
+
+        assert!(matches!(
+            events(&video.on_frame_written()).as_slice(),
+            [SessionEvent::VideoWindow { available: 1 }]
+        ));
+        video.submit_frame(frame, 300, false).expect("room again");
+    }
+
+    #[test]
+    fn without_acks_unwritten_frames_still_count_after_a_restart() {
+        let t0 = Instant::now();
+        let (mut video, _) = setup_and_focus(2);
+        video.expect_no_acks();
+        let frame = Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]);
+        for ts in [100, 200] {
+            video.submit_frame(frame.clone(), ts, false).expect("room");
+        }
+
+        video.restart(t0);
+        let out = video.tick(t0 + RESTART_GAP);
+        assert!(matches!(
+            events(&out).as_slice(),
+            [
+                SessionEvent::VideoStarted { .. },
+                SessionEvent::KeyframeNeeded,
+                SessionEvent::VideoWindow { available: 0 }
+            ]
+        ));
+        for available in [1, 2] {
+            assert!(matches!(
+                events(&video.on_frame_written()).as_slice(),
+                [SessionEvent::VideoWindow { available: now }] if *now == available
+            ));
+        }
+        assert!(video.on_frame_written().is_empty());
+    }
+
+    #[test]
+    fn with_acks_a_written_frame_is_still_in_flight() {
+        let (mut video, _) = setup_and_focus(2);
+        video
+            .submit_frame(Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]), 100, false)
+            .expect("room");
+        assert!(video.on_frame_written().is_empty());
         assert_eq!(video.in_flight(), 1);
     }
 

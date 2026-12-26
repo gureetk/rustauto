@@ -34,6 +34,7 @@ pub use self::link::UsbLink;
 use crate::error::{FramingError, TlsError, TransportError};
 use crate::events::{EventSender, Room};
 use crate::framing::{self, Frame, FrameDecoder, Message, Reassembler};
+use crate::session::SessionInput;
 use crate::tls::TlsSession;
 use crate::writer::{QueueLimits, WriterHandle, WriterQueue};
 
@@ -179,6 +180,7 @@ impl Transport {
         let writer_handle = writer_queue.handle();
 
         let room = events.room();
+        let written = events.clone();
         let hub = Arc::new(Mutex::new(EventHub::new(events)));
 
         // Spawn the writer thread first: if spawning the reader thread fails,
@@ -194,7 +196,10 @@ impl Transport {
                         writer: writer_close,
                         hub: Arc::clone(&writer_hub),
                     };
-                    if let Err(err) = writer_queue.run(writer, writer_tls) {
+                    if let Err(err) = writer_queue.run_with(writer, writer_tls, || {
+                        // Fails only once the session is over.
+                        let _ = written.command(SessionInput::VideoWritten);
+                    }) {
                         finish_hub(&writer_hub, writer_close_reason(err));
                     }
                 })?;

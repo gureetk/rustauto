@@ -37,6 +37,9 @@ pub struct Report {
     pub frames: u32,
     /// Bytes of video sent in that time.
     pub bytes: u64,
+    /// Whether the head unit acknowledges frames. If not, `acked` and the
+    /// waits are about the frames written to the connection.
+    pub acks: bool,
     /// Frames the head unit acknowledged in that time.
     pub acked: u32,
     /// Average time from sending a frame to its acknowledgement.
@@ -67,7 +70,12 @@ impl fmt::Display for Report {
                 self.frames
             )?;
         }
-        write!(f, "; the car confirmed {}", self.acked)?;
+        let done = if self.acks {
+            "the car confirmed"
+        } else {
+            "written to the car:"
+        };
+        write!(f, "; {done} {}", self.acked)?;
         if let (Some(avg), Some(max)) = (self.wait_avg, self.wait_max) {
             write!(
                 f,
@@ -221,6 +229,7 @@ impl VideoStats {
             span,
             frames: self.frames,
             bytes: self.bytes,
+            acks: true,
             acked: self.acked,
             wait_avg,
             wait_max: self.wait_max,
@@ -272,6 +281,15 @@ mod tests {
         assert_eq!(
             report.to_string(),
             "video: 2 frames in 10.0 s (0.2 fps, 24 kbit/s); the car confirmed 2 after 31 ms on average, slowest 50 ms; 0 of 4 waiting; ping 9 ms"
+        );
+        let unacked = Report {
+            acks: false,
+            wait_avg: None,
+            ..report
+        };
+        assert_eq!(
+            unacked.to_string(),
+            "video: 2 frames in 10.0 s (0.2 fps, 24 kbit/s); written to the car: 2; 0 of 4 waiting; ping 9 ms"
         );
         // The counts start again.
         let next = stats.report(t0 + ms(20_000), true, 0, 4).expect("report");
