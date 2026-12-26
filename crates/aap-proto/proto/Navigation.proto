@@ -4,10 +4,16 @@ syntax = "proto2";
 
 package rustauto.navigation;
 
-// 0x8006, phone -> head unit: the turns ahead, nearest first.
+// 0x8006, phone -> head unit: the turns ahead, nearest first, and the stops.
 message NavigationState
 {
     repeated NavigationStep steps = 1;
+    repeated NavigationDestination destinations = 2;
+}
+
+message NavigationDestination
+{
+    optional string address = 1;
 }
 
 message NavigationStep
@@ -36,10 +42,21 @@ message NavigationCue
     repeated string alternate_text = 1;
 }
 
-// 0x8007, phone -> head unit: how far the next turn is.
+// 0x8007, phone -> head unit: how far the next turn and the
+// stops of 0x8006 are.
 message NavigationCurrentPosition
 {
     optional NavigationStepDistance step_distance = 1;
+    repeated NavigationDestinationDistance destination_distances = 2;
+    optional NavigationRoad current_road = 3;
+}
+
+message NavigationDestinationDistance
+{
+    optional NavigationDistance distance = 1;
+    // The clock time to show.
+    optional string estimated_time_at_arrival = 2;
+    optional uint64 time_to_arrival_seconds = 3;
 }
 
 message NavigationStepDistance

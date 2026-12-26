@@ -1,5 +1,6 @@
 package ca.gureet.rustauto
 
+import ca.gureet.rustauto.carhost.CarArrival
 import ca.gureet.rustauto.carhost.CarTurn
 import java.nio.ByteBuffer
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -67,6 +68,8 @@ class SessionHandle(initialHandle: Long = 0L) {
         lock.read {
             val handle = rawHandle
             if (handle == 0L) return
+            // The turn goes out as soon as it's set, so what goes with it is set first.
+            setArrival(handle, turn?.arrival)
             if (turn == null) {
                 RustAuto.nativeClearTurn(handle)
             } else {
@@ -77,12 +80,29 @@ class SessionHandle(initialHandle: Long = 0L) {
                     turn.exitAngle ?: -1,
                     turn.road,
                     turn.cue,
+                    turn.currentRoad.orEmpty(),
                     turn.distance.meters,
                     turn.distance.number,
                     turn.distance.unit.code,
                     turn.seconds ?: -1L,
                 )
             }
+        }
+    }
+
+    private fun setArrival(handle: Long, arrival: CarArrival?) {
+        if (arrival == null) {
+            RustAuto.nativeClearArrival(handle)
+        } else {
+            RustAuto.nativeSetArrival(
+                handle,
+                arrival.place,
+                arrival.distance?.meters ?: -1,
+                arrival.distance?.number.orEmpty(),
+                arrival.distance?.unit?.code ?: 0,
+                arrival.seconds ?: -1L,
+                arrival.clock.orEmpty(),
+            )
         }
     }
 

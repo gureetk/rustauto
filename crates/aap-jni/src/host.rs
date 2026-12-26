@@ -19,7 +19,7 @@ use aap_core::driver_display::DriverDisplayEvent;
 use aap_core::error::{TlsError, TransportError};
 use aap_core::events::{EventReceiver, EventSender, event_channel};
 pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
-use aap_core::navigation::{NavigationClaim, Turn, TurnDistance};
+use aap_core::navigation::{Arrival, NavigationClaim, Turn, TurnDistance};
 use aap_core::runner::run_session;
 use aap_core::session::{
     CloseCause, CoveredEdges, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput,
@@ -557,7 +557,12 @@ impl SessionHost {
     /// Tells the head unit the next turn and how far it is, or that there's
     /// none. Non-blocking.
     pub fn set_turn(&self, turn: Option<(Turn, TurnDistance)>) -> Result<(), HostError> {
-        self.send(SessionInput::Turn(turn))
+        self.send(SessionInput::Turn(turn.map(Box::new)))
+    }
+
+    /// Sets the end of the route that goes with the next turn. Non-blocking.
+    pub fn set_arrival(&self, arrival: Option<Arrival>) -> Result<(), HostError> {
+        self.send(SessionInput::Arrival(arrival))
     }
 
     /// Asks the head unit to show its own screen (the rail's exit button).

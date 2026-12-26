@@ -57,9 +57,11 @@ pub struct Turn {
     pub road: String,
     /// The instruction in words.
     pub cue: String,
+    /// The road the driver is on, if known.
+    pub current_road: Option<String>,
 }
 
-/// Leaves out the road and the instruction, which say where the driver is.
+/// Leaves out the roads and the instruction, which say where the driver is.
 impl fmt::Debug for Turn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Turn")
@@ -70,9 +72,9 @@ impl fmt::Debug for Turn {
     }
 }
 
-/// How far away the next turn is.
+/// A distance, and how to show it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TurnDistance {
+pub struct Distance {
     /// The distance in metres.
     pub meters: u32,
     /// The number to show, rounded for the driver, without its unit.
@@ -80,8 +82,35 @@ pub struct TurnDistance {
     /// The unit of `display_value`: a `UNIT_*` of the Android car app
     /// library's `Distance`, which uses the wire's numbers.
     pub display_unit: u32,
+}
+
+/// How far away the next turn is.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TurnDistance {
+    /// The distance to the turn.
+    pub distance: Distance,
     /// The time until the turn, if known.
     pub seconds: Option<u64>,
+}
+
+/// The end of the phone's route.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct Arrival {
+    /// The destination's address or name.
+    pub place: String,
+    /// The distance left, if known.
+    pub distance: Option<Distance>,
+    /// The time left, if known.
+    pub seconds: Option<u64>,
+    /// The time of arrival as text, if known.
+    pub clock: Option<String>,
+}
+
+/// Says nothing of where the driver is going, or when.
+impl fmt::Debug for Arrival {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Arrival").finish_non_exhaustive()
+    }
 }
 
 /// Who navigates: `NavFocusType` on the wire.
@@ -140,9 +169,10 @@ pub fn status(route: bool) -> Bytes {
     )
 }
 
-/// Encodes the next turn, or that there's none to show.
+/// Encodes the next turn and where the route ends, or that there's no turn to
+/// show.
 #[must_use]
-pub fn turn(turn: Option<&Turn>) -> Bytes {
+pub fn turn(turn: Option<&Turn>, arrival: Option<&Arrival>) -> Bytes {
     let steps = turn
         .map(|turn| turns::NavigationStep {
             maneuver: Some(turns::NavigationManeuver {
@@ -150,34 +180,65 @@ pub fn turn(turn: Option<&Turn>) -> Bytes {
                 roundabout_exit_number: turn.exit_number,
                 roundabout_exit_angle: turn.exit_angle,
             }),
-            road: Some(turns::NavigationRoad {
-                name: Some(turn.road.clone()),
-            }),
+            road: Some(road(&turn.road)),
             cue: Some(turns::NavigationCue {
                 alternate_text: vec![turn.cue.clone()],
             }),
         })
         .into_iter()
         .collect();
-    encode(msg_id::TURN, &turns::NavigationState { steps })
+    let destinations = arrival
+        .map(|arrival| turns::NavigationDestination {
+            address: Some(arrival.place.clone()),
+        })
+        .into_iter()
+        .collect();
+    encode(
+        msg_id::TURN,
+        &turns::NavigationState {
+            steps,
+            destinations,
+        },
+    )
 }
 
-/// Encodes how far the next turn is.
+/// Encodes how far the next turn and the end of the route are, and the road
+/// the driver is on.
 #[must_use]
-pub fn turn_distance(distance: &TurnDistance) -> Bytes {
+pub fn turn_distance(turn: &Turn, to_turn: &TurnDistance, arrival: Option<&Arrival>) -> Bytes {
+    let destination_distances = arrival
+        .map(|arrival| turns::NavigationDestinationDistance {
+            distance: arrival.distance.as_ref().map(distance),
+            estimated_time_at_arrival: arrival.clock.clone(),
+            time_to_arrival_seconds: arrival.seconds,
+        })
+        .into_iter()
+        .collect();
     encode(
         msg_id::TURN_DISTANCE,
         &turns::NavigationCurrentPosition {
             step_distance: Some(turns::NavigationStepDistance {
-                distance: Some(turns::NavigationDistance {
-                    meters: Some(distance.meters),
-                    display_value: Some(distance.display_value.clone()),
-                    display_unit: Some(distance.display_unit),
-                }),
-                time_to_step_seconds: distance.seconds,
+                distance: Some(distance(&to_turn.distance)),
+                time_to_step_seconds: to_turn.seconds,
             }),
+            destination_distances,
+            current_road: turn.current_road.as_deref().map(road),
         },
     )
+}
+
+fn road(name: &str) -> turns::NavigationRoad {
+    turns::NavigationRoad {
+        name: Some(name.to_owned()),
+    }
+}
+
+fn distance(distance: &Distance) -> turns::NavigationDistance {
+    turns::NavigationDistance {
+        meters: Some(distance.meters),
+        display_value: Some(distance.display_value.clone()),
+        display_unit: Some(distance.display_unit),
+    }
 }
 
 /// Reads who navigates from a control message, or `None` if it's another
@@ -230,6 +291,7 @@ mod tests {
             exit_angle: None,
             road: "B St".to_owned(),
             cue: "Exit".to_owned(),
+            current_road: None,
         };
         let mut expected = vec![0x80, 0x06, 0x0a, 22];
         expected.extend([0x0a, 4, 0x08, 34, 0x10, 2]);
@@ -237,22 +299,53 @@ mod tests {
         expected.extend(b"B St");
         expected.extend([0x22, 6, 0x0a, 4]);
         expected.extend(b"Exit");
-        assert_eq!(turn(Some(&roundabout)).as_ref(), expected);
-        assert_eq!(turn(None).as_ref(), [0x80, 0x06]);
+        assert_eq!(turn(Some(&roundabout), None).as_ref(), expected);
+        expected.extend([0x12, 6, 0x0a, 4]);
+        expected.extend(b"Park");
+        let park = Arrival {
+            place: "Park".to_owned(),
+            ..Arrival::default()
+        };
+        assert_eq!(turn(Some(&roundabout), Some(&park)).as_ref(), expected);
+        assert_eq!(turn(None, None).as_ref(), [0x80, 0x06]);
     }
 
     #[test]
     fn a_turn_distance_has_the_layout_android_auto_sends() {
-        let distance = TurnDistance {
-            meters: 100,
-            display_value: "0.1".to_owned(),
-            display_unit: 3,
+        let to_turn = TurnDistance {
+            distance: Distance {
+                meters: 100,
+                display_value: "0.1".to_owned(),
+                display_unit: 3,
+            },
             seconds: Some(9),
         };
+        let mut step = Turn::default();
         let mut expected = vec![0x80, 0x07, 0x0a, 13, 0x0a, 9, 0x08, 100, 0x12, 3];
         expected.extend(b"0.1");
         expected.extend([0x18, 3, 0x10, 9]);
-        assert_eq!(turn_distance(&distance).as_ref(), expected);
+        assert_eq!(turn_distance(&step, &to_turn, None).as_ref(), expected);
+
+        let arrival = Arrival {
+            place: "Park".to_owned(),
+            distance: Some(Distance {
+                meters: 5,
+                display_value: "5".to_owned(),
+                display_unit: 1,
+            }),
+            seconds: Some(60),
+            clock: Some("7:43".to_owned()),
+        };
+        step.current_road = Some("B St".to_owned());
+        expected.extend([0x12, 17, 0x0a, 7, 0x08, 5, 0x12, 1, b'5', 0x18, 1]);
+        expected.extend([0x12, 4]);
+        expected.extend(b"7:43");
+        expected.extend([0x18, 60, 0x1a, 6, 0x0a, 4]);
+        expected.extend(b"B St");
+        assert_eq!(
+            turn_distance(&step, &to_turn, Some(&arrival)).as_ref(),
+            expected
+        );
     }
 
     #[test]
@@ -260,9 +353,14 @@ mod tests {
         let turn = Turn {
             road: "Covell".to_owned(),
             cue: "Turn onto Covell".to_owned(),
+            current_road: Some("Covell".to_owned()),
             ..Turn::default()
         };
-        assert!(!format!("{turn:?}").contains("Covell"));
+        let arrival = Arrival {
+            place: "Covell".to_owned(),
+            ..Arrival::default()
+        };
+        assert!(!format!("{turn:?} {arrival:?}").contains("Covell"));
     }
 
     #[test]

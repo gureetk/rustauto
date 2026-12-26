@@ -25,7 +25,7 @@ use crate::driver_display::{self, DriverDisplay, DriverDisplayEvent};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
 use crate::input::{self, InputMessage, KeyInput, TouchInput};
-use crate::navigation::{self, NavigationClaim, NavigationFocus, Turn, TurnDistance};
+use crate::navigation::{self, Arrival, NavigationClaim, NavigationFocus, Turn, TurnDistance};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
@@ -45,6 +45,8 @@ const NEWEST_VERSION: (u16, u16) = (6, 1);
 /// The first version whose head units take turns as [`navigation::turn`] and
 /// [`navigation::turn_distance`]. Older ones have other messages for them.
 const FIRST_TURN_VERSION: (u16, u16) = (1, 6);
+/// How often the next turn is sent, unless the head unit asks for less.
+const TURN_INTERVAL: Duration = Duration::from_secs(1);
 
 // Head units that ask for this major version or newer don't acknowledge media.
 const ACKLESS_MAJOR_VERSION: u16 = 6;
@@ -212,9 +214,12 @@ pub enum SessionInput {
     /// before `Ready` it's kept until then.
     Navigation(NavigationClaim),
     /// The phone's next turn and how far it is, or `None` without one. The
-    /// head unit gets it while [`NavigationClaim::Route`] holds, no more often
-    /// than it asked for.
-    Turn(Option<(Turn, TurnDistance)>),
+    /// head unit gets it again and again while [`NavigationClaim::Route`]
+    /// holds, as Android Auto does, but no more often than it asked for.
+    Turn(Option<Box<(Turn, TurnDistance)>>),
+    /// The end of the phone's route, or `None` if it isn't known. Goes with
+    /// [`Self::Turn`].
+    Arrival(Option<Arrival>),
     /// Ask the head unit to show its own screen instead of rustauto's (the
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
@@ -991,9 +996,11 @@ pub struct Session {
     /// it has been told.
     navigation: NavigationClaim,
     navigation_told: NavigationClaim,
-    /// The same for the next turn, and when it may be told of a change.
-    turn: Option<(Turn, TurnDistance)>,
-    turn_told: Option<(Turn, TurnDistance)>,
+    /// The next turn and the route's end, the turn it was last told, and when
+    /// to tell it again.
+    turn: Option<Box<(Turn, TurnDistance)>>,
+    arrival: Option<Arrival>,
+    turn_told: Option<Turn>,
     next_turn_at: Option<Instant>,
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
@@ -1052,6 +1059,7 @@ impl Session {
             navigation: NavigationClaim::None,
             navigation_told: NavigationClaim::None,
             turn: None,
+            arrival: None,
             turn_told: None,
             next_turn_at: None,
             ready_at: None,
@@ -1144,6 +1152,7 @@ impl Session {
                 self.navigation = claim;
                 if claim != NavigationClaim::Route {
                     self.turn = None;
+                    self.arrival = None;
                 }
                 let mut outputs = Vec::new();
                 self.tell_navigation(&mut outputs);
@@ -1154,6 +1163,10 @@ impl Session {
                 let mut outputs = Vec::new();
                 self.tell_turn(now, &mut outputs);
                 Ok(outputs)
+            }
+            SessionInput::Arrival(arrival) => {
+                self.arrival = arrival;
+                Ok(Vec::new())
             }
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
             SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
@@ -1243,11 +1256,11 @@ impl Session {
         }
     }
 
-    /// Tells the head unit what changed about the next turn since it was last
-    /// told, once its minimum interval has passed.
+    /// Tells the head unit the next turn each time its interval has passed,
+    /// changed or not: its driver display may have started since the last time.
     fn tell_turn(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
         if self.navigation_told != NavigationClaim::Route
-            || self.turn == self.turn_told
+            || (self.turn.is_none() && self.turn_told.is_none())
             || self.next_turn_at.is_some_and(|next| now < next)
             || self.negotiated_version < Some(FIRST_TURN_VERSION)
         {
@@ -1264,16 +1277,22 @@ impl Session {
                 payload,
             }));
         };
-        let turn = self.turn.as_ref().map(|(turn, _)| turn);
-        if turn != self.turn_told.as_ref().map(|(turn, _)| turn) {
-            tracing::info!(?turn, "telling the head unit about the next turn: {turn:?}");
-            send(navigation::turn(turn));
+        let turn = self.turn.as_ref().map(|told| &told.0);
+        let arrival = self.arrival.as_ref();
+        if turn != self.turn_told.as_ref() {
+            let arrival = arrival.is_some();
+            tracing::info!(
+                ?turn,
+                arrival,
+                "telling the head unit about the next turn: {turn:?}, arrival known: {arrival}"
+            );
         }
-        if let Some((_, distance)) = &self.turn {
-            send(navigation::turn_distance(distance));
+        send(navigation::turn(turn, arrival));
+        if let Some((turn, distance)) = self.turn.as_deref() {
+            send(navigation::turn_distance(turn, distance, arrival));
         }
-        self.turn_told.clone_from(&self.turn);
-        self.next_turn_at = now.checked_add(min_interval);
+        self.turn_told = turn.cloned();
+        self.next_turn_at = now.checked_add(min_interval.max(TURN_INTERVAL));
     }
 
     fn handle_exit_to_native(&mut self) -> Vec<SessionOutput> {
@@ -2109,6 +2128,10 @@ impl Session {
                 return Ok(self.handle_sensor_message(msg.channel, &msg.payload));
             }
             let id = peek_msg_id(&msg.payload)?;
+            if open_navigation_channel(&self.channels).is_some_and(|(ch, _)| ch == msg.channel) {
+                tracing::info!("the head unit says 0x{id:04x} on the navigation channel");
+                return Ok(Vec::new());
+            }
             tracing::debug!(
                 channel = msg.channel,
                 id = format_args!("0x{id:04x}"),
@@ -3085,23 +3108,22 @@ mod tests {
     #[test]
     fn the_edges_a_car_draws_over_are_read_from_the_wire() {
         use prost::Message as _;
-        // ui_config (11) as a Volvo's driver display has it: { margins (1)
-        // { bottom 360 }, content insets (2) { top 160, bottom 155, left 600,
-        // right 600 }, and two fields this crate doesn't read }.
+        // ui_config (11) as a driver display may have it: { margins (1)
+        // { bottom 360 }, content insets (2) { top 120, bottom 120, left 500,
+        // right 500 }, and two fields this crate doesn't read }.
         let wire = [
-            0x5a, 0x29, 0x0a, 0x09, 0x08, 0x00, 0x10, 0xe8, 0x02, 0x18, 0x00, 0x20, 0x00, 0x12,
-            0x0c, 0x08, 0xa0, 0x01, 0x10, 0x9b, 0x01, 0x18, 0xd8, 0x04, 0x20, 0xd8, 0x04, 0x1a,
-            0x0c, 0x08, 0xa0, 0x01, 0x10, 0x9b, 0x01, 0x18, 0xd8, 0x04, 0x20, 0xd8, 0x04, 0x20,
-            0x02,
+            0x5a, 0x25, 0x0a, 0x09, 0x08, 0x00, 0x10, 0xe8, 0x02, 0x18, 0x00, 0x20, 0x00, 0x12,
+            0x0a, 0x08, 0x78, 0x10, 0x78, 0x18, 0xf4, 0x03, 0x20, 0xf4, 0x03, 0x1a, 0x0a, 0x08,
+            0x78, 0x10, 0x78, 0x18, 0xf4, 0x03, 0x20, 0xf4, 0x03, 0x20, 0x02,
         ];
         let config = wifi::VideoConfig::decode(&wire[..]).expect("decodes");
         assert_eq!(
             CoveredEdges::from_config(&config),
             CoveredEdges {
-                left: 600,
-                top: 160,
-                right: 600,
-                bottom: 155,
+                left: 500,
+                top: 120,
+                right: 500,
+                bottom: 120,
             }
         );
         assert_eq!(

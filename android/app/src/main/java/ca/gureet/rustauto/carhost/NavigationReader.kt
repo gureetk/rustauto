@@ -51,9 +51,7 @@ internal class NavigationReader(private val context: Context, private val conten
     fun turn(trip: Trip): CarTurn? {
         val step = trip.steps.firstOrNull() ?: return null
         val estimate = trip.stepTravelEstimates.firstOrNull() ?: return null
-        val distance = estimate.remainingDistance
-            ?.let { CarDistance.of(it.displayDistance, DistanceUnit.of(it.displayUnit)) }
-            ?: return null
+        val distance = carDistance(estimate) ?: return null
         val maneuver = step.maneuver
         val road = content.text(step.road)
         val cue = content.text(step.cue)
@@ -64,9 +62,28 @@ internal class NavigationReader(private val context: Context, private val conten
             // A car may show only one of the two.
             road = road ?: cue.orEmpty(),
             cue = cue ?: road.orEmpty(),
+            currentRoad = content.text(trip.currentRoad),
             distance = distance,
-            seconds = estimate.remainingTimeSeconds.takeIf { it >= 0 },
+            seconds = seconds(estimate),
+            arrival = arrival(trip),
         )
+    }
+
+    /** The end of [trip], after any stops on the way. */
+    private fun arrival(trip: Trip): CarArrival? {
+        val destination = trip.destinations.lastOrNull() ?: return null
+        val estimate = trip.destinationTravelEstimates.lastOrNull() ?: return null
+        val place = content.text(destination.address) ?: content.text(destination.name) ?: return null
+        return CarArrival(place, carDistance(estimate), seconds(estimate), clock(estimate))
+    }
+
+    private fun carDistance(estimate: TravelEstimate): CarDistance? =
+        estimate.remainingDistance?.let { CarDistance.of(it.displayDistance, DistanceUnit.of(it.displayUnit)) }
+
+    private fun seconds(estimate: TravelEstimate): Long? = estimate.remainingTimeSeconds.takeIf { it >= 0 }
+
+    private fun clock(estimate: TravelEstimate): String? = estimate.arrivalTimeAtDestination?.let {
+        NavFormat.clock(it.timeSinceEpochMillis, it.zoneOffsetSeconds, DateFormat.is24HourFormat(context))
     }
 
     private fun routing(info: RoutingInfo): Guidance.Routing = Guidance.Routing(
@@ -109,11 +126,9 @@ internal class NavigationReader(private val context: Context, private val conten
     }
 
     private fun eta(estimate: TravelEstimate): Eta? {
-        val time = estimate.remainingTimeSeconds.takeIf { it >= 0 }?.let { NavFormat.duration(it) }
+        val time = seconds(estimate)?.let { NavFormat.duration(it) }
         val distance = estimate.remainingDistance?.let { distance(it) }
-        val arrival = estimate.arrivalTimeAtDestination?.let {
-            NavFormat.clock(it.timeSinceEpochMillis, it.zoneOffsetSeconds, DateFormat.is24HourFormat(context))
-        }
+        val arrival = clock(estimate)
         if (time == null && distance == null && arrival == null) return null
         return Eta(
             remainingTime = time,

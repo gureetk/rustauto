@@ -49,7 +49,7 @@ use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use aap_core::navigation::{NavigationClaim, Turn, TurnDistance};
+use aap_core::navigation::{Arrival, Distance, NavigationClaim, Turn, TurnDistance};
 use aap_core::session::{CoveredEdges, SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
@@ -929,8 +929,8 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetNavigation<'caller>(
     }));
 }
 
-/// Tells the head unit the next turn and how far it is; a negative number is a
-/// value that isn't known. Non-blocking; it's sent while a route is claimed.
+/// Tells the head unit the next turn and how far it is; a negative number or
+/// an empty road is a value that isn't known. Non-blocking; it's sent while a route is claimed.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetTurn<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
@@ -941,6 +941,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetTurn<'caller>(
     exit_angle: jint,
     road: JString<'caller>,
     cue: JString<'caller>,
+    current_road: JString<'caller>,
     meters: jint,
     display_value: JString<'caller>,
     display_unit: jint,
@@ -954,11 +955,14 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetTurn<'caller>(
                 exit_angle: u32::try_from(exit_angle).ok(),
                 road: road.try_to_string(env)?,
                 cue: cue.try_to_string(env)?,
+                current_road: Some(current_road.try_to_string(env)?).filter(|r| !r.is_empty()),
             };
             let distance = TurnDistance {
-                meters: u32::try_from(meters).unwrap_or_default(),
-                display_value: display_value.try_to_string(env)?,
-                display_unit: u32::try_from(display_unit).unwrap_or_default(),
+                distance: Distance {
+                    meters: u32::try_from(meters).unwrap_or_default(),
+                    display_value: display_value.try_to_string(env)?,
+                    display_unit: u32::try_from(display_unit).unwrap_or_default(),
+                },
                 seconds: u64::try_from(seconds).ok(),
             };
             set_turn(handle, Some((turn, distance)));
@@ -966,6 +970,62 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetTurn<'caller>(
         });
         outcome.resolve::<jni::errors::LogErrorAndDefault>();
     }));
+}
+
+/// Sets the end of the route, which goes to the head unit with the next turn.
+/// A negative number or an empty text is a value that isn't known.
+/// Non-blocking.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetArrival<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+    place: JString<'caller>,
+    meters: jint,
+    display_value: JString<'caller>,
+    display_unit: jint,
+    seconds: jlong,
+    clock: JString<'caller>,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let outcome = unowned_env.with_env(|env| -> Result<(), JniError> {
+            let display_value = display_value.try_to_string(env)?;
+            let arrival = Arrival {
+                place: place.try_to_string(env)?,
+                distance: u32::try_from(meters).ok().map(|meters| Distance {
+                    meters,
+                    display_value,
+                    display_unit: u32::try_from(display_unit).unwrap_or_default(),
+                }),
+                seconds: u64::try_from(seconds).ok(),
+                clock: Some(clock.try_to_string(env)?).filter(|c| !c.is_empty()),
+            };
+            set_arrival(handle, Some(arrival));
+            Ok(())
+        });
+        outcome.resolve::<jni::errors::LogErrorAndDefault>();
+    }));
+}
+
+/// The end of the route isn't known. Non-blocking.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeClearArrival<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| set_arrival(handle, None)));
+}
+
+fn set_arrival(handle: jlong, arrival: Option<Arrival>) {
+    if let Some(ptr) = handle_to_ptr(handle) {
+        // SAFETY: Caller guarantees `handle` is live and not concurrently
+        // freed by `nativeRelease`. `SessionHost::set_arrival` takes `&self`.
+        let host = unsafe { &*ptr };
+        if host.set_arrival(arrival).is_err() {
+            tracing::debug!("arrival ignored: session closed");
+        }
+    }
 }
 
 /// Tells the head unit that there's no turn to show. Non-blocking.

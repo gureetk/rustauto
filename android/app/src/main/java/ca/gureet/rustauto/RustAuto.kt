@@ -88,8 +88,8 @@ object RustAuto {
 
     /**
      * Tells the head unit the next turn, for a driver display that draws it
-     * itself; -1 is a number that isn't known. It's sent only while
-     * [nativeSetNavigation] claims a route. Same threading rules as
+     * itself; -1 and an empty road are values that aren't known. It's sent
+     * again and again while [nativeSetNavigation] claims a route. Same threading rules as
      * [nativeStop].
      */
     external fun nativeSetTurn(
@@ -99,11 +99,30 @@ object RustAuto {
         exitAngle: Int,
         road: String,
         cue: String,
+        currentRoad: String,
         meters: Int,
         displayValue: String,
         displayUnit: Int,
         seconds: Long,
     )
+
+    /**
+     * Sets the end of the route, which goes with the next turn; -1 and an
+     * empty text are values that aren't known. Same threading rules as
+     * [nativeStop].
+     */
+    external fun nativeSetArrival(
+        handle: Long,
+        place: String,
+        meters: Int,
+        displayValue: String,
+        displayUnit: Int,
+        seconds: Long,
+        clock: String,
+    )
+
+    /** The end of the route isn't known. Same threading rules as [nativeStop]. */
+    external fun nativeClearArrival(handle: Long)
 
     /** Tells the head unit that there's no turn to show. Same threading rules as [nativeStop]. */
     external fun nativeClearTurn(handle: Long)

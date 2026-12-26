@@ -16,12 +16,25 @@ data class CarTurn(
     val exitAngle: Int?,
     val road: String,
     val cue: String,
+    /** The road the driver is on. */
+    val currentRoad: String?,
     val distance: CarDistance,
     val seconds: Long?,
+    val arrival: CarArrival?,
 ) {
-    /** Leaves out the road and the instruction, which say where the driver is. */
+    /** Leaves out the roads, the instruction and the destination, which say where the driver is. */
     override fun toString(): String = "CarTurn(maneuver=$maneuver)"
 }
+
+/** The end of the route ([ca.gureet.rustauto.RustAuto.nativeSetArrival]). */
+data class CarArrival(
+    /** The destination's address or name. */
+    val place: String,
+    val distance: CarDistance?,
+    val seconds: Long?,
+    /** The time of arrival, as text. */
+    val clock: String?,
+)
 
 /** A distance in metres, and as the car should show it: a number and its unit. */
 data class CarDistance(val meters: Int, val number: String, val unit: DistanceUnit) {

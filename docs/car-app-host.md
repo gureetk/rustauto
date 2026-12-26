@@ -283,15 +283,18 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   config's `UiConfig`); the app is told to keep the vehicle inside them
   (`DriverMapLayout`). A setting that applies at once adds a pill with the next
   turn, the time and distance left and the arrival (`TripPillPainter`, off).
-  The car fades the edges under its gauges itself. A Volvo draws a turn strip
-  of its own from turn data on the navigation channel. A further setting claims
+  Some cars fade the edges under their gauges, or draw a turn strip of their
+  own from turn data on the navigation channel. A further setting claims
   navigation: a navigation focus request, and while the map app has a route,
   `ACTIVE` on the navigation channel and the next turn from the app's
-  `updateTrip` (`CarTurn`): its type, roundabout exit, road and instruction
-  (0x8006) and the distance and time to it (0x8007). Only changes are sent, no
-  faster than the car's minimum interval. A car with a protocol version before
+  `updateTrip` (`CarTurn`): its type, roundabout exit, road and instruction,
+  with the destination (0x8006), then the distance and time to both and the
+  current road (0x8007). Both are sent every second, or as seldom as the car
+  asks, changed or not: Android Auto does the same, and a driver display that
+  restarts on a parked car would otherwise hear nothing. What the car says on
+  the channel is logged by its message id. A car with a protocol version before
   1.6 takes turns in other messages and gets none. The setting applies at once.
-  Not tried in a car yet.
+  No car has shown a strip from it yet.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
   scales them from the head unit's touch screen size (from service
   discovery) to the visible area, or, when the touch screen is exactly the
