@@ -13,24 +13,24 @@ import org.junit.Test
 
 class DriverMapLayoutTest {
     /** A driver display with a gauge on each side. */
-    private val covered = CoveredEdges(left = 500, top = 120, right = 500, bottom = 120)
+    private val covered = CoveredEdges(left = 400, top = 100, right = 400, bottom = 100)
 
     private val left = StepCard(image = null, ManeuverGlyph(ManeuverGlyph.Shape.ARROW, -90), "200 m", emptyList())
 
     @Test
     fun theVehicleStaysBetweenTheCarsGauges() {
-        val layout = DriverMapLayout.of(1920, 720, covered, pill = false)
-        assertEquals(PixelRect(500, 120, 920, 480), layout.clear)
+        val layout = DriverMapLayout.of(1600, 600, covered, pill = false)
+        assertEquals(PixelRect(400, 100, 800, 400), layout.clear)
         assertEquals(layout.clear, layout.map)
     }
 
     @Test
     fun theTripPillGetsRoomBelowTheMap() {
-        val layout = DriverMapLayout.of(1920, 720, covered, pill = true)
-        val pill = layout.pill(301)
+        val layout = DriverMapLayout.of(1600, 600, covered, pill = true)
+        val pill = layout.pill(300)
         assertTrue(layout.map.bottom < pill.top)
         assertTrue(pill.bottom < layout.clear.bottom)
-        assertEquals(960, pill.left + pill.width / 2)
+        assertEquals(800, pill.left + pill.width / 2)
         // Text too long for the clear area doesn't push the pill under the gauges.
         assertEquals(layout.clear.width, layout.pill(5_000).width)
     }
