@@ -1,5 +1,6 @@
 package ca.gureet.rustauto.theme
 
+import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -91,5 +92,59 @@ class CardMotionTest {
         assertEquals(1f, mid.scale, 0f)
         assertEquals(0, mid.dx)
         assertEquals(0, mid.dy)
+    }
+
+    @Test
+    fun aFullScreenAppComesOutOfItsPlaceAndGoesBackIntoIt() {
+        for (style in CardMotion.Style.entries) {
+            val m = CardMotion(style, fullScreen = true)
+            m.home = tile
+            m.sync(true, 0)
+            val start = m.motion(0, card, 1f)
+            assertTrue(start.scale < 0.2f)
+            assertEquals(332 - start.pivotX, start.dx)
+            assertEquals(1f, m.motion(Motion.ZOOM_MS, card, 1f).scale, 0f)
+
+            m.sync(false, 1_000)
+            val end = m.motion(1_000 + Motion.ZOOM_MS - 1, card, 1f)
+            assertTrue(end.scale < 0.3f)
+            assertTrue(end.alpha < 0.2f)
+            assertFalse(m.visible(1_000 + Motion.ZOOM_MS))
+        }
+    }
+
+    @Test
+    fun aFullScreenAppOpenedFromATileGoesBackHome() {
+        val m = CardMotion(CardMotion.Style.SLIDE, fullScreen = true)
+        val button = PixelRect(8, 400, 56, 56)
+        m.home = button
+        m.openFrom(tile)
+        m.sync(true, 0)
+        assertEquals(332, m.motion(0, card, 1f).let { it.pivotX + it.dx })
+        m.sync(false, 1_000)
+        val end = m.motion(1_000 + Motion.ZOOM_MS - 1, card, 1f)
+        assertTrue(end.pivotX + end.dx < 100)
+    }
+
+    @Test
+    fun aFullScreenAppStaysUnderTheOneThatReplacesIt() {
+        val m = CardMotion(CardMotion.Style.SLIDE, fullScreen = true)
+        m.home = tile
+        m.sync(true, 0)
+        m.leaveForApp()
+        m.sync(false, 1_000)
+        assertEquals(CanvasLayer.LayerMotion.NONE, m.motion(1_000 + Motion.ZOOM_MS - 1, card, 1f))
+        assertFalse(m.visible(1_000 + Motion.ZOOM_MS))
+    }
+
+    @Test
+    fun turningAroundMidwayDoesNotJump() {
+        val m = CardMotion(CardMotion.Style.SLIDE, fullScreen = true)
+        m.home = PixelRect(8, 400, 56, 56)
+        m.openFrom(tile)
+        m.sync(true, 0)
+        val before = m.motion(60, card, 1f)
+        m.sync(false, 60)
+        assertEquals(before, m.motion(60, card, 1f))
     }
 }

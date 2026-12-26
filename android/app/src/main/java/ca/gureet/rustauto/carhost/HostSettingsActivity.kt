@@ -50,6 +50,7 @@ class HostSettingsActivity : SettingsPage() {
         addThemeSection(content)
         addVoiceSection(content)
         addWheelSection(content)
+        addFullScreenSection(content)
         addPlayerSection(content)
         addPortraitPlayerSection(content)
         addMessagesSection(content)
@@ -157,6 +158,14 @@ class HostSettingsActivity : SettingsPage() {
         content.addView(heading(R.string.restart_picture))
         content.addView(switch(R.string.host_settings_video_restart_button, HostSettings.restartButton(this)) {
             HostSettings.saveRestartButton(this, it)
+        })
+    }
+
+    private fun addFullScreenSection(content: LinearLayout) {
+        content.addView(heading(R.string.host_settings_full_screen_heading))
+        content.addView(hint(R.string.host_settings_full_screen_hint))
+        content.addView(switch(R.string.host_settings_full_screen_apps, HostSettings.fullScreenApps(this)) {
+            HostSettings.saveFullScreenApps(this, it)
         })
     }
 

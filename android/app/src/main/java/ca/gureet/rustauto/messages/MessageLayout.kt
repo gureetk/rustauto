@@ -345,6 +345,8 @@ data class MessageLayout(
      * Null in full screen.
      */
     val column: PixelRect?,
+    /** The panel fills the screen beside the rail, like any full-screen app. */
+    val fullScreen: Boolean,
     /** Pixels per dp. */
     val unit: Float,
     val back: PixelRect,
@@ -374,8 +376,12 @@ data class MessageLayout(
         return null
     }
 
-    /** The part of the screen the panel takes from the map. */
-    val covered: PixelRect get() = column ?: frame
+    /**
+     * The part of the screen the panel takes from the map. Null in full
+     * screen: there's no map left to move aside, and it's to be where it was
+     * when the panel goes.
+     */
+    val covered: PixelRect? get() = if (fullScreen) null else column ?: frame
 
     companion object {
         const val PANEL_FRACTION = 0.52f
@@ -397,7 +403,7 @@ data class MessageLayout(
          * inbox rows there are; only those that fit get a place.
          * [canMarkRead] says whether the conversation's app can be told it
          * was read (and, for the inbox, whether any can); [canReply] whether
-         * it takes a reply.
+         * it takes a reply. With [fullScreen] it's as big as the other apps.
          */
         fun compute(
             d: DashboardLayout,
@@ -407,6 +413,7 @@ data class MessageLayout(
             rows: Int = 0,
             canMarkRead: Boolean = true,
             canReply: Boolean = true,
+            fullScreen: Boolean = false,
         ): MessageLayout {
             val unit = d.density * d.uiScale
             fun px(dp: Float): Int = (dp * unit).roundToInt()
@@ -414,7 +421,10 @@ data class MessageLayout(
 
             val frame: PixelRect
             val column: PixelRect?
-            if (!d.portrait) {
+            if (fullScreen) {
+                frame = d.appArea(fullScreen = true)
+                column = null
+            } else if (!d.portrait) {
                 val available = d.width - d.rail.right
                 val width = (available * PANEL_FRACTION).roundToInt()
                     .coerceIn(px(PANEL_MIN_DP), px(PANEL_MAX_DP))
@@ -544,6 +554,7 @@ data class MessageLayout(
             return MessageLayout(
                 frame = frame,
                 column = column,
+                fullScreen = fullScreen,
                 unit = unit,
                 back = back,
                 title = title,

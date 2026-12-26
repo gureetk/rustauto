@@ -44,6 +44,9 @@ data class CarTheme(
     /** Laid over a pressed button: 8% of [onSurface]. */
     val pressed: Int,
 ) {
+    /** [surface] with nothing showing through, for what fills the screen. */
+    val solidSurface: Int get() = surface or (0xFF shl 24)
+
     companion object {
         val NIGHT = CarTheme(
             night = true,

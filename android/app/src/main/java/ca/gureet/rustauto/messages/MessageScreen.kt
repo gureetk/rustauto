@@ -46,6 +46,8 @@ class MessageScreen(
     private val onChanged: (relayout: Boolean) -> Unit,
     /** The panel is opening: close whatever it replaces (the media screen). */
     private val onOpening: () -> Unit,
+    /** The panel fills the screen instead of standing beside the map (a setting). */
+    private val fullScreen: Boolean = false,
 ) : NotificationFeed.Watcher, SceneScreen {
     private val main = Handler(Looper.getMainLooper())
     private val reader = MessagingReader(context, apps)
@@ -297,6 +299,7 @@ class MessageScreen(
             rows = if (v is MessageView.Inbox) rows(v).size else 0,
             canMarkRead = if (v is MessageView.Inbox) rows(v).any { inbox.isUnread(it.key) } else c?.canMarkRead == true,
             canReply = c?.canReply ?: true,
+            fullScreen = fullScreen,
         )
         if (next != panelLayout && !pressedBanner) pressed = null
         panelLayout = next

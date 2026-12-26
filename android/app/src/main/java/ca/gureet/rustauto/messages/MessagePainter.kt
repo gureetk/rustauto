@@ -24,6 +24,7 @@ import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.theme.Appearance
 import ca.gureet.rustauto.theme.CarIcon
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.CardMotion
 import ca.gureet.rustauto.theme.IconPainter
 import ca.gureet.rustauto.theme.Motion
 import ca.gureet.rustauto.theme.WidgetCards
@@ -137,7 +138,7 @@ data class MessageFrame(
  * Painted on the compositor's GL thread, only when the frame changes (every
  * frame while a countdown runs; then only the banner's countdown line).
  */
-class MessagePainter(private val part: Part) : CanvasLayer.Painter {
+class MessagePainter(private val part: Part, fullScreen: Boolean = false) : CanvasLayer.Painter {
     /** Which of the two this painter draws. */
     enum class Part { BANNER, PANEL }
 
@@ -175,6 +176,9 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     /** In (1) or out (0), with the design's motion. */
     private val appearance = Appearance()
 
+    /** The panel's motion as a full-screen app, instead of [appearance]; null beside the map. */
+    val cardMotion: CardMotion? = if (fullScreen && part == Part.PANEL) CardMotion(CardMotion.Style.SLIDE, fullScreen = true) else null
+
     /** The launcher tile the panel opens from next, set on the main thread ([openFrom]). */
     private val nextOrigin = AtomicReference<PixelRect?>(null)
 
@@ -195,12 +199,13 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
      * app's launcher icon) instead of sliding in. Main thread, before [show].
      */
     fun openFrom(tile: PixelRect?) {
-        nextOrigin.set(tile)
+        if (cardMotion != null) cardMotion.openFrom(tile) else nextOrigin.set(tile)
     }
 
     private fun sync(next: MessageFrame?, nowMs: Long) {
         if (next != null) last = next
         val wanted = next != null
+        if (cardMotion != null) return cardMotion.sync(wanted, nowMs)
         if (wanted == appearance.shown) return
         if (wanted) {
             origin = nextOrigin.getAndSet(null)
@@ -221,11 +226,15 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     override fun lingering(nowMs: Long): Boolean {
         val next = frame.get()
         sync(next, nowMs)
-        return next != null || appearance.value(nowMs) > 0f
+        return next != null || cardMotion?.visible(nowMs) ?: (appearance.value(nowMs) > 0f)
     }
 
     override fun motion(nowMs: Long): CanvasLayer.LayerMotion {
         sync(frame.get(), nowMs)
+        if (cardMotion != null) {
+            val l = last?.panel?.layout
+            return cardMotion.motion(nowMs, l?.frame, l?.unit ?: 1f)
+        }
         val value = appearance.value(nowMs)
         val f = last ?: return CanvasLayer.LayerMotion(value)
         if (!appearance.running(nowMs)) return CanvasLayer.LayerMotion(value)
@@ -430,7 +439,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val l = p.layout
         val u = l.unit
         // A widget card like the others; it covers the music player under it.
-        cards.draw(canvas, l.frame.toRectF(), 28f * u, t, u)
+        cards.draw(canvas, l.frame.toRectF(), if (l.fullScreen) 0f else 28f * u, t, u)
 
         val view = p.view
         val backTarget = if (view is MessageView.Sending) MessageTarget.Undo else MessageTarget.Back

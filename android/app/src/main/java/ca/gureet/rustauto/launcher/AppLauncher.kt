@@ -125,7 +125,7 @@ class AppLauncher(
         touch.cancel()
         touch.reset()
         openedAt = SystemClock.uptimeMillis()
-        painter.openFrom(from)
+        painter.cardMotion.openFrom(from)
         Log.i(
             TAG,
             "launcher: open, ${carEntries.size} car apps, ${entries.count { it is LauncherEntry.MessagingApp }} messaging apps, " +
@@ -195,7 +195,7 @@ class AppLauncher(
         isOpen = false
         touch.cancel()
         layout = null
-        if (forApp) painter.leaveForApp()
+        if (forApp) painter.cardMotion.leaveForApp()
         painter.show(null)
         Log.i(TAG, "launcher: closed")
     }
@@ -312,9 +312,11 @@ class AppLauncher(
  * and going moves the whole layer ([CardMotion]), so only the cascade and
  * presses repaint, and only while they move.
  *
- * GL thread, except [show], [openFrom] and [leaveForApp].
+ * With [fullScreen] it fills its area, edge to edge.
+ *
+ * GL thread, except [show].
  */
-class LauncherPainter : CanvasLayer.Painter {
+class LauncherPainter(private val fullScreen: Boolean = false) : CanvasLayer.Painter {
     /** What a tile without an app icon shows instead. */
     enum class Glyph { INITIAL, PHONE, CAR_SCREEN }
 
@@ -341,7 +343,7 @@ class LauncherPainter : CanvasLayer.Painter {
 
     private val frame = AtomicReference<Frame?>(null)
     private val painted = AtomicReference<Frame?>(null)
-    private val cardMotion = CardMotion(CardMotion.Style.SCALE)
+    val cardMotion = CardMotion(CardMotion.Style.SCALE, fullScreen)
     private val press = PressMotion<Int>()
     private var lastLayout: LauncherLayout? = null
     private val labels = HashMap<String, String>()
@@ -369,16 +371,6 @@ class LauncherPainter : CanvasLayer.Painter {
     /** What to draw; null puts it away. Any thread. */
     fun show(next: Frame?) {
         frame.set(next)
-    }
-
-    /** The next time the launcher opens, it grows out of [button]. Main thread, before [show]. */
-    fun openFrom(button: PixelRect?) {
-        cardMotion.openFrom(button)
-    }
-
-    /** The next time the launcher closes, it's because an app opened from it. Main thread, before [show]. */
-    fun leaveForApp() {
-        cardMotion.leaveForApp()
     }
 
     private fun sync(nowMs: Long) {
@@ -430,7 +422,7 @@ class LauncherPainter : CanvasLayer.Painter {
         val l = f.layout
         val theme = f.theme
         val u = l.unit
-        cards.draw(canvas, l.area.toRectF(), 28f * u, theme, u)
+        cards.draw(canvas, l.area.toRectF(), if (fullScreen) 0f else 28f * u, theme, u)
 
         titlePaint.color = theme.onSurface
         titlePaint.textSize = 24f * u

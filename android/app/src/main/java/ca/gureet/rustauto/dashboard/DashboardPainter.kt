@@ -77,6 +77,8 @@ data class DashboardFrame(
     val launcherOpen: Boolean = false,
     /** The phone screen is open: only the rail is painted, with the apps button lit (the phone is one of its tiles). */
     val phoneOpen: Boolean = false,
+    /** An app fills the screen: the rail docks to the screen's edge and the other widgets go. [layout] stays the floating one. */
+    val docked: Boolean = false,
     /**
      * A call is on and the phone screen isn't showing: the clock gives way
      * to a green chip with the call's time ([call], empty while it rings or
@@ -104,7 +106,8 @@ data class DashboardFrame(
  * the clock and buttons, the music player (card, strip or mini player) on
  * its blurred album art, and the navigation card. Everything else stays
  * transparent, so the map shows through. While a media app is full screen
- * (Milestone 7), only the rail.
+ * (Milestone 7), only the rail. With full screen apps the rail moves to the
+ * screen's edge and back as the app comes and goes, and the other widgets fade.
  *
  * Painted on the compositor's GL thread, only when the frame changes: at
  * most once a second while music plays (the progress bar and clock), and
@@ -143,7 +146,22 @@ class DashboardPainter : CanvasLayer.Painter {
         frame.set(next)
     }
 
-    override fun needsPaint(): Boolean = painted.get() != frame.get() || resizing(SystemClock.uptimeMillis())
+    override fun needsPaint(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        val next = frame.get()
+        dock.set(next?.docked == true, now)
+        return painted.get() != next || resizing(now) || dockAt(now) != drawnDock
+    }
+
+    // The rail docking and floating again, in step with the app's card (CardMotion). GL thread only.
+    private val dock = Appearance(enterMs = Motion.ZOOM_MS, exitMs = Motion.ZOOM_MS)
+    private var drawnDock = 0f
+
+    /** How far the rail is docked, 0 to 1. With animations off it's there at once. */
+    private fun dockAt(nowMs: Long): Float = when {
+        Motion.reduced -> if (dock.shown) 1f else 0f
+        else -> dock.value(nowMs)
+    }
 
     // The player growing or shrinking as a message banner comes or goes, with the banner's
     // timing and curve, so the two move together. GL thread only.
@@ -206,28 +224,45 @@ class DashboardPainter : CanvasLayer.Painter {
 
     private fun paintFrame(canvas: Canvas, f: DashboardFrame) {
         val layout = f.layout
-        if (f.mediaOpen || f.launcherOpen || f.phoneOpen) {
-            drawRail(canvas, f)
-            return
+        val now = SystemClock.uptimeMillis()
+        val docked = dockAt(now)
+        drawnDock = docked
+        val covered = !f.docked && (f.mediaOpen || f.launcherOpen || f.phoneOpen)
+        val widgets = if (covered) 0f else (1f - docked / WIDGETS_GONE_AT).coerceIn(0f, 1f)
+        if (widgets > 0f) {
+            f.navigation?.let {
+                faded(canvas, layout.nav.bounds, widgets, layout) { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
+            }
+            player(f, layout.player, now)?.let { slots ->
+                if (!slots.mini || f.media != null) faded(canvas, slots.frame, widgets, layout) { drawPlayer(canvas, f, slots) }
+            }
         }
-        f.navigation?.let { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
-        player(f, layout.player, SystemClock.uptimeMillis())?.let { slots ->
-            if (!slots.mini || f.media != null) drawPlayer(canvas, f, slots)
-        }
-        drawRail(canvas, f)
+        drawRail(canvas, if (docked > 0f) f.copy(layout = layout.docked(docked)) else f, docked)
+    }
+
+    /** Draws a widget, and its shadow around [area], at [alpha]. */
+    private fun faded(canvas: Canvas, area: PixelRect?, alpha: Float, layout: DashboardLayout, draw: () -> Unit) {
+        if (alpha >= 1f || area == null) return draw()
+        val bounds = area.toRectF()
+        bounds.inset(-layout.px(SHADOW_DP), -layout.px(SHADOW_DP))
+        canvas.saveLayerAlpha(bounds, (alpha * 255f).roundToInt())
+        draw()
+        canvas.restore()
     }
 
     /**
      * The rail: a pill with the clock, then the navigation app, the music
      * app and the messaging app as round icons, and the split/full toggle and
-     * exit at the far end. The lit button gets a round tonal highlight.
+     * exit at the far end. The lit button gets a round tonal highlight. As it
+     * docks ([docked], 0 to 1) it loses its round ends, shadow and edge.
      */
-    private fun drawRail(canvas: Canvas, f: DashboardFrame) {
+    private fun drawRail(canvas: Canvas, f: DashboardFrame, docked: Float) {
         val layout = f.layout
         val theme = f.theme
         val pill = layout.rail.toRectF()
-        val radius = min(pill.width(), pill.height()) / 2f
-        cards.draw(canvas, pill, radius, theme, layout.px(1f))
+        val radius = min(pill.width(), pill.height()) / 2f * (1f - docked)
+        val card = if (docked > 0f) theme.docking(docked) else theme
+        cards.draw(canvas, pill, radius, card, layout.px(1f))
 
         text.typeface = semibold
         text.textSize = layout.px(19f)
@@ -286,6 +321,12 @@ class DashboardPainter : CanvasLayer.Painter {
             }
             if (hit.control == Control.MESSAGES && f.unread > 0) drawBadge(canvas, layout, theme, area, f.unread)
         }
+    }
+
+    /** The rail's colours [t] of the way to docked: its shadow and edge fade out, and it turns solid. */
+    private fun CarTheme.docking(t: Float): CarTheme {
+        fun fading(color: Int) = (color and 0x00FFFFFF) or (((color ushr 24) * (1f - t)).roundToInt() shl 24)
+        return copy(surface = solidSurface, keyShadow = fading(keyShadow), outline = fading(outline))
     }
 
     /** An app's round icon, or [fallback] on a round tonal backing of the same size. */
@@ -683,6 +724,12 @@ class DashboardPainter : CanvasLayer.Painter {
         const val BAR_DP = 2.4f
         const val BAR_GAP_DP = 1.2f
         const val BATTERY_DP = 19f
+
+        /** The other widgets have faded out once the rail is this far docked. */
+        const val WIDGETS_GONE_AT = 0.6f
+
+        /** How far a widget's shadow reaches past it. */
+        const val SHADOW_DP = 12f
 
         const val TAG = "rustauto"
         const val DISABLED_ALPHA = 100
