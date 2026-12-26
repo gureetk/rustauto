@@ -27,6 +27,7 @@ internal class Compositor(private val layers: LayerStack) {
     private val egl = EglCore()
     private val renderer: GlRenderer
     private val attached = LinkedHashSet<Layer>()
+    private val guard = LayerGuard { Log.e(TAG, "a layer failed; leaving it out of the picture while it does", it) }
 
     /** The layers as of the last [update], bottom first, and the ones in the last frame. */
     private var stack: List<Layer> = emptyList()
@@ -62,20 +63,22 @@ internal class Compositor(private val layers: LayerStack) {
 
     /**
      * Takes in what's new on every layer. Returns whether the next frame
-     * would look different from the last one drawn. If something goes wrong,
-     * it returns true and [render] then returns false.
+     * would look different from the last one drawn. A layer that fails is
+     * left out of the frame. If [target] fails, it returns true and [render]
+     * then returns false.
      */
     fun update(target: Target): Boolean {
         return try {
             updateFailed = false
             egl.makeCurrent(target.eglSurface)
-            stack = syncLayers()
-            var changed = stack != drawnStack
+            var changed = false
             // Every layer, even once one has changed: each has to take in its newest picture.
-            for (layer in stack) {
-                if (layer.update()) changed = true
+            stack = syncLayers().filter { layer ->
+                val updated = guard.attempt(layer) { it.update() }
+                if (updated == true) changed = true
+                updated != null
             }
-            changed
+            changed || stack != drawnStack
         } catch (e: RuntimeException) {
             Log.e(TAG, "compositor update failed", e)
             updateFailed = true
@@ -94,7 +97,7 @@ internal class Compositor(private val layers: LayerStack) {
             egl.makeCurrent(target.eglSurface)
             renderer.beginFrame(target.width, target.height)
             for (layer in stack) {
-                layer.draw(renderer)
+                guard.attempt(layer) { it.draw(renderer) }
             }
             drawnStack = stack
             egl.setPresentationTime(target.eglSurface, ptsNanos)
@@ -197,6 +200,7 @@ internal class Compositor(private val layers: LayerStack) {
     /** Attaches new layers and detaches removed ones; returns the stack bottom first. */
     private fun syncLayers(): List<Layer> {
         val current = layers.snapshot()
+        guard.keepOnly(current)
         val iterator = attached.iterator()
         while (iterator.hasNext()) {
             val layer = iterator.next()
@@ -207,11 +211,9 @@ internal class Compositor(private val layers: LayerStack) {
         }
         for (layer in current) {
             if (layer !in attached) {
-                try {
-                    layer.attach()
-                    attached.add(layer)
-                } catch (e: RuntimeException) {
-                    Log.e(TAG, "layer attach failed", e)
+                guard.attempt(layer) {
+                    it.attach()
+                    attached.add(it)
                 }
             }
         }

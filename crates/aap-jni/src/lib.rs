@@ -1111,6 +1111,32 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRestartVideo<'caller>(
     }));
 }
 
+/// Restarts one video stream because the phone's encoder for it failed.
+/// Ignored while the head unit shows its own screen. Non-blocking.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRecoverVideo<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+    driver_display: jboolean,
+) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. Both methods take `&self`.
+            let host = unsafe { &*ptr };
+            let result = if driver_display {
+                host.recover_driver_display()
+            } else {
+                host.recover_video()
+            };
+            if result.is_err() {
+                tracing::debug!("picture recovery ignored: session closed");
+            }
+        }
+    }));
+}
+
 /// Frees a [`SessionHost`] handle allocated by `nativeStartDesk` or
 /// `nativeStartUsb` exactly once.
 ///

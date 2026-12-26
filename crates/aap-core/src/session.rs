@@ -236,6 +236,13 @@ pub enum SessionInput {
     /// connection and everything else carry on. Ignored before the video
     /// channel is set up.
     RestartVideo,
+    /// The phone's encoder for the main screen failed: restart the stream as
+    /// [`Self::RestartVideo`] does, so a new encoder starts. Unlike that one
+    /// it never asks for the screen, so it can't interrupt what the head unit
+    /// shows of its own. Ignored unless video is streaming.
+    RecoverVideo,
+    /// [`Self::RecoverVideo`] for the driver display.
+    RecoverDriverDisplay,
 }
 
 /// Reason a session ended.
@@ -1171,6 +1178,12 @@ impl Session {
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
             SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
             SessionInput::RestartVideo => Ok(self.handle_restart_video(now)),
+            SessionInput::RecoverVideo => Ok(self.handle_recover_video(now)),
+            SessionInput::RecoverDriverDisplay => Ok(self
+                .driver_display
+                .as_mut()
+                .map(|display| display.recover(now))
+                .unwrap_or_default()),
         }
     }
 
@@ -1343,12 +1356,28 @@ impl Session {
             // Nothing to restart: perhaps the head unit is showing its own screen.
             return self.handle_return_from_native();
         }
+        self.on_video_restarting();
+        outputs
+    }
+
+    fn handle_recover_video(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let outputs = self
+            .video
+            .as_mut()
+            .map(|video| video.recover(now))
+            .unwrap_or_default();
+        if !outputs.is_empty() {
+            self.on_video_restarting();
+        }
+        outputs
+    }
+
+    fn on_video_restarting(&mut self) {
         self.video_stats.stopped();
         // A full window, perhaps what the driver wants to clear, goes with
         // the old stream: no frame was acknowledged.
         self.video_full_since = None;
         self.video_stall_logged = false;
-        outputs
     }
 
     /// Whether `channel` is an open input channel.
@@ -2479,7 +2508,7 @@ impl Session {
             }
         }
         if let Some(display) = self.driver_display.as_mut() {
-            display.tick(now);
+            outputs.extend(display.tick(now));
         }
         self.check_video_focus(now);
         self.check_video_stall(now);
