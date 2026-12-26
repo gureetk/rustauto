@@ -23,6 +23,7 @@ import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.phone.CallCenter
 import ca.gureet.rustauto.phone.CallReturn
+import ca.gureet.rustauto.projection.CoveredEdges
 import ca.gureet.rustauto.projection.Scene
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -133,7 +134,7 @@ class RustAutoService : Service() {
         mainHandler.removeCallbacks(applySettings)
         if (activeSession?.isIdle == true) mainHandler.postDelayed(applySettings, SETTINGS_SETTLE_MS)
         activeSession?.let {
-            it.driverDisplay?.show(HostSettings.driverDisplay(this))
+            it.driverDisplay?.show(HostSettings.driverDisplayOptions(this))
             tellNavigation(it)
         }
     }
@@ -413,6 +414,8 @@ class RustAutoService : Service() {
                     tellNavigation(it)
                 }
             },
+            onTurn = { turn -> activeSession?.takeIf { it.id == sessionId }?.handle?.setTurn(turn) },
+            onMapApp = { app -> activeSession?.takeIf { it.id == sessionId }?.driverDisplay?.onMapApp(app) },
         )
         val driverDisplay = if (HostSettings.driverDisplay(this) == DriverDisplayChoice.OFF) {
             null
@@ -424,7 +427,7 @@ class RustAutoService : Service() {
 
     private fun createDriverDisplay(sessionId: Long, handle: SessionHandle, mainLayers: LayerStack, scene: Scene): DriverDisplay {
         Log.i(TAG, "Asking the car for its driver display")
-        return DriverDisplay(this, handle, mainLayers, scene::onMapCopy, HostSettings.driverDisplay(this)) { msg ->
+        return DriverDisplay(this, handle, mainLayers, scene::onMapCopy, HostSettings.driverDisplayOptions(this)) { msg ->
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
                     SessionStatusStore.setLastError(getString(R.string.driver_display_error, msg))
@@ -435,7 +438,8 @@ class RustAutoService : Service() {
 
     /**
      * Tells the car whether rustauto navigates, and with a route or without:
-     * only while the driver display is in use and the setting is on.
+     * only while the driver display is in use and the setting is on. With a
+     * route claimed the car also gets its turns ([SessionHandle.setTurn]).
      */
     private fun tellNavigation(session: ActiveSession) {
         val display = session.driverDisplay ?: return
@@ -484,6 +488,7 @@ class RustAutoService : Service() {
         session.released.set(true)
         session.closeEncoders()
         session.scene.stop {}
+        session.driverDisplay?.stop {}
         Thread({
             session.encoder.closeAndJoin(1_500L)
             session.driverDisplay?.release()
@@ -658,6 +663,13 @@ class RustAutoService : Service() {
             }
         }
 
+        /** Set just before each [onDriverDisplayStarted], on the same thread. */
+        private var driverDisplayCovered = CoveredEdges()
+
+        override fun onDriverDisplayCovered(left: Int, top: Int, right: Int, bottom: Int) {
+            driverDisplayCovered = CoveredEdges(left, top, right, bottom)
+        }
+
         override fun onDriverDisplayStarted(
             width: Int,
             height: Int,
@@ -671,6 +683,7 @@ class RustAutoService : Service() {
             h265: Boolean,
         ) {
             val display = session.driverDisplay ?: return
+            val covered = driverDisplayCovered
             val codec = if (h265) VideoCodec.H265 else VideoCodec.H264
             display.encoder.onVideoStarted(codec, width, height, fps, maxUnacked)
             val geometry = VideoGeometry.fromHeadUnit(
@@ -678,7 +691,7 @@ class RustAutoService : Service() {
             )
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
-                    display.onStarted(geometry)
+                    display.onStarted(geometry, covered)
                     showDriverDisplay(DriverDisplayState.SHOWING)
                 }
             }
@@ -807,14 +820,15 @@ class RustAutoService : Service() {
         session.handle.stop()
         // Tell the car app its surface is going away before the surface is
         // freed, so it isn't drawing into a dead surface.
-        val sceneStopped = CountDownLatch(1)
-        session.scene.stop { sceneStopped.countDown() }
+        val appsStopped = CountDownLatch(2)
+        session.scene.stop { appsStopped.countDown() }
+        session.driverDisplay?.stop { appsStopped.countDown() } ?: appsStopped.countDown()
         // Release MediaCodec and GL off the main thread, then free the Rust
         // handle once the encoder drain thread can no longer call
         // nativeSubmitVideo.
         Thread({
             try {
-                sceneStopped.await(SCENE_STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                appsStopped.await(SCENE_STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }

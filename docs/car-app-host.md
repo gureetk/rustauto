@@ -258,23 +258,43 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   channels carry on.
 - Driver display: newer head units offer the screen behind the steering wheel
   as a second video channel (`display_type` 1). **Test drive settings** can
-  send a test picture or a copy of the main screen's map there (off by
-  default, from the next connection; switching between the two applies at once).
+  send a test picture or a map there (off by default, from the next
+  connection; switching between them applies at once).
   `aap_core::driver_display` runs that channel beside the main one, and a
   refusal never ends the session. `DriverDisplay` has its own `VideoEncoder`
   and layers. The map's `SurfaceTexture` belongs to the main `Compositor`, so
   that one draws the copy (`mirrorMap()`) into a surface the driver display's
   compositor shows as a layer (`MapMirror`). It fills the
-  driver display, faded at the edges under the car's gauges, with the main
+  driver display, with the main
   screen's zoom and panning. To keep it sharp, the app's surface grows to the
   driver display's size (`MapFrame`): the main screen shows the middle of it,
   and the visible and stable areas sent to the app stay inside that part, so
   the vehicle stays there. It keeps going while
   the car shows its own main screen, and goes blank when the app stops
-  drawing. A failed copy is given up on without touching the main screen. A
-  second setting claims navigation: a navigation focus request,
-  and while the map app has a route, `ACTIVE` on the navigation channel. It
-  applies at once. Not tried in a car yet.
+  drawing. A failed copy is given up on without touching the main screen.
+  The third choice is the map app's own map (`DriverAppMap`): a second
+  `CarAppBridge` binds the same app with a `SessionInfo` for the instrument
+  cluster (Car App API level 6), so the app gets a second session with a
+  surface of its own at the driver display's size and its own camera. The
+  main screen's map isn't touched. It runs only while the car shows the
+  stream, follows the app on the main screen, and says so if the app has no
+  map for that screen (Vela Maps needs a version that draws one). The car says
+  which edges it draws its gauges over (`content_insets`, field 2 of the video
+  config's `UiConfig`); the app is told to keep the vehicle inside them
+  (`DriverMapLayout`). A setting that applies at once adds a pill with the next
+  turn, the time and distance left and the arrival (`TripPillPainter`, off).
+  Some cars fade the edges under their gauges, or draw a turn strip of their
+  own from turn data on the navigation channel. A further setting claims
+  navigation: a navigation focus request, and while the map app has a route,
+  `ACTIVE` on the navigation channel and the next turn from the app's
+  `updateTrip` (`CarTurn`): its type, roundabout exit, road and instruction,
+  with the destination (0x8006), then the distance and time to both and the
+  current road (0x8007). Both are sent every second, or as seldom as the car
+  asks, changed or not: Android Auto does the same, and a driver display that
+  restarts on a parked car would otherwise hear nothing. What the car says on
+  the channel is logged by its message id. A car with a protocol version before
+  1.6 takes turns in other messages and gets none. The setting applies at once.
+  No car has shown a strip from it yet.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
   scales them from the head unit's touch screen size (from service
   discovery) to the visible area, or, when the touch screen is exactly the

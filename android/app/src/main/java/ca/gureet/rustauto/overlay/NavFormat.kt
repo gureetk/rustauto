@@ -4,15 +4,24 @@ import java.text.DateFormatSymbols
 import java.util.Locale
 import kotlin.math.roundToLong
 
-/** The units a car app gives distances in (`androidx.car.app.model.Distance`). */
-enum class DistanceUnit(val label: String, val decimals: Int) {
-    METERS("m", 0),
-    KILOMETERS("km", 0),
-    KILOMETERS_P1("km", 1),
-    MILES("mi", 0),
-    MILES_P1("mi", 1),
-    FEET("ft", 0),
-    YARDS("yd", 0),
+/**
+ * The units a car app gives distances in. [code] is the `UNIT_*` of
+ * `androidx.car.app.model.Distance`, which the car uses too.
+ */
+enum class DistanceUnit(val code: Int, val label: String, val decimals: Int, val meters: Double) {
+    METERS(1, "m", 0, 1.0),
+    KILOMETERS(2, "km", 0, 1000.0),
+    KILOMETERS_P1(3, "km", 1, 1000.0),
+    MILES(4, "mi", 0, 1609.344),
+    MILES_P1(5, "mi", 1, 1609.344),
+    FEET(6, "ft", 0, 0.3048),
+    YARDS(7, "yd", 0, 0.9144),
+    ;
+
+    companion object {
+        /** The unit for [code], or metres for one this version doesn't know. */
+        fun of(code: Int): DistanceUnit = entries.firstOrNull { it.code == code } ?: METERS
+    }
 }
 
 /**
@@ -22,14 +31,17 @@ enum class DistanceUnit(val label: String, val decimals: Int) {
  */
 object NavFormat {
     /** "250 m", "1.2 km", "0.5 mi". Null for a value that can't be shown. */
-    fun distance(value: Double, unit: DistanceUnit, locale: Locale = Locale.getDefault()): String? {
+    fun distance(value: Double, unit: DistanceUnit, locale: Locale = Locale.getDefault()): String? =
+        number(value, unit, locale)?.let { "$it ${unit.label}" }
+
+    /** [distance] without the unit. */
+    fun number(value: Double, unit: DistanceUnit, locale: Locale = Locale.getDefault()): String? {
         if (!value.isFinite() || value < 0.0 || value > MAX_DISTANCE) return null
-        val number = if (unit.decimals == 0) {
+        return if (unit.decimals == 0) {
             value.roundToLong().toString()
         } else {
             String.format(locale, "%.${unit.decimals}f", value)
         }
-        return "$number ${unit.label}"
     }
 
     /** "45 min", "1 h 5 min", "2 h", "1 d 3 h". Under a minute shows as "1 min". */

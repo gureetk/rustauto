@@ -20,6 +20,11 @@ object CarApps {
     const val CATEGORY_NAVIGATION = "androidx.car.app.category.NAVIGATION"
     const val VELA_PACKAGE = "app.vela"
 
+    /** A test build of Vela Maps that installs beside the real one. */
+    const val VELA_TEST_PACKAGE = "app.vela.dev"
+
+    fun isVela(packageName: String?): Boolean = packageName == VELA_PACKAGE || packageName == VELA_TEST_PACKAGE
+
     /** Installed car apps: navigation apps first (Vela Maps leading), then by name. */
     fun installed(context: Context): List<CarAppInfo> {
         val pm = context.packageManager
@@ -38,7 +43,7 @@ object CarApps {
             .distinctBy { it.component }
             .sortedWith(
                 compareBy<CarAppInfo> { !it.isNavigation }
-                    .thenBy { it.component.packageName != VELA_PACKAGE }
+                    .thenBy { !isVela(it.component.packageName) }
                     .thenBy { it.label.lowercase() },
             )
     }

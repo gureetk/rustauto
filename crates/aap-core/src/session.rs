@@ -25,7 +25,7 @@ use crate::driver_display::{self, DriverDisplay, DriverDisplayEvent};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
 use crate::input::{self, InputMessage, KeyInput, TouchInput};
-use crate::navigation::{self, NavigationClaim, NavigationFocus};
+use crate::navigation::{self, Arrival, NavigationClaim, NavigationFocus, Turn, TurnDistance};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
@@ -42,6 +42,11 @@ use crate::writer::{OutgoingMessage, Priority};
 const LEGACY_MAJOR_VERSION: u16 = 1;
 const NEWEST_LEGACY_VERSION: (u16, u16) = (1, 7);
 const NEWEST_VERSION: (u16, u16) = (6, 1);
+/// The first version whose head units take turns as [`navigation::turn`] and
+/// [`navigation::turn_distance`]. Older ones have other messages for them.
+const FIRST_TURN_VERSION: (u16, u16) = (1, 6);
+/// How often the next turn is sent, unless the head unit asks for less.
+const TURN_INTERVAL: Duration = Duration::from_secs(1);
 
 // Head units that ask for this major version or newer don't acknowledge media.
 const ACKLESS_MAJOR_VERSION: u16 = 6;
@@ -208,6 +213,13 @@ pub enum SessionInput {
     /// Tell the head unit whether the phone navigates. Can come at any time:
     /// before `Ready` it's kept until then.
     Navigation(NavigationClaim),
+    /// The phone's next turn and how far it is, or `None` without one. The
+    /// head unit gets it again and again while [`NavigationClaim::Route`]
+    /// holds, as Android Auto does, but no more often than it asked for.
+    Turn(Option<Box<(Turn, TurnDistance)>>),
+    /// The end of the phone's route, or `None` if it isn't known. Goes with
+    /// [`Self::Turn`].
+    Arrival(Option<Arrival>),
     /// Ask the head unit to show its own screen instead of rustauto's (the
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
@@ -633,6 +645,36 @@ impl VideoCodec {
     }
 }
 
+/// How many pixels in from each side of the shown picture (the stream without
+/// its margins) a head unit may cover with something of its own, such as the
+/// gauges on a driver display. Zero if it doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CoveredEdges {
+    /// From the left.
+    pub left: u32,
+    /// From the top.
+    pub top: u32,
+    /// From the right.
+    pub right: u32,
+    /// From the bottom.
+    pub bottom: u32,
+}
+
+impl CoveredEdges {
+    fn from_config(config: &wifi::VideoConfig) -> Self {
+        config
+            .ui_config
+            .as_ref()
+            .and_then(|ui| ui.content_insets.as_ref())
+            .map_or_else(Self::default, |insets| Self {
+                left: insets.left(),
+                top: insets.top(),
+                right: insets.right(),
+                bottom: insets.bottom(),
+            })
+    }
+}
+
 /// Plain Rust representation of one advertised video configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoConfigInfo {
@@ -648,6 +690,8 @@ pub struct VideoConfigInfo {
     pub margin_left: u32,
     /// How much of `margin_height` is above the picture.
     pub margin_top: u32,
+    /// The edges of the shown picture the head unit draws over itself.
+    pub covered: CoveredEdges,
     /// Display density in DPI.
     pub dpi: u32,
     /// Optional additional color/pixel depth value.
@@ -704,7 +748,10 @@ pub enum ChannelType {
     /// Bluetooth pairing channel.
     Bluetooth,
     /// Instrument cluster navigation turn-by-turn channel.
-    Navigation,
+    Navigation {
+        /// How long the head unit wants between two updates.
+        min_interval: Duration,
+    },
     /// Media playback metadata channel.
     MediaInfo,
     /// OEM vendor extension channel (not opened by default).
@@ -910,6 +957,17 @@ struct TrackedChannel {
     state: ChannelState,
 }
 
+/// The channel for turn-by-turn data and its minimum interval, if it's open.
+fn open_navigation_channel(channels: &BTreeMap<u8, TrackedChannel>) -> Option<(u8, Duration)> {
+    channels.iter().find_map(|(&id, channel)| match channel {
+        TrackedChannel {
+            kind: ChannelType::Navigation { min_interval },
+            state: ChannelState::Open,
+        } => Some((id, *min_interval)),
+        _ => None,
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PendingPing {
     timestamp: i64,
@@ -938,6 +996,12 @@ pub struct Session {
     /// it has been told.
     navigation: NavigationClaim,
     navigation_told: NavigationClaim,
+    /// The next turn and the route's end, the turn it was last told, and when
+    /// to tell it again.
+    turn: Option<Box<(Turn, TurnDistance)>>,
+    arrival: Option<Arrival>,
+    turn_told: Option<Turn>,
+    next_turn_at: Option<Instant>,
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
@@ -994,6 +1058,10 @@ impl Session {
             driver_display: None,
             navigation: NavigationClaim::None,
             navigation_told: NavigationClaim::None,
+            turn: None,
+            arrival: None,
+            turn_told: None,
+            next_turn_at: None,
             ready_at: None,
             next_ping_at: None,
             pending_ping: None,
@@ -1082,9 +1150,23 @@ impl Session {
             SessionInput::VideoWritten { channel } => Ok(self.handle_video_written(channel, now)),
             SessionInput::Navigation(claim) => {
                 self.navigation = claim;
+                if claim != NavigationClaim::Route {
+                    self.turn = None;
+                    self.arrival = None;
+                }
                 let mut outputs = Vec::new();
                 self.tell_navigation(&mut outputs);
                 Ok(outputs)
+            }
+            SessionInput::Turn(turn) => {
+                self.turn = turn;
+                let mut outputs = Vec::new();
+                self.tell_turn(now, &mut outputs);
+                Ok(outputs)
+            }
+            SessionInput::Arrival(arrival) => {
+                self.arrival = arrival;
+                Ok(Vec::new())
             }
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
             SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
@@ -1162,10 +1244,9 @@ impl Session {
         }
         let route = now == NavigationClaim::Route;
         if route != (before == NavigationClaim::Route) {
-            let channel = self.channels.iter().find(|(_, ch)| {
-                ch.state == ChannelState::Open && matches!(ch.kind, ChannelType::Navigation)
-            });
-            if let Some((&channel, _)) = channel {
+            self.turn_told = None;
+            self.next_turn_at = None;
+            if let Some((channel, _)) = open_navigation_channel(&self.channels) {
                 send(channel, navigation::status(route));
             }
         }
@@ -1173,6 +1254,45 @@ impl Session {
             let request = navigation::focus_request(NavigationFocus::Car);
             send(CONTROL_CHANNEL_ID, request);
         }
+    }
+
+    /// Tells the head unit the next turn each time its interval has passed,
+    /// changed or not: its driver display may have started since the last time.
+    fn tell_turn(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        if self.navigation_told != NavigationClaim::Route
+            || (self.turn.is_none() && self.turn_told.is_none())
+            || self.next_turn_at.is_some_and(|next| now < next)
+            || self.negotiated_version < Some(FIRST_TURN_VERSION)
+        {
+            return;
+        }
+        let Some((channel, min_interval)) = open_navigation_channel(&self.channels) else {
+            return;
+        };
+        let mut send = |payload| {
+            outputs.push(SessionOutput::Send(OutgoingMessage {
+                channel,
+                flags: MessageFlags::new(false, true),
+                priority: Priority::Control,
+                payload,
+            }));
+        };
+        let turn = self.turn.as_ref().map(|told| &told.0);
+        let arrival = self.arrival.as_ref();
+        if turn != self.turn_told.as_ref() {
+            let arrival = arrival.is_some();
+            tracing::info!(
+                ?turn,
+                arrival,
+                "telling the head unit about the next turn: {turn:?}, arrival known: {arrival}"
+            );
+        }
+        send(navigation::turn(turn, arrival));
+        if let Some((turn, distance)) = self.turn.as_deref() {
+            send(navigation::turn_distance(turn, distance, arrival));
+        }
+        self.turn_told = turn.cloned();
+        self.next_turn_at = now.checked_add(min_interval.max(TURN_INTERVAL));
     }
 
     fn handle_exit_to_native(&mut self) -> Vec<SessionOutput> {
@@ -2008,6 +2128,10 @@ impl Session {
                 return Ok(self.handle_sensor_message(msg.channel, &msg.payload));
             }
             let id = peek_msg_id(&msg.payload)?;
+            if open_navigation_channel(&self.channels).is_some_and(|(ch, _)| ch == msg.channel) {
+                tracing::info!("the head unit says 0x{id:04x} on the navigation channel");
+                return Ok(Vec::new());
+            }
             tracing::debug!(
                 channel = msg.channel,
                 id = format_args!("0x{id:04x}"),
@@ -2360,6 +2484,7 @@ impl Session {
         self.check_video_focus(now);
         self.check_video_stall(now);
         self.log_video_stats(now);
+        self.tell_turn(now, &mut outputs);
         match self.state {
             SessionState::OpeningChannels => {
                 if self
@@ -2666,7 +2791,7 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
         let (kind, video_configs) = parse_channel_descriptor(desc, fields);
         if matches!(
             kind,
-            ChannelType::Input | ChannelType::Video | ChannelType::Navigation
+            ChannelType::Input | ChannelType::Video | ChannelType::Navigation { .. }
         ) {
             // These descriptors hold only sizes, rates, key codes and what
             // turn data the car takes. The raw bytes show fields this crate doesn't read yet
@@ -2814,6 +2939,7 @@ fn parse_channel_descriptor(
                         margin_height: margins.height,
                         margin_left: margins.left,
                         margin_top: margins.top,
+                        covered: CoveredEdges::from_config(cfg),
                         dpi: cfg.dpi,
                         additional_depth: cfg.additional_depth,
                         codec: VideoCodec::from_wire(cfg.video_codec_type),
@@ -2852,8 +2978,9 @@ fn parse_channel_descriptor(
     if desc.bluetooth_channel.is_some() {
         return (ChannelType::Bluetooth, Vec::new());
     }
-    if desc.navigation_channel.is_some() {
-        return (ChannelType::Navigation, Vec::new());
+    if let Some(navigation) = &desc.navigation_channel {
+        let min_interval = Duration::from_millis(navigation.minimum_interval_ms.into());
+        return (ChannelType::Navigation { min_interval }, Vec::new());
     }
     if desc.media_info_channel.is_some() {
         return (ChannelType::MediaInfo, Vec::new());
@@ -2935,6 +3062,7 @@ mod tests {
                     left: Some(left),
                     right: Some(right),
                 }),
+                content_insets: None,
             }),
         };
         let margins = |width, height, left, top| Margins {
@@ -2978,6 +3106,33 @@ mod tests {
     }
 
     #[test]
+    fn the_edges_a_car_draws_over_are_read_from_the_wire() {
+        use prost::Message as _;
+        // ui_config (11) as a driver display may have it: { margins (1)
+        // { bottom 360 }, content insets (2) { top 120, bottom 120, left 500,
+        // right 500 }, and two fields this crate doesn't read }.
+        let wire = [
+            0x5a, 0x25, 0x0a, 0x09, 0x08, 0x00, 0x10, 0xe8, 0x02, 0x18, 0x00, 0x20, 0x00, 0x12,
+            0x0a, 0x08, 0x78, 0x10, 0x78, 0x18, 0xf4, 0x03, 0x20, 0xf4, 0x03, 0x1a, 0x0a, 0x08,
+            0x78, 0x10, 0x78, 0x18, 0xf4, 0x03, 0x20, 0xf4, 0x03, 0x20, 0x02,
+        ];
+        let config = wifi::VideoConfig::decode(&wire[..]).expect("decodes");
+        assert_eq!(
+            CoveredEdges::from_config(&config),
+            CoveredEdges {
+                left: 500,
+                top: 120,
+                right: 500,
+                bottom: 120,
+            }
+        );
+        assert_eq!(
+            CoveredEdges::from_config(&wifi::VideoConfig::default()),
+            CoveredEdges::default()
+        );
+    }
+
+    #[test]
     fn a_video_config_in_a_codec_rustauto_can_send_is_preferred() {
         // MediaCodecType of each config, whether rustauto can send H.265, and
         // the chosen index and codec.
@@ -3003,6 +3158,7 @@ mod tests {
                     margin_height: 0,
                     margin_left: 0,
                     margin_top: 0,
+                    covered: CoveredEdges::default(),
                     dpi: 160,
                     additional_depth: None,
                     codec: VideoCodec::from_wire(raw),
@@ -3024,6 +3180,7 @@ mod tests {
                     margin_height: 0,
                     margin_left: 0,
                     margin_top: 0,
+                    covered: CoveredEdges::default(),
                     dpi: 160,
                     additional_depth: None,
                     codec: VideoCodec::H264,

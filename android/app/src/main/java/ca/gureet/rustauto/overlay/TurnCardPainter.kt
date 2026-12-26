@@ -1,15 +1,9 @@
 package ca.gureet.rustauto.overlay
 
-import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.graphics.drawable.Drawable
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
@@ -20,12 +14,8 @@ import ca.gureet.rustauto.theme.CarTheme
 import ca.gureet.rustauto.theme.WidgetCards
 import ca.gureet.rustauto.theme.drawTextLine
 import ca.gureet.rustauto.theme.toRectF
-import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 /**
  * Draws the navigation card ([NavDisplay]) at the places [OverlayLayout]
@@ -38,27 +28,15 @@ class TurnCardPainter {
     private val cards = WidgetCards()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val glyphStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
     }
-    private val glyphFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    private val path = Path()
+    private val maneuvers = ManeuverPainter()
     private val rect = RectF()
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
     private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
     private val bold = Typeface.create(Typeface.DEFAULT, 700, false)
-
-    /** The app's images drawn at their sizes, so a paint doesn't redraw them. */
-    private val images = object : LinkedHashMap<ImageKey, Rendered>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ImageKey, Rendered>): Boolean {
-            val drop = size > MAX_CACHED_IMAGES
-            if (drop) eldest.value.bitmap.recycle()
-            return drop
-        }
-    }
 
     /** Draws [display] laid out by [layout] in [theme] over whatever [canvas] holds. */
     fun draw(canvas: Canvas, display: NavDisplay, layout: OverlayLayout, theme: CarTheme, opacity: Float = 1f) {
@@ -118,10 +96,10 @@ class TurnCardPainter {
         val cx = area.left + area.width / 2f
         val cy = area.top + area.height / 2f
         val half = layout.px(8f)
-        glyphStroke.color = theme.error
-        glyphStroke.strokeWidth = layout.px(2.5f)
-        canvas.drawLine(cx - half, cy - half, cx + half, cy + half, glyphStroke)
-        canvas.drawLine(cx - half, cy + half, cx + half, cy - half, glyphStroke)
+        stroke.color = theme.error
+        stroke.strokeWidth = layout.px(2.5f)
+        canvas.drawLine(cx - half, cy - half, cx + half, cy + half, stroke)
+        canvas.drawLine(cx - half, cy + half, cx + half, cy - half, stroke)
     }
 
     /** The maneuver icon, then the distance in big type over the road. */
@@ -141,7 +119,7 @@ class TurnCardPainter {
 
         val icon = layout.px(OverlayLayout.ICON_DP)
         rect.set(card.left + inset, card.top + (card.height - icon) / 2f, card.left + inset + icon, card.top + (card.height + icon) / 2f)
-        drawManeuver(canvas, step, rect, color, theme.turnCard)
+        maneuvers.draw(canvas, step, rect, color, theme.turnCard)
 
         val textLeft = rect.right + layout.px(12f)
         val textWidth = (card.right - inset - textLeft).roundToInt()
@@ -183,7 +161,7 @@ class TurnCardPainter {
         val iconLeft = left + text.measureText(label) + layout.px(10f)
         val centerY = strip.top + strip.height / 2f
         rect.set(iconLeft, centerY - icon / 2f, iconLeft + icon, centerY + icon / 2f)
-        drawManeuver(canvas, step, rect, theme.onSurface, theme.surface)
+        maneuvers.draw(canvas, step, rect, theme.onSurface, theme.surface)
 
         val value = step.text.lastOrNull() ?: return
         text.typeface = medium
@@ -197,7 +175,7 @@ class TurnCardPainter {
         val height = layout.px(OverlayLayout.LANES_IMAGE_DP)
         val centerY = strip.top + strip.height / 2f
         rect.set(strip.left + pad, centerY - height / 2f, strip.right - pad, centerY + height / 2f)
-        drawImage(canvas, image, rect, theme.onSurface, theme.surface)
+        maneuvers.drawImage(canvas, image, rect, theme.onSurface, theme.surface)
     }
 
     private fun drawMessage(canvas: Canvas, message: Guidance.Message, card: PixelRect, layout: OverlayLayout, theme: CarTheme) {
@@ -208,7 +186,7 @@ class TurnCardPainter {
         if (image != null) {
             val icon = layout.px(OverlayLayout.ICON_DP)
             rect.set(textLeft, card.top + (card.height - icon) / 2f, textLeft + icon, card.top + (card.height + icon) / 2f)
-            if (drawImage(canvas, image, rect, color, theme.turnCard)) textLeft = rect.right + layout.px(12f)
+            if (maneuvers.drawImage(canvas, image, rect, color, theme.turnCard)) textLeft = rect.right + layout.px(12f)
         }
         val width = (card.right - inset - textLeft).roundToInt()
         if (width <= 0) return
@@ -252,7 +230,7 @@ class TurnCardPainter {
 
         text.typeface = bold
         text.textSize = layout.px(OverlayLayout.ETA_TIME_TEXT_DP)
-        text.color = (if (primary == eta.remainingTime) eta.timeColor else null)?.let { onBackground(it, theme.surfaceTonal, theme.accent) }
+        text.color = (if (primary == eta.remainingTime) eta.timeColor else null)?.let { ManeuverPainter.onBackground(it, theme.surfaceTonal, theme.accent) }
             ?: theme.accent
         canvas.drawTextLine(text, primary, left, right, top, timeLine)
         if (rest.isEmpty()) return
@@ -261,136 +239,6 @@ class TurnCardPainter {
         text.textSize = layout.px(OverlayLayout.ETA_DETAIL_TEXT_DP)
         text.color = theme.onSurfaceVariant
         canvas.drawTextLine(text, rest.joinToString(" · "), left, right, top + timeLine, detailLine)
-    }
-
-    private fun drawManeuver(canvas: Canvas, step: StepCard, area: RectF, color: Int, background: Int) {
-        val image = step.image
-        if (image != null && drawImage(canvas, image, area, color, background)) return
-        drawGlyph(canvas, step.glyph, area, color)
-    }
-
-    /**
-     * Draws [image] fitted and centred in [area], over [background]. A
-     * colourless image (an arrow meant to be tinted) is drawn in [onColor];
-     * so is one whose tint wouldn't show on the background. Otherwise the
-     * app's tint, or the image as it is. Returns false if it couldn't be drawn.
-     */
-    private fun drawImage(canvas: Canvas, image: AppImage, area: RectF, onColor: Int, background: Int): Boolean {
-        val drawable = image.drawable
-        val iw = drawable.intrinsicWidth
-        val ih = drawable.intrinsicHeight
-        val scale = if (iw > 0 && ih > 0) min(area.width() / iw, area.height() / ih) else 1f
-        val w = (if (iw > 0) iw * scale else area.width()).roundToInt()
-        val h = (if (ih > 0) ih * scale else area.height()).roundToInt()
-        if (w <= 0 || h <= 0 || w > MAX_IMAGE_PX || h > MAX_IMAGE_PX) return false
-        val key = ImageKey(drawable, w, h)
-        val rendered = images[key] ?: try {
-            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            drawable.setBounds(0, 0, w, h)
-            drawable.draw(Canvas(bmp))
-            Rendered(bmp, isColourless(bmp)).also { images[key] = it }
-        } catch (e: RuntimeException) {
-            Log.w(TAG, "couldn't draw the app's image", e)
-            return false
-        }
-        val tint = when {
-            image.tint != null -> onBackground(image.tint, background, onColor)
-            rendered.colourless -> onColor
-            else -> null
-        }
-        imagePaint.colorFilter = tint?.let { PorterDuffColorFilter(it, PorterDuff.Mode.SRC_IN) }
-        canvas.drawBitmap(rendered.bitmap, area.centerX() - w / 2f, area.centerY() - h / 2f, imagePaint)
-        return true
-    }
-
-    /** Equal for the same loaded drawable at the same size. */
-    private data class ImageKey(val drawable: Drawable, val width: Int, val height: Int)
-
-    private class Rendered(val bitmap: Bitmap, val colourless: Boolean)
-
-    /** Built-in arrows, for when the app's icon is missing or fails to load. */
-    private fun drawGlyph(canvas: Canvas, glyph: ManeuverGlyph, area: RectF, color: Int) {
-        val s = min(area.width(), area.height())
-        val left = area.centerX() - s / 2f
-        val top = area.centerY() - s / 2f
-        val cx = area.centerX()
-        glyphStroke.color = color
-        glyphStroke.strokeWidth = s * 0.12f
-        glyphFill.color = color
-        val head = s * 0.17f
-        path.reset()
-        when (glyph.shape) {
-            ManeuverGlyph.Shape.ARROW -> {
-                val angle = glyph.angle.coerceIn(-170, 170)
-                val radians = Math.toRadians(angle.toDouble())
-                val dx = sin(radians).toFloat()
-                val dy = -cos(radians).toFloat()
-                // Sharper turns bend higher up so the arrow stays in the box.
-                val bend = top + s * (0.58f - 0.22f * (max(0, abs(angle) - 90) / 80f))
-                val length = s * 0.28f
-                val endX = cx + dx * length
-                val endY = bend + dy * length
-                path.moveTo(cx, top + s * 0.95f)
-                path.lineTo(cx, bend)
-                path.lineTo(endX, endY)
-                canvas.drawPath(path, glyphStroke)
-                drawArrowHead(canvas, endX, endY, dx, dy, head)
-            }
-            ManeuverGlyph.Shape.U_TURN -> {
-                val side = if (glyph.angle < 0) -1f else 1f
-                val radius = s * 0.18f
-                val startX = cx - side * radius
-                val endX = cx + side * radius
-                val arcY = top + s * 0.38f
-                path.moveTo(startX, top + s * 0.95f)
-                path.lineTo(startX, arcY)
-                rect.set(cx - radius, arcY - radius, cx + radius, arcY + radius)
-                // Over the top: from the right side for a left U-turn, from the left for a right one.
-                path.arcTo(rect, if (side < 0) 0f else 180f, 180f * side)
-                path.lineTo(endX, top + s * 0.6f)
-                canvas.drawPath(path, glyphStroke)
-                drawArrowHead(canvas, endX, top + s * 0.6f, 0f, 1f, head)
-            }
-            ManeuverGlyph.Shape.ROUNDABOUT -> {
-                val radius = s * 0.17f
-                val cy = top + s * 0.42f
-                val ring = Paint(glyphStroke).apply { strokeWidth = s * 0.07f }
-                canvas.drawCircle(cx, cy, radius, ring)
-                canvas.drawLine(cx, top + s * 0.95f, cx, cy + radius, glyphStroke)
-                val radians = Math.toRadians(glyph.angle.toDouble())
-                val dx = sin(radians).toFloat()
-                val dy = -cos(radians).toFloat()
-                val startX = cx + dx * radius
-                val startY = cy + dy * radius
-                val endX = startX + dx * s * 0.14f
-                val endY = startY + dy * s * 0.14f
-                canvas.drawLine(startX, startY, endX, endY, glyphStroke)
-                drawArrowHead(canvas, endX, endY, dx, dy, head)
-            }
-            ManeuverGlyph.Shape.DESTINATION -> {
-                val cy = top + s * 0.38f
-                val radius = s * 0.22f
-                path.moveTo(cx, top + s * 0.95f)
-                path.lineTo(cx - radius * 0.75f, cy + radius * 0.65f)
-                path.lineTo(cx + radius * 0.75f, cy + radius * 0.65f)
-                path.close()
-                canvas.drawPath(path, glyphFill)
-                canvas.drawCircle(cx, cy, radius, glyphFill)
-                val hole = Paint(glyphFill).apply { this.color = Color.BLACK; alpha = 160 }
-                canvas.drawCircle(cx, cy, radius * 0.38f, hole)
-            }
-        }
-    }
-
-    /** A filled triangle whose base centre is at ([x], [y]), pointing along ([dx], [dy]). */
-    private fun drawArrowHead(canvas: Canvas, x: Float, y: Float, dx: Float, dy: Float, size: Float) {
-        val half = size * 0.85f
-        val head = Path()
-        head.moveTo(x + dx * size, y + dy * size)
-        head.lineTo(x - dy * half, y + dx * half)
-        head.lineTo(x + dy * half, y - dx * half)
-        head.close()
-        canvas.drawPath(head, glyphFill)
     }
 
     /**
@@ -433,36 +281,5 @@ class TurnCardPainter {
         fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha shl 24)
 
         const val TAG = "rustauto"
-        const val MAX_IMAGE_PX = 2048
-        const val MAX_CACHED_IMAGES = 6
-
-        fun opaque(color: Int): Int = color or (0xFF shl 24)
-
-        fun luminance(color: Int): Float =
-            (0.2126f * Color.red(color) + 0.7152f * Color.green(color) + 0.0722f * Color.blue(color)) / 255f
-
-        /** [color] made opaque, or [fallback] if it would be hard to see on [background]. */
-        fun onBackground(color: Int, background: Int, fallback: Int): Int {
-            val solid = opaque(color)
-            return if (abs(luminance(solid) - luminance(background)) < 0.35f) fallback else solid
-        }
-
-        /** True for an image whose visible pixels are grey, like an untinted black or white icon. */
-        fun isColourless(bitmap: Bitmap): Boolean {
-            val pixels = IntArray(bitmap.width * bitmap.height)
-            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-            var count = 0
-            var chroma = 0f
-            for (p in pixels) {
-                if (Color.alpha(p) < 128) continue
-                count++
-                val r = Color.red(p)
-                val g = Color.green(p)
-                val b = Color.blue(p)
-                chroma += (max(r, max(g, b)) - min(r, min(g, b))) / 255f
-            }
-            if (count == 0) return false
-            return chroma / count < 0.15f
-        }
     }
 }

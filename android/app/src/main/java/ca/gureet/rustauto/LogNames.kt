@@ -27,20 +27,21 @@ object LogNames {
     /** What to call [packageName] in a log line, such as "app 3". Any thread. */
     fun app(packageName: String): String {
         if (packageName == CarApps.VELA_PACKAGE) return "Vela"
+        if (packageName == CarApps.VELA_TEST_PACKAGE) return "Vela test"
         val number = synchronized(numbers) { numbers.getOrPut(packageName) { numbers.size + 1 } }
         return "app $number"
     }
 
     /** What to call [component] in a log line: in full for Vela, else like [app]. */
     fun component(component: ComponentName): String =
-        if (component.packageName == CarApps.VELA_PACKAGE) component.flattenToShortString() else app(component.packageName)
+        if (CarApps.isVela(component.packageName)) component.flattenToShortString() else app(component.packageName)
 
     /**
      * Whether [hide] should hide [packageName]. Android's own parts stay:
      * they're on every phone, and codec and system lines need them.
      */
     fun isPrivate(packageName: String, ownPackage: String): Boolean =
-        packageName != ownPackage && packageName != CarApps.VELA_PACKAGE &&
+        packageName != ownPackage && !CarApps.isVela(packageName) &&
             packageName != "android" && !packageName.startsWith("com.android.")
 
     /** [line] with every name that belongs to one of [packages], or to a class under it, replaced. */

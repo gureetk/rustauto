@@ -27,7 +27,7 @@ use aap_core::driver_display::DriverDisplayEvent;
 use aap_core::error::{Error, SessionError, TlsError};
 use aap_core::events::event_channel;
 use aap_core::framing::{FrameDecoder, Message, MessageFlags, Reassembler};
-use aap_core::navigation::{self, NavigationClaim};
+use aap_core::navigation::{self, Arrival, Distance, NavigationClaim, Turn, TurnDistance};
 use aap_core::runner::run_session;
 use aap_core::sensor::SensorKind;
 use aap_core::session::{
@@ -3404,7 +3404,10 @@ fn discovery_with_driver_display() -> wifi::ServiceDiscoveryResponse {
     discovery.channels.push(display);
     discovery.channels.push(wifi::ChannelDescriptor {
         channel_id: u32::from(CH_NAVIGATION),
-        navigation_channel: Some(wifi::NavigationChannel::default()),
+        navigation_channel: Some(wifi::NavigationChannel {
+            minimum_interval_ms: 1000,
+            ..Default::default()
+        }),
         ..Default::default()
     });
     discovery
@@ -3626,6 +3629,124 @@ fn unit_written_frames_free_the_window_of_the_screen_they_went_to() {
         window(&session.handle(driver, now).expect("written")),
         Some(2)
     );
+}
+
+/// A ready session with a driver display and an open navigation channel.
+fn session_with_navigation(now: Instant, version: (u16, u16)) -> Session {
+    let mut session = driver_display_session();
+    let discovery = discovery_with_driver_display();
+    let outputs = drive_unit_through_discovery_at(&mut session, now, discovery, version);
+    open_requested(&mut session, now, &outputs, Some(CH_NAVIGATION));
+    open_channel(&mut session, now, CH_NAVIGATION);
+    session
+}
+
+fn turn_in(meters: u32, maneuver: u32) -> (Turn, TurnDistance) {
+    let turn = Turn {
+        maneuver,
+        ..Turn::default()
+    };
+    let distance = TurnDistance {
+        distance: Distance {
+            meters,
+            display_value: meters.to_string(),
+            display_unit: 1,
+        },
+        seconds: None,
+    };
+    (turn, distance)
+}
+
+/// What `input` has the session send on the navigation channel.
+fn navigation_sent(session: &mut Session, input: SessionInput, now: Instant) -> Vec<Bytes> {
+    let outputs = session.handle(input, now).expect("navigation");
+    sent_messages(&outputs)
+        .iter()
+        .filter(|msg| msg.channel == CH_NAVIGATION)
+        .map(|msg| msg.payload.clone())
+        .collect()
+}
+
+#[test]
+fn unit_turns_are_repeated_with_a_route_and_no_faster_than_asked() {
+    let now = Instant::now();
+    let mut session = session_with_navigation(now, (1, 7));
+    let mut send =
+        |input, ms| navigation_sent(&mut session, input, now + Duration::from_millis(ms));
+    let far = turn_in(300, 7);
+    let near = turn_in(200, 7);
+    let next = turn_in(900, 8);
+    let park = Arrival {
+        place: "Park".to_owned(),
+        ..Arrival::default()
+    };
+    let both = |(turn, distance): &(Turn, TurnDistance), arrival| {
+        [
+            navigation::turn(Some(turn), arrival),
+            navigation::turn_distance(turn, distance, arrival),
+        ]
+    };
+
+    // Without a route it's kept.
+    assert!(send(SessionInput::Turn(Some(Box::new(far.clone()))), 0).is_empty());
+    send(SessionInput::Navigation(NavigationClaim::Route), 0);
+    assert_eq!(send(SessionInput::Tick, 0), both(&far, None));
+    // Too soon, then on the first tick after the car's interval.
+    assert!(send(SessionInput::Turn(Some(Box::new(near.clone()))), 400).is_empty());
+    assert!(send(SessionInput::Tick, 999).is_empty());
+    assert_eq!(send(SessionInput::Tick, 1000), both(&near, None));
+    // Unchanged data is sent again, now with the route's end.
+    assert!(send(SessionInput::Arrival(Some(park.clone())), 1500).is_empty());
+    assert_eq!(send(SessionInput::Tick, 2000), both(&near, Some(&park)));
+    assert_eq!(
+        send(SessionInput::Turn(Some(Box::new(next.clone()))), 3000),
+        both(&next, Some(&park))
+    );
+    // That there's no turn is said once.
+    send(SessionInput::Arrival(None), 3500);
+    assert_eq!(
+        send(SessionInput::Turn(None), 4000),
+        [navigation::turn(None, None)]
+    );
+    assert!(send(SessionInput::Tick, 5000).is_empty());
+}
+
+#[test]
+fn unit_a_turn_ends_with_its_route() {
+    let now = Instant::now();
+    let mut session = session_with_navigation(now, (1, 7));
+    let mut send = |input| navigation_sent(&mut session, input, now);
+    let turn = turn_in(300, 7);
+
+    send(SessionInput::Navigation(NavigationClaim::Route));
+    assert_eq!(
+        send(SessionInput::Turn(Some(Box::new(turn.clone())))).len(),
+        2
+    );
+    assert_eq!(
+        send(SessionInput::Navigation(NavigationClaim::Focus)),
+        [navigation::status(false)]
+    );
+    // A new route doesn't bring the old turn back, and its own goes at once.
+    assert_eq!(
+        send(SessionInput::Navigation(NavigationClaim::Route)),
+        [navigation::status(true)]
+    );
+    assert!(send(SessionInput::Tick).is_empty());
+    assert_eq!(send(SessionInput::Turn(Some(Box::new(turn)))).len(), 2);
+}
+
+#[test]
+fn unit_an_older_head_unit_gets_no_turns() {
+    let now = Instant::now();
+    let mut session = session_with_navigation(now, (1, 5));
+    let route = SessionInput::Navigation(NavigationClaim::Route);
+    assert_eq!(
+        navigation_sent(&mut session, route, now),
+        [navigation::status(true)]
+    );
+    let turn = SessionInput::Turn(Some(Box::new(turn_in(300, 7))));
+    assert!(navigation_sent(&mut session, turn, now).is_empty());
 }
 
 #[test]

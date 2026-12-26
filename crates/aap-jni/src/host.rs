@@ -19,11 +19,11 @@ use aap_core::driver_display::DriverDisplayEvent;
 use aap_core::error::{TlsError, TransportError};
 use aap_core::events::{EventReceiver, EventSender, event_channel};
 pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
-use aap_core::navigation::NavigationClaim;
+use aap_core::navigation::{Arrival, NavigationClaim, Turn, TurnDistance};
 use aap_core::runner::run_session;
 use aap_core::session::{
-    CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
-    VideoCodec, VideoConfigInfo, VideoFps, VideoResolution,
+    CloseCause, CoveredEdges, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput,
+    SessionState, VideoCodec, VideoConfigInfo, VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
@@ -346,8 +346,9 @@ pub trait HostEvents: Send + 'static {
     /// full window ([`VideoRejectReason::WindowFull`]) shouldn't happen.
     fn on_frame_rejected(&mut self, reason: &VideoRejectReason);
     /// The head unit shows the driver display's stream: like
-    /// [`Self::on_video_started`], for [`SessionHost::submit_driver_display`].
-    fn on_driver_display_started(&mut self, _video: &VideoStart) {}
+    /// [`Self::on_video_started`], for [`SessionHost::submit_driver_display`],
+    /// and `covered` is what the car draws over it.
+    fn on_driver_display_started(&mut self, _video: &VideoStart, _covered: CoveredEdges) {}
     /// Like [`Self::on_keyframe_needed`], for the driver display.
     fn on_driver_display_keyframe_needed(&mut self) {}
     /// The head unit shows something of its own on the driver display.
@@ -551,6 +552,17 @@ impl SessionHost {
     /// Tells the head unit whether the phone navigates. Non-blocking.
     pub fn set_navigation(&self, claim: NavigationClaim) -> Result<(), HostError> {
         self.send(SessionInput::Navigation(claim))
+    }
+
+    /// Tells the head unit the next turn and how far it is, or that there's
+    /// none. Non-blocking.
+    pub fn set_turn(&self, turn: Option<(Turn, TurnDistance)>) -> Result<(), HostError> {
+        self.send(SessionInput::Turn(turn.map(Box::new)))
+    }
+
+    /// Sets the end of the route that goes with the next turn. Non-blocking.
+    pub fn set_arrival(&self, arrival: Option<Arrival>) -> Result<(), HostError> {
+        self.send(SessionInput::Arrival(arrival))
     }
 
     /// Asks the head unit to show its own screen (the rail's exit button).
@@ -818,8 +830,14 @@ fn dispatch_driver_display_event<E: HostEvents>(events: &mut E, event: DriverDis
             max_unacked,
         } => {
             let video = VideoStart::new(&config, max_unacked);
-            tracing::info!("driver display started: {video}");
-            events.on_driver_display_started(&video);
+            tracing::info!(
+                "driver display started: {video}, the car covers {} left, {} top, {} right, {} bottom",
+                config.covered.left,
+                config.covered.top,
+                config.covered.right,
+                config.covered.bottom
+            );
+            events.on_driver_display_started(&video, config.covered);
         }
         DriverDisplayEvent::KeyframeNeeded => events.on_driver_display_keyframe_needed(),
         DriverDisplayEvent::Paused => {

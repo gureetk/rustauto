@@ -72,6 +72,13 @@ interface RustAutoCallback {
     fun onFrameRejected(isError: Boolean, reason: String)
 
     /**
+     * How many pixels in from each side of the driver display's shown picture
+     * the car may cover with its gauges; 0 if it doesn't say. Comes before
+     * each [onDriverDisplayStarted].
+     */
+    fun onDriverDisplayCovered(left: Int, top: Int, right: Int, bottom: Int)
+
+    /**
      * The car shows the driver display's stream, the one behind the steering
      * wheel. The arguments are [onVideoStarted]'s.
      */

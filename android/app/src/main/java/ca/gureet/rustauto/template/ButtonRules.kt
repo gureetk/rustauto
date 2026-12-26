@@ -34,7 +34,7 @@ class ButtonRules private constructor(
             },
         )
 
-        private val BY_PACKAGE = mapOf(CarApps.VELA_PACKAGE to VELA)
+        private val BY_PACKAGE = mapOf(CarApps.VELA_PACKAGE to VELA, CarApps.VELA_TEST_PACKAGE to VELA)
 
         /** The rules for the app [packageName]. */
         fun of(packageName: String?): ButtonRules = BY_PACKAGE[packageName] ?: NONE

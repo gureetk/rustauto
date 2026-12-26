@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import ca.gureet.rustauto.LogNames
+import ca.gureet.rustauto.carhost.CarTurn
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.VideoGeometry
@@ -28,6 +29,8 @@ class SwitchingScene(
     private val onExitToCar: () -> Unit,
     private val onRestartPicture: () -> Unit,
     private val onNavigating: (Boolean) -> Unit,
+    private val onTurn: (CarTurn?) -> Unit,
+    private val onMapApp: (MapApp) -> Unit = {},
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     @Volatile
@@ -49,6 +52,8 @@ class SwitchingScene(
         onExitToCar,
         onRestartPicture,
         onNavigating,
+        onTurn,
+        onMapApp,
         onSwitchApp = { next -> main.post { switchTo(next) } },
     )
 

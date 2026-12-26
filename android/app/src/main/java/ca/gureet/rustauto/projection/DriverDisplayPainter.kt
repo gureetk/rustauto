@@ -14,10 +14,20 @@ import java.time.format.DateTimeFormatter
  * in the middle, where cars keep their own gauges away, a clock that shows
  * the picture is live and [lines] that say what is being tried.
  *
- * With [map] it's only what goes behind the copy of the map: black, with
+ * With [map] it's only what goes behind the map: black, with
  * [noMap] in the middle, where the map covers it once there is one.
  */
-class DriverDisplayPainter(private val title: String, private val noMap: String) : CanvasLayer.Painter {
+class DriverDisplayPainter(private val title: String, noMap: String) : CanvasLayer.Painter {
+    /** What to say where the map will go. Any thread. */
+    @Volatile
+    var noMap: String = noMap
+        set(value) {
+            if (value != field) {
+                field = value
+                stale = true
+            }
+        }
+
     /** What is being tried. Any thread. */
     @Volatile
     var lines: List<String> = emptyList()
@@ -72,6 +82,9 @@ class DriverDisplayPainter(private val title: String, private val noMap: String)
         if (map) {
             canvas.drawColor(Color.BLACK)
             textPaint.textSize = 40f * scale
+            val room = w * MESSAGE_WIDTH
+            val width = textPaint.measureText(noMap)
+            if (width > room) textPaint.textSize *= room / width
             canvas.drawText(noMap, w / 2f, h / 2f, textPaint)
             return
         }
@@ -117,6 +130,9 @@ class DriverDisplayPainter(private val title: String, private val noMap: String)
         const val BOX_WIDTH = 700f
         const val BOX_HEIGHT = 340f
         const val GRID = 100
+
+        /** How much of the width a message may take: cars keep their gauges beside it. */
+        const val MESSAGE_WIDTH = 0.36f
         val BACKGROUND = Color.rgb(12, 24, 44)
         val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     }

@@ -53,12 +53,16 @@ class DebugSettingsActivity : SettingsPage() {
             DriverDisplayChoice.OFF to R.string.driver_display_choice_off,
             DriverDisplayChoice.TEST_PICTURE to R.string.driver_display_choice_picture,
             DriverDisplayChoice.MAP to R.string.driver_display_choice_map,
+            DriverDisplayChoice.APP_MAP to R.string.driver_display_choice_app_map,
         )
         for ((choice, label) in choices) {
             group.addView(option(getString(label), checked = choice == current, enabled = true) {
                 HostSettings.saveDriverDisplay(this, choice)
             })
         }
+        content.addView(switch(R.string.driver_display_trip_pill, HostSettings.driverDisplayTripPill(this)) {
+            HostSettings.saveDriverDisplayTripPill(this, it)
+        })
         content.addView(switch(R.string.driver_display_claim, HostSettings.claimNavigation(this)) {
             HostSettings.saveClaimNavigation(this, it)
         })
