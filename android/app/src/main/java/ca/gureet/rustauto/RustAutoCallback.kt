@@ -71,6 +71,34 @@ interface RustAutoCallback {
      */
     fun onFrameRejected(isError: Boolean, reason: String)
 
+    /**
+     * The car shows the driver display's stream, the one behind the steering
+     * wheel. The arguments are [onVideoStarted]'s.
+     */
+    fun onDriverDisplayStarted(
+        width: Int,
+        height: Int,
+        fps: Int,
+        maxUnacked: Int,
+        marginWidth: Int,
+        marginHeight: Int,
+        marginLeft: Int,
+        marginTop: Int,
+        dpi: Int,
+        h265: Boolean,
+    )
+    fun onDriverDisplayKeyframeNeeded()
+
+    /** The car shows something of its own on the driver display. */
+    fun onDriverDisplayPaused()
+    fun onDriverDisplayWindow(available: Int)
+
+    /** Like [onFrameRejected], for the driver display. */
+    fun onDriverDisplayFrameRejected(isError: Boolean, reason: String)
+
+    /** The car has no driver display for the phone, or refused it. The log says why. */
+    fun onDriverDisplayUnavailable()
+
     /** The session is over. [end] is a [SessionEnd.code]; [cause] says why, for display and logs. */
     fun onClosed(end: Int, cause: String)
 }

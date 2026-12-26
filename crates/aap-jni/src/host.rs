@@ -15,13 +15,15 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use aap_core::driver_display::DriverDisplayEvent;
 use aap_core::error::{TlsError, TransportError};
 use aap_core::events::{EventReceiver, EventSender, event_channel};
 pub use aap_core::input::{KeyPress, TouchAction, TouchInput, TouchPointer};
+use aap_core::navigation::NavigationClaim;
 use aap_core::runner::run_session;
 use aap_core::session::{
     CloseCause, Session, SessionConfig, SessionEnd, SessionEvent, SessionInput, SessionState,
-    VideoCodec, VideoFps, VideoResolution,
+    VideoCodec, VideoConfigInfo, VideoFps, VideoResolution,
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend, next_identity};
@@ -281,6 +283,43 @@ pub struct VideoStart {
     pub h265: bool,
 }
 
+impl VideoStart {
+    fn new(config: &VideoConfigInfo, max_unacked: u32) -> Self {
+        let (width, height) = resolution_dimensions(config.resolution);
+        Self {
+            width,
+            height,
+            fps: resolve_fps(config.fps),
+            max_unacked,
+            margin_width: config.margin_width,
+            margin_height: config.margin_height,
+            margin_left: config.margin_left,
+            margin_top: config.margin_top,
+            dpi: config.dpi,
+            h265: config.codec == VideoCodec::H265,
+        }
+    }
+}
+
+impl fmt::Display for VideoStart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} {}x{} @ {} fps (max_unacked={}, margins {}x{} from {},{}, {} dpi)",
+            if self.h265 { "H.265" } else { "H.264" },
+            self.width,
+            self.height,
+            self.fps,
+            self.max_unacked,
+            self.margin_width,
+            self.margin_height,
+            self.margin_left,
+            self.margin_top,
+            self.dpi
+        )
+    }
+}
+
 /// Application callbacks invoked sequentially on one dedicated event thread.
 pub trait HostEvents: Send + 'static {
     /// Session transitioned to a new state (e.g. `"Ready"`, `"Closed"`).
@@ -306,6 +345,19 @@ pub trait HostEvents: Send + 'static {
     /// The head unit taking its screen back does that to the last frames; a
     /// full window ([`VideoRejectReason::WindowFull`]) shouldn't happen.
     fn on_frame_rejected(&mut self, reason: &VideoRejectReason);
+    /// The head unit shows the driver display's stream: like
+    /// [`Self::on_video_started`], for [`SessionHost::submit_driver_display`].
+    fn on_driver_display_started(&mut self, _video: &VideoStart) {}
+    /// Like [`Self::on_keyframe_needed`], for the driver display.
+    fn on_driver_display_keyframe_needed(&mut self) {}
+    /// The head unit shows something of its own on the driver display.
+    fn on_driver_display_paused(&mut self) {}
+    /// Like [`Self::on_video_window`], for the driver display.
+    fn on_driver_display_window(&mut self, _available: u32) {}
+    /// Like [`Self::on_frame_rejected`], for the driver display.
+    fn on_driver_display_frame_rejected(&mut self, _reason: &VideoRejectReason) {}
+    /// The driver display can't be used in this session.
+    fn on_driver_display_unavailable(&mut self) {}
     /// A touch on the head unit's screen, in its touch screen's coordinates.
     fn on_touch(&mut self, touch: &TouchInput);
     /// A bound hardware key ([`SessionConfig::keycodes`]) went down or up.
@@ -480,6 +532,25 @@ impl SessionHost {
             timestamp_us,
             codec_config,
         })
+    }
+
+    /// [`Self::submit_video`] for the driver display, once it has started.
+    pub fn submit_driver_display(
+        &self,
+        data: Bytes,
+        timestamp_us: u64,
+        codec_config: bool,
+    ) -> Result<(), HostError> {
+        self.send(SessionInput::DriverDisplayFrame {
+            data,
+            timestamp_us,
+            codec_config,
+        })
+    }
+
+    /// Tells the head unit whether the phone navigates. Non-blocking.
+    pub fn set_navigation(&self, claim: NavigationClaim) -> Result<(), HostError> {
+        self.send(SessionInput::Navigation(claim))
     }
 
     /// Asks the head unit to show its own screen (the rail's exit button).
@@ -681,36 +752,8 @@ fn dispatch_session_event<E: HostEvents>(
             config,
             max_unacked,
         } => {
-            let (width, height) = resolution_dimensions(config.resolution);
-            let video = VideoStart {
-                width,
-                height,
-                fps: resolve_fps(config.fps),
-                max_unacked,
-                margin_width: config.margin_width,
-                margin_height: config.margin_height,
-                margin_left: config.margin_left,
-                margin_top: config.margin_top,
-                dpi: config.dpi,
-                h265: config.codec == VideoCodec::H265,
-            };
-            tracing::info!(
-                width,
-                height,
-                fps = video.fps,
-                max_unacked,
-                margin_width = video.margin_width,
-                margin_height = video.margin_height,
-                dpi = video.dpi,
-                "video started: {} {width}x{height} @ {} fps (max_unacked={max_unacked}, margins {}x{} from {},{}, {} dpi)",
-                if video.h265 { "H.265" } else { "H.264" },
-                video.fps,
-                video.margin_width,
-                video.margin_height,
-                video.margin_left,
-                video.margin_top,
-                video.dpi
-            );
+            let video = VideoStart::new(&config, max_unacked);
+            tracing::info!("video started: {video}");
             events.on_video_started(&video);
         }
         SessionEvent::KeyframeNeeded => {
@@ -731,6 +774,7 @@ fn dispatch_session_event<E: HostEvents>(
             tracing::warn!(reason = %reason, "video frame rejected: {reason}");
             events.on_frame_rejected(&reason);
         }
+        SessionEvent::DriverDisplay(event) => dispatch_driver_display_event(events, event),
         SessionEvent::Touch(touch) => {
             tracing::debug!(
                 action = ?touch.action,
@@ -763,6 +807,33 @@ fn dispatch_session_event<E: HostEvents>(
                 tracing::info!(cause = %text, "session closed: {text}");
                 events.on_closed(cause.end(), &text);
             }
+        }
+    }
+}
+
+fn dispatch_driver_display_event<E: HostEvents>(events: &mut E, event: DriverDisplayEvent) {
+    match event {
+        DriverDisplayEvent::Started {
+            config,
+            max_unacked,
+        } => {
+            let video = VideoStart::new(&config, max_unacked);
+            tracing::info!("driver display started: {video}");
+            events.on_driver_display_started(&video);
+        }
+        DriverDisplayEvent::KeyframeNeeded => events.on_driver_display_keyframe_needed(),
+        DriverDisplayEvent::Paused => {
+            tracing::info!("driver display paused");
+            events.on_driver_display_paused();
+        }
+        DriverDisplayEvent::Window { available } => events.on_driver_display_window(available),
+        DriverDisplayEvent::FrameRejected { reason } => {
+            tracing::warn!("driver display frame rejected: {reason}");
+            events.on_driver_display_frame_rejected(&reason);
+        }
+        DriverDisplayEvent::Unavailable { reason } => {
+            tracing::warn!("can't use the driver display: {reason}");
+            events.on_driver_display_unavailable();
         }
     }
 }

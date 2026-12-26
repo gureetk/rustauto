@@ -92,6 +92,9 @@ class CarAppBridge(
          */
         fun onNavigation(display: NavDisplay?)
 
+        /** The app started or stopped navigating a route, or stopped altogether. Main thread. */
+        fun onNavigating(active: Boolean)
+
         /**
          * The app's current screen, or null when it has none (it stopped).
          * Called after every template fetch, often with an equal screen.
@@ -186,6 +189,7 @@ class CarAppBridge(
             log("app called navigationStarted")
             connection?.let { conn ->
                 conn.navigating = true
+                listener.onNavigating(true)
                 publishNavigation(conn)
             }
         }
@@ -194,6 +198,7 @@ class CarAppBridge(
             log("app called navigationEnded")
             connection?.let { conn ->
                 conn.navigating = false
+                listener.onNavigating(false)
                 conn.trip = null
                 publishNavigation(conn)
             }
@@ -220,6 +225,7 @@ class CarAppBridge(
             log("app process went away; Android will restart it")
             connection = null
             listener.onNavigation(null)
+            listener.onNavigating(false)
             listener.onScreen(null)
             listener.onStatus("${label()} stopped, restarting it…", true)
             watchStart()
@@ -230,6 +236,7 @@ class CarAppBridge(
             log("binding died")
             connection = null
             listener.onNavigation(null)
+            listener.onNavigating(false)
             listener.onScreen(null)
             unbind()
             if (rebinds < MAX_REBINDS) {

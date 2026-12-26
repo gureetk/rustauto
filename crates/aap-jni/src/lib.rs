@@ -21,7 +21,7 @@
 //! - `nativeStartDesk(callback)` and `nativeStartUsb(callback)` return an
 //!   opaque non-zero `jlong` handle (`Box<SessionHost>`) on success or `0` on
 //!   failure.
-//! - `nativeSubmitVideo(handle, buffer, offset, size, ptsUs, codecConfig)` and
+//! - `nativeSubmitVideo(handle, driverDisplay, buffer, offset, size, ptsUs, codecConfig)` and
 //!   `nativeStop(handle)` are thread-safe with respect to each other and may be
 //!   called concurrently from any thread (for example, the MediaCodec drain
 //!   thread and the Android main thread) while `handle` is live.
@@ -49,12 +49,14 @@ use std::os::fd::OwnedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
+use aap_core::navigation::NavigationClaim;
 use aap_core::session::{SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
 use jni::errors::Error as JniError;
 use jni::objects::{JByteArray, JByteBuffer, JObject, JString};
 use jni::refs::Global;
+use jni::strings::JNIStr;
 use jni::sys::{jboolean, jint, jlong};
 use jni::vm::JavaVM;
 use jni::{Env, EnvUnowned, JValue, jni_sig, jni_str};
@@ -178,6 +180,79 @@ impl JniEvents {
     }
 }
 
+/// Calls that both screens' callbacks share. `name` is the Kotlin method, and
+/// `log_name` the same for logs.
+impl JniEvents {
+    fn signal(&self, log_name: &'static str, name: &JNIStr) {
+        self.invoke(log_name, |env, cb| {
+            env.call_method(cb, name, jni_sig!(() -> void), &[])?;
+            Ok(())
+        });
+    }
+
+    fn video_started(&self, log_name: &'static str, name: &JNIStr, video: &VideoStart) {
+        self.invoke(log_name, |env, cb| {
+            env.call_method(
+                cb,
+                name,
+                jni_sig!(
+                    (
+                        width: jint,
+                        height: jint,
+                        fps: jint,
+                        max_unacked: jint,
+                        margin_width: jint,
+                        margin_height: jint,
+                        margin_left: jint,
+                        margin_top: jint,
+                        dpi: jint,
+                        h265: jboolean
+                    ) -> void
+                ),
+                &[
+                    JValue::Int(clamp_u32_to_jint(video.width)),
+                    JValue::Int(clamp_u32_to_jint(video.height)),
+                    JValue::Int(clamp_u32_to_jint(video.fps)),
+                    JValue::Int(clamp_u32_to_jint(video.max_unacked)),
+                    JValue::Int(clamp_u32_to_jint(video.margin_width)),
+                    JValue::Int(clamp_u32_to_jint(video.margin_height)),
+                    JValue::Int(clamp_u32_to_jint(video.margin_left)),
+                    JValue::Int(clamp_u32_to_jint(video.margin_top)),
+                    JValue::Int(clamp_u32_to_jint(video.dpi)),
+                    JValue::Bool(video.h265),
+                ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn video_window(&self, log_name: &'static str, name: &JNIStr, available: u32) {
+        self.invoke(log_name, |env, cb| {
+            env.call_method(
+                cb,
+                name,
+                jni_sig!((available: jint) -> void),
+                &[JValue::Int(clamp_u32_to_jint(available))],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn frame_rejected(&self, log_name: &'static str, name: &JNIStr, reason: &VideoRejectReason) {
+        self.invoke(log_name, |env, cb| {
+            let is_error = matches!(reason, VideoRejectReason::WindowFull { .. });
+            let jreason = JString::from_str(env, reason.to_string())?;
+            env.call_method(
+                cb,
+                name,
+                jni_sig!((is_error: jboolean, reason: JString) -> void),
+                &[JValue::Bool(is_error), JValue::Object(&jreason)],
+            )?;
+            Ok(())
+        });
+    }
+}
+
 impl HostEvents for JniEvents {
     fn on_state_changed(&mut self, state: &str) {
         self.invoke("onStateChanged", |env, cb| {
@@ -259,53 +334,15 @@ impl HostEvents for JniEvents {
     }
 
     fn on_video_started(&mut self, video: &VideoStart) {
-        self.invoke("onVideoStarted", |env, cb| {
-            env.call_method(
-                cb,
-                jni_str!("onVideoStarted"),
-                jni_sig!(
-                    (
-                        width: jint,
-                        height: jint,
-                        fps: jint,
-                        max_unacked: jint,
-                        margin_width: jint,
-                        margin_height: jint,
-                        margin_left: jint,
-                        margin_top: jint,
-                        dpi: jint,
-                        h265: jboolean
-                    ) -> void
-                ),
-                &[
-                    JValue::Int(clamp_u32_to_jint(video.width)),
-                    JValue::Int(clamp_u32_to_jint(video.height)),
-                    JValue::Int(clamp_u32_to_jint(video.fps)),
-                    JValue::Int(clamp_u32_to_jint(video.max_unacked)),
-                    JValue::Int(clamp_u32_to_jint(video.margin_width)),
-                    JValue::Int(clamp_u32_to_jint(video.margin_height)),
-                    JValue::Int(clamp_u32_to_jint(video.margin_left)),
-                    JValue::Int(clamp_u32_to_jint(video.margin_top)),
-                    JValue::Int(clamp_u32_to_jint(video.dpi)),
-                    JValue::Bool(video.h265),
-                ],
-            )?;
-            Ok(())
-        });
+        self.video_started("onVideoStarted", jni_str!("onVideoStarted"), video);
     }
 
     fn on_keyframe_needed(&mut self) {
-        self.invoke("onKeyframeNeeded", |env, cb| {
-            env.call_method(cb, jni_str!("onKeyframeNeeded"), jni_sig!(() -> void), &[])?;
-            Ok(())
-        });
+        self.signal("onKeyframeNeeded", jni_str!("onKeyframeNeeded"));
     }
 
     fn on_video_paused(&mut self) {
-        self.invoke("onVideoPaused", |env, cb| {
-            env.call_method(cb, jni_str!("onVideoPaused"), jni_sig!(() -> void), &[])?;
-            Ok(())
-        });
+        self.signal("onVideoPaused", jni_str!("onVideoPaused"));
     }
 
     fn on_native_screen(&mut self, transient: bool) {
@@ -321,29 +358,53 @@ impl HostEvents for JniEvents {
     }
 
     fn on_video_window(&mut self, available: u32) {
-        self.invoke("onVideoWindow", |env, cb| {
-            env.call_method(
-                cb,
-                jni_str!("onVideoWindow"),
-                jni_sig!((available: jint) -> void),
-                &[JValue::Int(clamp_u32_to_jint(available))],
-            )?;
-            Ok(())
-        });
+        self.video_window("onVideoWindow", jni_str!("onVideoWindow"), available);
     }
 
     fn on_frame_rejected(&mut self, reason: &VideoRejectReason) {
-        self.invoke("onFrameRejected", |env, cb| {
-            let is_error = matches!(reason, VideoRejectReason::WindowFull { .. });
-            let jreason = JString::from_str(env, reason.to_string())?;
-            env.call_method(
-                cb,
-                jni_str!("onFrameRejected"),
-                jni_sig!((is_error: jboolean, reason: JString) -> void),
-                &[JValue::Bool(is_error), JValue::Object(&jreason)],
-            )?;
-            Ok(())
-        });
+        self.frame_rejected("onFrameRejected", jni_str!("onFrameRejected"), reason);
+    }
+
+    fn on_driver_display_started(&mut self, video: &VideoStart) {
+        self.video_started(
+            "onDriverDisplayStarted",
+            jni_str!("onDriverDisplayStarted"),
+            video,
+        );
+    }
+
+    fn on_driver_display_keyframe_needed(&mut self) {
+        self.signal(
+            "onDriverDisplayKeyframeNeeded",
+            jni_str!("onDriverDisplayKeyframeNeeded"),
+        );
+    }
+
+    fn on_driver_display_paused(&mut self) {
+        self.signal("onDriverDisplayPaused", jni_str!("onDriverDisplayPaused"));
+    }
+
+    fn on_driver_display_window(&mut self, available: u32) {
+        self.video_window(
+            "onDriverDisplayWindow",
+            jni_str!("onDriverDisplayWindow"),
+            available,
+        );
+    }
+
+    fn on_driver_display_frame_rejected(&mut self, reason: &VideoRejectReason) {
+        self.frame_rejected(
+            "onDriverDisplayFrameRejected",
+            jni_str!("onDriverDisplayFrameRejected"),
+            reason,
+        );
+    }
+
+    fn on_driver_display_unavailable(&mut self) {
+        self.signal(
+            "onDriverDisplayUnavailable",
+            jni_str!("onDriverDisplayUnavailable"),
+        );
     }
 
     fn on_closed(&mut self, end: SessionEnd, cause: &str) {
@@ -507,12 +568,13 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartDesk<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     wheel_keys: jboolean,
+    driver_display: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            let _ = (&mut unowned_env, &callback, wheel_keys);
+            let _ = (&mut unowned_env, &callback, wheel_keys, driver_display);
             tracing::error!("nativeStartDesk is only supported on Linux and Android");
             return 0;
         }
@@ -539,6 +601,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartDesk<'caller>(
                 let config = SessionConfig {
                     identity_index,
                     keycodes: wheel_keycodes(wheel_keys),
+                    driver_display,
                     ..host_config()
                 };
 
@@ -634,12 +697,13 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     wheel_keys: jboolean,
+    driver_display: jboolean,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         #[cfg(not(unix))]
         {
-            let _ = (&mut unowned_env, &callback, wheel_keys);
+            let _ = (&mut unowned_env, &callback, wheel_keys, driver_display);
             tracing::error!("nativeStartUsb is only supported on Unix/Android targets");
             return 0;
         }
@@ -666,6 +730,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                 let config = SessionConfig {
                     identity_index,
                     keycodes: wheel_keycodes(wheel_keys),
+                    driver_display,
                     ..host_config()
                 };
 
@@ -699,7 +764,8 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
 }
 
 /// Copies one encoded H.264 access unit (or codec config) once out of a direct
-/// `ByteBuffer` and queues it onto the running session.
+/// `ByteBuffer` and queues it onto the running session, for the main screen or
+/// the driver display.
 ///
 /// Returns `0` on success, `1` if the session is closed (or handle is `0`), or
 /// `2` if the buffer or `(offset, size)` bounds are invalid.
@@ -708,6 +774,7 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSubmitVideo<'caller>(
     mut unowned_env: EnvUnowned<'caller>,
     _this: JObject<'caller>,
     handle: jlong,
+    driver_display: jboolean,
     buffer: JByteBuffer<'caller>,
     offset: jint,
     size: jint,
@@ -774,7 +841,12 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSubmitVideo<'caller>(
             // freed by `nativeRelease`. `SessionHost::submit_video` takes
             // `&self` and is thread-safe.
             let host = unsafe { &*ptr };
-            match host.submit_video(data, timestamp_us, is_codec_config) {
+            let result = if driver_display {
+                host.submit_driver_display(data, timestamp_us, is_codec_config)
+            } else {
+                host.submit_video(data, timestamp_us, is_codec_config)
+            };
+            match result {
                 Ok(()) => Ok(SUBMIT_OK),
                 Err(_) => Ok(SUBMIT_ERR_CLOSED),
             }
@@ -811,6 +883,34 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStop<'caller>(
             // freed by `nativeRelease`. `SessionHost::stop` takes `&self`.
             let host = unsafe { &*ptr };
             host.stop();
+        }
+    }));
+}
+
+/// Tells the head unit whether the phone navigates (`claimed`), and whether a
+/// route is running. Non-blocking; before the session is ready it's kept until
+/// then.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeSetNavigation<'caller>(
+    _unowned_env: EnvUnowned<'caller>,
+    _this: JObject<'caller>,
+    handle: jlong,
+    claimed: jboolean,
+    route: jboolean,
+) {
+    let claim = match (claimed, route) {
+        (false, _) => NavigationClaim::None,
+        (true, false) => NavigationClaim::Focus,
+        (true, true) => NavigationClaim::Route,
+    };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if let Some(ptr) = handle_to_ptr(handle) {
+            // SAFETY: Caller guarantees `handle` is live and not concurrently
+            // freed by `nativeRelease`. `SessionHost::set_navigation` takes `&self`.
+            let host = unsafe { &*ptr };
+            if host.set_navigation(claim).is_err() {
+                tracing::debug!("navigation change ignored: session closed");
+            }
         }
     }));
 }

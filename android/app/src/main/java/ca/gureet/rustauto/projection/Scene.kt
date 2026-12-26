@@ -101,12 +101,14 @@ interface Scene {
             onCarAppStatus: (String) -> Unit,
             onExitToCar: () -> Unit,
             onRestartPicture: () -> Unit,
+            /** The map app started or stopped navigating a route. */
+            onNavigating: (Boolean) -> Unit,
         ): Scene = when (choice) {
             VideoSourceChoice.TestPattern -> TestPatternScene(layers)
             VideoSourceChoice.NoMapApp ->
-                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture)
+                SwitchingScene(context, null, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating)
             is VideoSourceChoice.CarApp ->
-                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture)
+                SwitchingScene(context, choice, layers, onCarAppStatus, onExitToCar, onRestartPicture, onNavigating)
         }
     }
 }
@@ -191,6 +193,7 @@ class CarAppScene(
     private val onExitToCar: () -> Unit,
     /** The rail's Restart picture button: stop the video and start it again. */
     private val onRestartPicture: () -> Unit,
+    private val onNavigating: (Boolean) -> Unit = {},
     /** The app launcher picked another car app: the session should show it instead ([SwitchingScene]). */
     private val onSwitchApp: (VideoSourceChoice.CarApp) -> Unit = {},
 ) : Scene {
@@ -352,6 +355,10 @@ class CarAppScene(
             val partsChanged = display?.parts != navigation?.parts
             navigation = display
             if (partsChanged) relayout() else render()
+        }
+
+        override fun onNavigating(active: Boolean) {
+            if (!stopped) this@CarAppScene.onNavigating(active)
         }
 
         override fun onScreen(screen: CarScreen?) {

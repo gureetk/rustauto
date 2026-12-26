@@ -20,6 +20,7 @@ class SessionHandle(initialHandle: Long = 0L) {
         get() = lock.read { rawHandle != 0L }
 
     fun submitVideo(
+        stream: VideoStream,
         buffer: ByteBuffer,
         offset: Int,
         size: Int,
@@ -30,7 +31,15 @@ class SessionHandle(initialHandle: Long = 0L) {
         if (handle == 0L) {
             return 1
         }
-        RustAuto.nativeSubmitVideo(handle, buffer, offset, size, ptsUs, codecConfig)
+        RustAuto.nativeSubmitVideo(
+            handle,
+            stream == VideoStream.DRIVER_DISPLAY,
+            buffer,
+            offset,
+            size,
+            ptsUs,
+            codecConfig,
+        )
     }
 
     fun stop() {
@@ -38,6 +47,16 @@ class SessionHandle(initialHandle: Long = 0L) {
             val handle = rawHandle
             if (handle != 0L) {
                 RustAuto.nativeStop(handle)
+            }
+        }
+    }
+
+    /** Tells the car whether the phone navigates; see [RustAuto.nativeSetNavigation]. */
+    fun setNavigation(claimed: Boolean, route: Boolean) {
+        lock.read {
+            val handle = rawHandle
+            if (handle != 0L) {
+                RustAuto.nativeSetNavigation(handle, claimed, route)
             }
         }
     }

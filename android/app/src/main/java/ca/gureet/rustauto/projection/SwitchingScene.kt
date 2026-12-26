@@ -27,6 +27,7 @@ class SwitchingScene(
     private val onCarAppStatus: (String) -> Unit,
     private val onExitToCar: () -> Unit,
     private val onRestartPicture: () -> Unit,
+    private val onNavigating: (Boolean) -> Unit,
 ) : Scene {
     private val main = Handler(Looper.getMainLooper())
     @Volatile
@@ -46,6 +47,7 @@ class SwitchingScene(
         onCarAppStatus,
         onExitToCar,
         onRestartPicture,
+        onNavigating,
         onSwitchApp = { next -> main.post { switchTo(next) } },
     )
 
@@ -53,6 +55,8 @@ class SwitchingScene(
         if (stopped || switching) return
         Log.i(TAG, "switching car app to ${LogNames.component(app.component)}")
         switching = true
+        // The old app's route goes with it, and it can't say so any more.
+        onNavigating(false)
         val old = current
         old.stop {
             old.release()

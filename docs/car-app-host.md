@@ -256,6 +256,14 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   encoder and a keyframe. It also asks for projected focus, in case the head
   unit is showing something else. The connection, the car app and the other
   channels carry on.
+- Driver display: newer head units offer the screen behind the steering wheel
+  as a second video channel (`display_type` 1). **Test drive settings** can
+  send a test picture there (off by default, from the next connection).
+  `aap_core::driver_display` runs that channel beside the main one, and a
+  refusal never ends the session. `DriverDisplay` has its own `VideoEncoder`
+  and layers. A second setting claims navigation: a navigation focus request,
+  and while the map app has a route, `ACTIVE` on the navigation channel. It
+  applies at once. Not tried in a car yet.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
   scales them from the head unit's touch screen size (from service
   discovery) to the visible area, or, when the touch screen is exactly the

@@ -3,21 +3,65 @@ package ca.gureet.rustauto.carhost
 import android.os.Bundle
 import android.widget.LinearLayout
 import android.widget.RadioGroup
+import android.widget.TextView
+import ca.gureet.rustauto.DriverDisplayState
 import ca.gureet.rustauto.FrameRateLimit
 import ca.gureet.rustauto.R
+import ca.gureet.rustauto.SessionStatus
+import ca.gureet.rustauto.SessionStatusStore
 import ca.gureet.rustauto.dashboard.TouchMode
 
 /**
  * Settings to compare on test drives, away from the ones that stay. Each goes
  * once the right value is known from real cars. The frame rate, skipping and
- * how touches are read apply at once; showing touches from the next session.
+ * how touches are read apply at once, and so does claiming navigation; showing
+ * touches and the driver display from the next session.
  */
 class DebugSettingsActivity : SettingsPage() {
+    private var driverDisplayStatus: TextView? = null
+    private val statusListener: (SessionStatus) -> Unit = { showDriverDisplay(it.driverDisplay) }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val content = showPage(R.string.debug_settings_title, R.string.debug_settings_hint)
         addVideoSection(content)
         addTouchSection(content)
+        addDriverDisplaySection(content)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        SessionStatusStore.addListener(statusListener)
+    }
+
+    override fun onStop() {
+        SessionStatusStore.removeListener(statusListener)
+        super.onStop()
+    }
+
+    /** To find out whether the car shows rustauto behind the steering wheel, and when. */
+    private fun addDriverDisplaySection(content: LinearLayout) {
+        content.addView(heading(R.string.driver_display_heading))
+        content.addView(hint(R.string.driver_display_hint))
+        driverDisplayStatus = hint(R.string.driver_display_off).also { content.addView(it) }
+        content.addView(switch(R.string.driver_display_show, HostSettings.driverDisplay(this)) {
+            HostSettings.saveDriverDisplay(this, it)
+        })
+        content.addView(switch(R.string.driver_display_claim, HostSettings.claimNavigation(this)) {
+            HostSettings.saveClaimNavigation(this, it)
+        })
+    }
+
+    private fun showDriverDisplay(state: DriverDisplayState) {
+        driverDisplayStatus?.setText(
+            when (state) {
+                DriverDisplayState.OFF -> R.string.driver_display_off
+                DriverDisplayState.WAITING -> R.string.driver_display_waiting
+                DriverDisplayState.SHOWING -> R.string.driver_display_showing
+                DriverDisplayState.HIDDEN -> R.string.driver_display_hidden
+                DriverDisplayState.UNAVAILABLE -> R.string.driver_display_unavailable
+            },
+        )
     }
 
     /** For a car whose picture falls behind or freezes. */

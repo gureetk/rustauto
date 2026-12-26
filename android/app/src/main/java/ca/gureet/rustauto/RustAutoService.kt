@@ -57,6 +57,8 @@ class RustAutoService : Service() {
         val source: VideoSourceChoice,
         val scene: Scene,
         val callReturn: CallReturn,
+        /** The test picture behind the steering wheel, when the setting is on. */
+        val driverDisplay: DriverDisplay?,
         /** The USB connection it runs on ([UsbConnection.number]); null in desk mode. */
         val usbConnection: Int?,
         /** It follows another one on the same connection, so the car may never start it. */
@@ -69,6 +71,19 @@ class RustAutoService : Service() {
 
         /** Set when the phone ends it. Main thread only. */
         var ending: Ending? = null
+
+        /** Stops drawing and encoding on every screen. Any thread. */
+        fun closeEncoders() {
+            encoder.onClosed()
+            driverDisplay?.encoder?.onClosed()
+        }
+
+        /** What becomes of the driver display is up to the car, if it's asked for at all. */
+        val initialDriverDisplay: DriverDisplayState
+            get() = if (driverDisplay == null) DriverDisplayState.OFF else DriverDisplayState.WAITING
+
+        /** The map app is navigating a route. Main thread only. */
+        var route = false
 
         /** Over USB, and nothing has happened in it yet. */
         val isIdle: Boolean
@@ -117,6 +132,7 @@ class RustAutoService : Service() {
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
         mainHandler.removeCallbacks(applySettings)
         if (activeSession?.isIdle == true) mainHandler.postDelayed(applySettings, SETTINGS_SETTLE_MS)
+        activeSession?.let { tellNavigation(it) }
     }
 
     override fun onCreate() {
@@ -183,6 +199,7 @@ class RustAutoService : Service() {
                 isRunning = false,
                 waitingForCar = false,
                 screen = ScreenOwner.UNKNOWN,
+                driverDisplay = DriverDisplayState.OFF,
                 sessionState = if (it.isRunning) "Stopped" else it.sessionState,
             )
         }
@@ -206,7 +223,7 @@ class RustAutoService : Service() {
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartDesk(HostSettings.wheelKeys(this), callback)
+            RustAuto.nativeStartDesk(HostSettings.wheelKeys(this), session.driverDisplay != null, callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartDesk threw", err)
             0L
@@ -219,6 +236,7 @@ class RustAutoService : Service() {
 
         session.handle.attach(rawHandle)
         activeSession = session
+        tellNavigation(session)
 
         val stateText = getString(R.string.desk_waiting)
         SessionStatusStore.update {
@@ -231,6 +249,7 @@ class RustAutoService : Service() {
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus(this),
                 screen = ScreenOwner.UNKNOWN,
+                driverDisplay = session.initialDriverDisplay,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
                 // projection after a failure, it's the only clue left.
@@ -315,7 +334,7 @@ class RustAutoService : Service() {
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartUsb(HostSettings.wheelKeys(this), callback)
+            RustAuto.nativeStartUsb(HostSettings.wheelKeys(this), session.driverDisplay != null, callback)
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartUsb threw", err)
             0L
@@ -334,6 +353,7 @@ class RustAutoService : Service() {
 
         session.handle.attach(rawHandle)
         activeSession = session
+        tellNavigation(session)
 
         val stateText = if (waiting) getString(R.string.waiting_for_car) else getString(R.string.usb_connecting)
         SessionStatusStore.update {
@@ -346,6 +366,7 @@ class RustAutoService : Service() {
                 videoInfo = "—",
                 carApp = if (waiting) getString(R.string.waiting_for_car_hint) else session.initialCarAppStatus(this),
                 screen = ScreenOwner.UNKNOWN,
+                driverDisplay = session.initialDriverDisplay,
                 framesSent = 0L,
                 // Keep the previous session's error: when the car restarts
                 // projection after a failure, it's the only clue left.
@@ -383,8 +404,37 @@ class RustAutoService : Service() {
                 handle.exitToCar()
             },
             onRestartPicture = { restartPicture(handle, from = "car screen") },
+            onNavigating = { route ->
+                activeSession?.takeIf { it.id == sessionId }?.let {
+                    it.route = route
+                    tellNavigation(it)
+                }
+            },
         )
-        return ActiveSession(sessionId, handle, encoder, source, scene, callReturn, usbConnection, waiting)
+        val driverDisplay = if (HostSettings.driverDisplay(this)) createDriverDisplay(sessionId, handle) else null
+        return ActiveSession(sessionId, handle, encoder, source, scene, callReturn, driverDisplay, usbConnection, waiting)
+    }
+
+    private fun createDriverDisplay(sessionId: Long, handle: SessionHandle): DriverDisplay {
+        Log.i(TAG, "Asking the car for its driver display")
+        return DriverDisplay(this, handle) { msg ->
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    SessionStatusStore.setLastError(getString(R.string.driver_display_error, msg))
+                }
+            }
+        }
+    }
+
+    /**
+     * Tells the car whether rustauto navigates, and with a route or without:
+     * only while the driver display is in use and the setting is on.
+     */
+    private fun tellNavigation(session: ActiveSession) {
+        val display = session.driverDisplay ?: return
+        val claimed = HostSettings.claimNavigation(this)
+        display.showNavigation(claimed, session.route)
+        session.handle.setNavigation(claimed, session.route)
     }
 
     /**
@@ -425,10 +475,11 @@ class RustAutoService : Service() {
     /** Cleans up a session whose native start failed (no handle to release). [msg] says why, if it matters. */
     private fun failStart(session: ActiveSession, msg: String?) {
         session.released.set(true)
-        session.encoder.onClosed()
+        session.closeEncoders()
         session.scene.stop {}
         Thread({
             session.encoder.closeAndJoin(1_500L)
+            session.driverDisplay?.release()
             session.scene.release()
         }, "rustauto-teardown").start()
         SessionStatusStore.update {
@@ -600,9 +651,65 @@ class RustAutoService : Service() {
             }
         }
 
+        override fun onDriverDisplayStarted(
+            width: Int,
+            height: Int,
+            fps: Int,
+            maxUnacked: Int,
+            marginWidth: Int,
+            marginHeight: Int,
+            marginLeft: Int,
+            marginTop: Int,
+            dpi: Int,
+            h265: Boolean,
+        ) {
+            val display = session.driverDisplay ?: return
+            val codec = if (h265) VideoCodec.H265 else VideoCodec.H264
+            display.encoder.onVideoStarted(codec, width, height, fps, maxUnacked)
+            val geometry = VideoGeometry.fromHeadUnit(
+                width, height, marginWidth, marginHeight, dpi, marginLeft, marginTop,
+            )
+            mainHandler.post {
+                if (activeSession?.id == sessionId) {
+                    display.onStarted(geometry)
+                    showDriverDisplay(DriverDisplayState.SHOWING)
+                }
+            }
+        }
+
+        override fun onDriverDisplayKeyframeNeeded() {
+            session.driverDisplay?.encoder?.onKeyframeNeeded()
+        }
+
+        override fun onDriverDisplayPaused() {
+            session.driverDisplay?.encoder?.onVideoPaused()
+            mainHandler.post { showDriverDisplay(DriverDisplayState.HIDDEN) }
+        }
+
+        override fun onDriverDisplayWindow(available: Int) {
+            session.driverDisplay?.encoder?.onVideoWindow(available)
+        }
+
+        // Rust has logged why.
+        override fun onDriverDisplayFrameRejected(isError: Boolean, reason: String) {
+            session.driverDisplay?.encoder?.onFrameRejected()
+        }
+
+        override fun onDriverDisplayUnavailable() {
+            session.driverDisplay?.encoder?.onVideoPaused()
+            mainHandler.post { showDriverDisplay(DriverDisplayState.UNAVAILABLE) }
+        }
+
+        /** Main thread. */
+        private fun showDriverDisplay(state: DriverDisplayState) {
+            if (activeSession?.id == sessionId) {
+                SessionStatusStore.update { it.copy(driverDisplay = state) }
+            }
+        }
+
         override fun onClosed(end: Int, cause: String) {
             // Immediately tell encoder to stop drawing/draining on its own threads.
-            session.encoder.onClosed()
+            session.closeEncoders()
             val sessionEnd = SessionEnd.fromCode(end)
             Log.w(TAG, "Session closed ($sessionEnd): $cause")
             // The car never started this one, which says nothing about the one before it.
@@ -629,7 +736,7 @@ class RustAutoService : Service() {
         }
         Log.i(TAG, "Ending the session from the phone: ${ending.name.lowercase()}")
         current.ending = ending
-        current.encoder.onClosed()
+        current.closeEncoders()
         current.handle.stop()
         val stateText = getString(if (ending == Ending.RECONNECT) R.string.status_reconnecting else R.string.status_stopping)
         SessionStatusStore.update { it.copy(sessionState = stateText) }
@@ -659,6 +766,7 @@ class RustAutoService : Service() {
                 isRunning = false,
                 waitingForCar = false,
                 screen = ScreenOwner.UNKNOWN,
+                driverDisplay = DriverDisplayState.OFF,
                 sessionState = state,
                 lastError = error ?: it.lastError,
             )
@@ -682,7 +790,7 @@ class RustAutoService : Service() {
         if (!session.released.compareAndSet(false, true)) {
             return
         }
-        session.encoder.onClosed()
+        session.closeEncoders()
         session.handle.stop()
         // Tell the car app its surface is going away before the surface is
         // freed, so it isn't drawing into a dead surface.
@@ -698,6 +806,7 @@ class RustAutoService : Service() {
                 Thread.currentThread().interrupt()
             }
             session.encoder.closeAndJoin(1_500L)
+            session.driverDisplay?.release()
             session.scene.release()
             session.handle.release()
         }, "rustauto-teardown").start()

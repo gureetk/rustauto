@@ -182,6 +182,7 @@ fn test_host_config() -> SessionConfig {
         shutdown_timeout: Duration::from_millis(300),
         keycodes: Vec::new(),
         h265: true,
+        driver_display: false,
     }
 }
 

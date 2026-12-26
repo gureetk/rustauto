@@ -13,6 +13,12 @@ import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+/** Which of the car's screens a video stream is for. [label] names it in the log. */
+enum class VideoStream(val label: String, val threadName: String) {
+    MAIN("video", "rustauto-video"),
+    DRIVER_DISPLAY("driver display", "rustauto-driver"),
+}
+
 /**
  * Hardware `MediaCodec` video source: H.264 Baseline, or H.265 Main for a head
  * unit that asks for it. Each frame is composed from [layers] by a GL
@@ -25,7 +31,7 @@ import java.util.concurrent.atomic.AtomicReference
  * they perform only fast lock/atomic updates and hand off MediaCodec creation,
  * composing, keyframe requests, and teardown to the dedicated
  * `"rustauto-video-draw"` (which owns the GL context) and
- * `"rustauto-video-drain"` threads.
+ * `"rustauto-video-drain"` threads, or their own two for another [stream].
  */
 class VideoEncoder(
     private val sessionHandle: SessionHandle,
@@ -35,6 +41,7 @@ class VideoEncoder(
     private val tuning: () -> VideoTuning,
     private val onFrameSubmitted: (Long) -> Unit,
     private val onEncoderError: (String) -> Unit,
+    private val stream: VideoStream = VideoStream.MAIN,
 ) {
     private data class StartConfig(
         val codec: VideoCodec,
@@ -68,7 +75,7 @@ class VideoEncoder(
 
     private val controlThread: Thread = Thread(
         { runControlAndDrawLoop() },
-        "rustauto-video-draw",
+        "${stream.threadName}-draw",
     ).apply { start() }
 
     /** Called on Rust event thread: schedules encoder creation on worker thread. */
@@ -193,7 +200,7 @@ class VideoEncoder(
 
                 val settings = tuning()
                 if (settings != logged) {
-                    val what = if (logged == null) "video settings" else "video settings changed"
+                    val what = if (logged == null) "${stream.label} settings" else "${stream.label} settings changed"
                     Log.i(TAG, "$what: ${settings.describe(current.config.fps)}")
                     logged = settings
                     tuningInUse = settings
@@ -261,13 +268,13 @@ class VideoEncoder(
             val stopFlag = AtomicBoolean(false)
             val drainThread = Thread(
                 { runDrainLoop(encoder, config.codec, stopFlag) },
-                "rustauto-video-drain",
+                "${stream.threadName}-drain",
             )
             drainThread.start()
 
             Log.i(
                 TAG,
-                "MediaCodec ${config.codec.label} encoder started: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
+                "MediaCodec ${config.codec.label} encoder started for the ${stream.label}: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
             )
             return ActiveCodec(encoder, inputSurface, glTarget, config, stopFlag, drainThread)
         } catch (err: Throwable) {
@@ -451,7 +458,7 @@ class VideoEncoder(
                 val settings = tuningInUse
                 Log.i(
                     TAG,
-                    "video out: drew ${framesDrawn.getAndSet(0)} frames and skipped ${framesSkipped.getAndSet(0)} unchanged " +
+                    "${stream.label} out: drew ${framesDrawn.getAndSet(0)} frames and skipped ${framesSkipped.getAndSet(0)} unchanged " +
                         "(limit ${settings.limit.fps} fps, skipping ${if (settings.skipUnchanged) "on" else "off"}), " +
                         "the encoder gave $encoded and $sent went to the car " +
                         "in %.1f s%s; %d ms waiting for the car".format(secs, latency, waitedNanos / 1_000_000),
@@ -528,6 +535,7 @@ class VideoEncoder(
                     src.position(info.offset)
                     merged.put(src)
                     sessionHandle.submitVideo(
+                        stream = stream,
                         buffer = merged,
                         offset = 0,
                         size = merged.capacity(),
@@ -536,6 +544,7 @@ class VideoEncoder(
                     )
                 } else {
                     sessionHandle.submitVideo(
+                        stream = stream,
                         buffer = buffer,
                         offset = info.offset,
                         size = info.size,

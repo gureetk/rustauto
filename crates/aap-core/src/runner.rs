@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use crate::driver_display::DriverDisplayEvent;
 use crate::error::{SessionError, TransportError};
 use crate::events::{Event, EventReceiver};
 use crate::framing;
@@ -246,8 +247,12 @@ fn drive_session<O: SessionObserver>(
                 }
             }
             SessionOutput::Event(event) => {
-                if let SessionEvent::VideoStarted { max_unacked, .. } = &event {
-                    let min_video_queue = usize::try_from(*max_unacked)
+                if matches!(
+                    event,
+                    SessionEvent::VideoStarted { .. }
+                        | SessionEvent::DriverDisplay(DriverDisplayEvent::Started { .. })
+                ) {
+                    let min_video_queue = usize::try_from(session.max_video_in_flight())
                         .unwrap_or(usize::MAX)
                         .saturating_add(VIDEO_QUEUE_HEADROOM);
                     writer.ensure_video_limit(min_video_queue);
