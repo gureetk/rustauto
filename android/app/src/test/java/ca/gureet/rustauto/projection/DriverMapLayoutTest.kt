@@ -2,13 +2,20 @@ package ca.gureet.rustauto.projection
 
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.overlay.Eta
+import ca.gureet.rustauto.overlay.Guidance
+import ca.gureet.rustauto.overlay.ManeuverGlyph
+import ca.gureet.rustauto.overlay.NavDisplay
+import ca.gureet.rustauto.overlay.StepCard
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DriverMapLayoutTest {
     /** A Volvo's driver display. */
     private val covered = CoveredEdges(left = 600, top = 160, right = 600, bottom = 155)
+
+    private val left = StepCard(image = null, ManeuverGlyph(ManeuverGlyph.Shape.ARROW, -90), "200 m", emptyList())
 
     @Test
     fun theVehicleStaysBetweenTheCarsGauges() {
@@ -18,7 +25,7 @@ class DriverMapLayoutTest {
     }
 
     @Test
-    fun theArrivalPillGetsRoomBelowTheMap() {
+    fun theTripPillGetsRoomBelowTheMap() {
         val layout = DriverMapLayout.of(1920, 720, covered, pill = true)
         val pill = layout.pill(301)
         assertTrue(layout.map.bottom < pill.top)
@@ -37,15 +44,25 @@ class DriverMapLayoutTest {
 
     @Test
     fun thePillSaysWhatTheAppGave() {
-        fun text(eta: Eta) = ArrivalPillPainter.parts(eta).joinToString("") { it.first }
+        fun text(eta: Eta?, turn: StepCard? = null) = TripPillPainter.parts(TripPill(turn, eta)).joinToString("") { it.first }
+        assertEquals("200 m · 9 min · 3.9 km · 07:43", text(Eta("9 min", "3.9 km", "07:43"), left))
+        assertEquals("200 m", text(null, left))
         assertEquals("9 min · 3.9 km · 07:43", text(Eta("9 min", "3.9 km", "07:43")))
         assertEquals("3.9 km", text(Eta(null, "3.9 km", " ")))
         assertEquals("", text(Eta(null, null, null)))
     }
 
     @Test
+    fun thePillShowsTheTurnOnceTheAppHasOne() {
+        fun routing(loading: Boolean) = NavDisplay(Guidance.Routing(left, null, null, loading), eta = null)
+        assertEquals(TripPill(left, null), TripPill.of(routing(loading = false)))
+        assertNull(TripPill.of(routing(loading = true)))
+        assertNull(TripPill.of(null))
+    }
+
+    @Test
     fun theTimeKeepsTheTrafficsColourUnlessItsTooDark() {
-        fun color(asked: Int) = ArrivalPillPainter.parts(Eta("9 min", null, null, timeColor = asked)).single().second
+        fun color(asked: Int) = TripPillPainter.parts(TripPill(null, Eta("9 min", null, null, timeColor = asked))).single().second
         assertEquals(0xFFFFC107.toInt(), color(0xFFFFC107.toInt()))
         assertEquals(-1, color(0xFF102010.toInt()))
     }

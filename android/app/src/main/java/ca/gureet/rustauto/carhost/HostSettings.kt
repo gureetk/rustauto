@@ -56,7 +56,7 @@ object HostSettings {
     private const val KEY_RESTART_BUTTON = "restart_picture_button"
     private const val KEY_RETURN_AFTER_CALL = "return_after_call"
     private const val KEY_DRIVER_DISPLAY = "driver_display_choice"
-    private const val KEY_DRIVER_ARRIVAL = "driver_display_arrival"
+    private const val KEY_DRIVER_TRIP_PILL = "driver_display_trip_pill"
     private const val KEY_CLAIM_NAVIGATION = "claim_navigation"
     private const val TEST_PATTERN = "test_pattern"
 
@@ -203,18 +203,18 @@ object HostSettings {
     }
 
     /**
-     * Debugging: the time and distance left over the app's own map on the
-     * driver display. Off until a test shows what the car adds by itself.
+     * Debugging: the next turn, the time and distance left and the arrival over
+     * the app's own map on the driver display. Off until a test shows what the car adds by itself.
      * Applies at once.
      */
-    fun driverDisplayArrival(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_ARRIVAL, false)
+    fun driverDisplayTripPill(context: Context): Boolean = prefs(context).getBoolean(KEY_DRIVER_TRIP_PILL, false)
 
-    fun saveDriverDisplayArrival(context: Context, on: Boolean) {
-        prefs(context).edit().putBoolean(KEY_DRIVER_ARRIVAL, on).apply()
+    fun saveDriverDisplayTripPill(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DRIVER_TRIP_PILL, on).apply()
     }
 
     fun driverDisplayOptions(context: Context) =
-        DriverDisplayOptions(driverDisplay(context), driverDisplayArrival(context))
+        DriverDisplayOptions(driverDisplay(context), driverDisplayTripPill(context))
 
     /**
      * Debugging: tell the car that rustauto navigates, while [driverDisplay]

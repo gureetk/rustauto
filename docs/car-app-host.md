@@ -281,13 +281,11 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   map for that screen (Vela Maps needs a version that draws one). The car says
   which edges it draws its gauges over (`content_insets`, field 2 of the video
   config's `UiConfig`); the app is told to keep the vehicle inside them
-  (`DriverMapLayout`). A setting that
-  applies at once adds a pill with the time and distance left and the arrival
-  (`ArrivalPillPainter`, off). The car fades the edges under its gauges itself.
-  rustauto draws no turn strip there: a Volvo
-  draws its own from turn data on the navigation channel, which rustauto
-  doesn't send yet. A
-  further setting claims navigation: a navigation focus request,
+  (`DriverMapLayout`). A setting that applies at once adds a pill with the next
+  turn, the time and distance left and the arrival (`TripPillPainter`, off).
+  The car fades the edges under its gauges itself. A Volvo draws a turn strip
+  of its own from turn data on the navigation channel, which rustauto doesn't
+  send yet. A further setting claims navigation: a navigation focus request,
   and while the map app has a route, `ACTIVE` on the navigation channel. It
   applies at once. Not tried in a car yet.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`

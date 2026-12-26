@@ -121,7 +121,7 @@
     <string name="driver_display_choice_picture">Test picture</string>
     <string name="driver_display_choice_map">Map from the main screen</string>
     <string name="driver_display_choice_app_map">The map app\'s own map\nThe app draws a second map for this screen, with its own zoom. Needs a version of Vela Maps that has one.</string>
-    <string name="driver_display_arrival">Time left and arrival\nA small bar at the bottom of the map app\'s own map while a route is running. Leave it off first to see what the car shows by itself. Applies at once.</string>
+    <string name="driver_display_trip_pill">Trip details\nA small bar at the bottom of the map app\'s own map while a route is running, with the next turn, the time and distance left and the arrival. Leave it off first to see what the car shows by itself. Applies at once.</string>
     <string name="driver_display_no_own_map">%1$s has no map for this screen</string>
     <string name="driver_display_claim">Tell the car that rustauto is navigating\nOnly works while the driver display is in use. Applies at once. It may stop a route in the car\'s own maps.</string>
     <string name="driver_display_picture_title">rustauto test picture</string>

@@ -60,8 +60,8 @@ class DebugSettingsActivity : SettingsPage() {
                 HostSettings.saveDriverDisplay(this, choice)
             })
         }
-        content.addView(switch(R.string.driver_display_arrival, HostSettings.driverDisplayArrival(this)) {
-            HostSettings.saveDriverDisplayArrival(this, it)
+        content.addView(switch(R.string.driver_display_trip_pill, HostSettings.driverDisplayTripPill(this)) {
+            HostSettings.saveDriverDisplayTripPill(this, it)
         })
         content.addView(switch(R.string.driver_display_claim, HostSettings.claimNavigation(this)) {
             HostSettings.saveClaimNavigation(this, it)

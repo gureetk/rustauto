@@ -13,12 +13,12 @@ data class CoveredEdges(val left: Int = 0, val top: Int = 0, val right: Int = 0,
  */
 data class DriverMapLayout(
     val clear: PixelRect,
-    /** Where the app should keep the vehicle: [clear], above the arrival pill if there is one. */
+    /** Where the app should keep the vehicle: [clear], above the trip pill if there is one. */
     val map: PixelRect,
     val pillHeight: Int,
     private val margin: Int,
 ) {
-    /** The arrival pill at the bottom of [clear], in the middle, around text [textWidth] pixels wide. */
+    /** The trip pill at the bottom of [clear], in the middle, around text [textWidth] pixels wide. */
     fun pill(textWidth: Int): PixelRect {
         val width = (textWidth + pillHeight).coerceAtMost(clear.width)
         return PixelRect(
@@ -33,7 +33,7 @@ data class DriverMapLayout(
         private const val PILL_HEIGHT = 0.12f
         private const val MARGIN = 0.03f
 
-        /** For a [width] x [height] picture with [covered] edges, and room for the arrival [pill] or not. */
+        /** For a [width] x [height] picture with [covered] edges, and room for the trip [pill] or not. */
         fun of(width: Int, height: Int, covered: CoveredEdges, pill: Boolean): DriverMapLayout {
             val inside = PixelRect(
                 left = covered.left,

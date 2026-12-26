@@ -4,18 +4,35 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.overlay.Eta
+import ca.gureet.rustauto.overlay.Guidance
+import ca.gureet.rustauto.overlay.ManeuverPainter
+import ca.gureet.rustauto.overlay.NavDisplay
+import ca.gureet.rustauto.overlay.StepCard
 import ca.gureet.rustauto.theme.toRectF
 
+/** What the pill on the driver display shows of a trip. */
+data class TripPill(val turn: StepCard?, val eta: Eta?) {
+    companion object {
+        /** Null when the map app has no turn and no arrival to show. */
+        fun of(navigation: NavDisplay?): TripPill? {
+            val turn = (navigation?.guidance as? Guidance.Routing)?.takeUnless { it.loading }?.current
+            val eta = navigation?.eta
+            return if (turn == null && eta == null) null else TripPill(turn, eta)
+        }
+    }
+}
+
 /**
- * Time left, distance left and arrival time in one small pill on the driver
- * display ("9 min · 3.9 km · 07:43"). Draws nothing without a route.
+ * The next turn, time left, distance left and arrival time in one small pill
+ * on the driver display ("↰ 200 m · 9 min · 3.9 km · 07:43").
  */
-class ArrivalPillPainter : CanvasLayer.Painter {
-    private data class Content(val eta: Eta, val layout: DriverMapLayout)
+class TripPillPainter : CanvasLayer.Painter {
+    private data class Content(val trip: TripPill, val layout: DriverMapLayout)
 
     @Volatile
     private var content: Content? = null
@@ -25,10 +42,12 @@ class ArrivalPillPainter : CanvasLayer.Painter {
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = BACKGROUND }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, 600, false) }
+    private val maneuvers = ManeuverPainter()
+    private val icon = RectF()
 
-    /** Shows [eta] where [layout] puts it, or nothing if either is null. Any thread. */
-    fun show(eta: Eta?, layout: DriverMapLayout?) {
-        val next = if (eta == null || layout == null) null else Content(eta, layout)
+    /** Shows [trip] where [layout] puts it, or nothing if either is null. Any thread. */
+    fun show(trip: TripPill?, layout: DriverMapLayout?) {
+        val next = if (trip == null || layout == null) null else Content(trip, layout)
         if (next == content) return
         content = next
         stale = true
@@ -44,19 +63,26 @@ class ArrivalPillPainter : CanvasLayer.Painter {
     override fun paint(canvas: Canvas) {
         stale = false
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        val (eta, layout) = content ?: return
-        val parts = parts(eta)
-        if (parts.isEmpty()) return
+        val (trip, layout) = content ?: return
+        val parts = parts(trip)
+        val iconSize = if (trip.turn == null) 0f else layout.pillHeight * ICON_SIZE
+        val iconRoom = iconSize * (1 + ICON_GAP)
         text.textSize = layout.pillHeight * TEXT_SIZE
         val whole = text.measureText(parts.joinToString("") { it.first })
-        val pill = layout.pill(whole.toInt() + 1)
+        val pill = layout.pill((iconRoom + whole).toInt() + 1)
         canvas.drawRoundRect(pill.toRectF(), pill.height / 2f, pill.height / 2f, fill)
+        var x = pill.left + pill.height / 2f
+        if (trip.turn != null) {
+            val top = pill.top + (pill.height - iconSize) / 2f
+            icon.set(x, top, x + iconSize, top + iconSize)
+            maneuvers.draw(canvas, trip.turn, icon, WHITE, BACKGROUND)
+            x += iconRoom
+        }
         // Text too long for the pill is squeezed to fit.
-        val room = pill.width - pill.height
+        val room = pill.width - pill.height - iconRoom
         if (whole > room) text.textSize *= room / whole
         val metrics = text.fontMetrics
         val baseline = pill.top + pill.height / 2f - (metrics.ascent + metrics.descent) / 2f
-        var x = pill.left + pill.height / 2f
         for ((part, color) in parts) {
             text.color = color
             canvas.drawText(part, x, baseline, text)
@@ -66,15 +92,20 @@ class ArrivalPillPainter : CanvasLayer.Painter {
 
     companion object {
         private const val TEXT_SIZE = 0.6f
+        private const val ICON_SIZE = 0.8f
+
+        /** The space after the turn's icon, as a share of its size. */
+        private const val ICON_GAP = 0.15f
         private const val BACKGROUND = 0xE61B1D22.toInt()
         private const val MIN_LUMA = 90
         private const val SEPARATOR = " \u00b7 "
 
         /** The pill's pieces of text with their colours: the time in the traffic's, the rest white. */
-        internal fun parts(eta: Eta): List<Pair<String, Int>> = listOfNotNull(
-            eta.remainingTime?.let { it to (eta.timeColor?.let(::readable) ?: WHITE) },
-            eta.remainingDistance?.let { it to WHITE },
-            eta.arrival?.let { it to WHITE },
+        internal fun parts(trip: TripPill): List<Pair<String, Int>> = listOfNotNull(
+            trip.turn?.distance?.let { it to WHITE },
+            trip.eta?.run { remainingTime?.let { it to (timeColor?.let(::readable) ?: WHITE) } },
+            trip.eta?.remainingDistance?.let { it to WHITE },
+            trip.eta?.arrival?.let { it to WHITE },
         ).filter { it.first.isNotBlank() }
             .flatMapIndexed { i, part -> if (i == 0) listOf(part) else listOf(SEPARATOR to WHITE, part) }
 

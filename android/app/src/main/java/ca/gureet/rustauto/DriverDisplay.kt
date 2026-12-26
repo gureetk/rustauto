@@ -7,12 +7,13 @@ import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.MapMirror
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
-import ca.gureet.rustauto.projection.ArrivalPillPainter
 import ca.gureet.rustauto.projection.CoveredEdges
 import ca.gureet.rustauto.projection.DriverAppMap
 import ca.gureet.rustauto.projection.DriverDisplayPainter
 import ca.gureet.rustauto.projection.DriverMapLayout
 import ca.gureet.rustauto.projection.MapApp
+import ca.gureet.rustauto.projection.TripPill
+import ca.gureet.rustauto.projection.TripPillPainter
 
 /** What became of the driver display in a session. */
 enum class DriverDisplayState {
@@ -48,8 +49,8 @@ enum class DriverDisplayChoice {
 /** The driver display's settings. */
 data class DriverDisplayOptions(
     val choice: DriverDisplayChoice,
-    /** Show the time and distance left and the arrival over the app's own map. */
-    val arrival: Boolean,
+    /** Show the next turn, the time and distance left and the arrival over the app's own map. */
+    val tripPill: Boolean,
 )
 
 /**
@@ -88,9 +89,9 @@ class DriverDisplay(
     )
     private var mirror: MapMirror? = null
 
-    /** Time and distance left, over the app's own map. */
+    /** The next turn and the arrival, over the app's own map. */
     private var pill: CanvasLayer? = null
-    private val pillPainter = ArrivalPillPainter()
+    private val pillPainter = TripPillPainter()
     private val appMap = DriverAppMap(context, layers) { painter.noMap = it }
     private var mapApp = MapApp()
     private var covered = CoveredEdges()
@@ -114,9 +115,9 @@ class DriverDisplay(
             val created = CanvasLayer(content.width, content.height, content, painter)
             layer = created
             layers.add(created, LayerStack.Z_BASE)
-            val arrival = CanvasLayer(content.width, content.height, content, pillPainter)
-            pill = arrival
-            layers.add(arrival, LayerStack.Z_STATUS)
+            val trip = CanvasLayer(content.width, content.height, content, pillPainter)
+            pill = trip
+            layers.add(trip, LayerStack.Z_STATUS)
         } else if (geometry != this.geometry) {
             existing.resize(content.width, content.height, content)
             painter.repaint()
@@ -141,7 +142,7 @@ class DriverDisplay(
         options = next
         Log.i(
             TAG,
-            "driver display: ${next.choice.name.lowercase()}, arrival ${if (next.arrival) "shown" else "left out"}",
+            "driver display: ${next.choice.name.lowercase()}, trip details ${if (next.tripPill) "shown" else "left out"}",
         )
         applyChoice()
     }
@@ -174,9 +175,9 @@ class DriverDisplay(
             appMap.show(null)
             return
         }
-        val eta = mapApp.navigation?.eta.takeIf { options.arrival }
-        val layout = DriverMapLayout.of(geometry.content.width, geometry.content.height, covered, pill = eta != null)
-        pillPainter.show(eta, layout)
+        val trip = if (options.tripPill) TripPill.of(mapApp.navigation) else null
+        val layout = DriverMapLayout.of(geometry.content.width, geometry.content.height, covered, pill = trip != null)
+        pillPainter.show(trip, layout)
         appMap.show(DriverAppMap.Wanted(app, geometry, layout.map, mapApp.night))
     }
 
