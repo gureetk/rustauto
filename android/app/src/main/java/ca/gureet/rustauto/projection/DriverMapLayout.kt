@@ -18,9 +18,12 @@ data class DriverMapLayout(
     val pillHeight: Int,
     private val margin: Int,
 ) {
+    /** The space at each end of the trip pill. */
+    val pillPadding: Int get() = (pillHeight * PILL_PADDING).roundToInt()
+
     /** The trip pill at the bottom of [clear], in the middle, around text [textWidth] pixels wide. */
     fun pill(textWidth: Int): PixelRect {
-        val width = (textWidth + pillHeight).coerceAtMost(clear.width)
+        val width = (textWidth + 2 * pillPadding).coerceAtMost(clear.width)
         return PixelRect(
             left = clear.left + (clear.width - width) / 2,
             top = clear.bottom - margin - pillHeight,
@@ -31,6 +34,9 @@ data class DriverMapLayout(
 
     companion object {
         private const val PILL_HEIGHT = 0.12f
+
+        /** A share of the pill's height. */
+        private const val PILL_PADDING = 0.65f
         private const val MARGIN = 0.03f
 
         /** For a [width] x [height] picture with [covered] edges, and room for the trip [pill] or not. */

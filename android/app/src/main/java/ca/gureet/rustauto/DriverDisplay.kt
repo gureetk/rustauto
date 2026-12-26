@@ -91,7 +91,7 @@ class DriverDisplay(
 
     /** The next turn and the arrival, over the app's own map. */
     private var pill: CanvasLayer? = null
-    private val pillPainter = TripPillPainter()
+    private val pillPainter = TripPillPainter(context.resources.getFont(R.font.google_sans_flex_medium))
     private val appMap = DriverAppMap(context, layers) { painter.noMap = it }
     private var mapApp = MapApp()
     private var covered = CoveredEdges()

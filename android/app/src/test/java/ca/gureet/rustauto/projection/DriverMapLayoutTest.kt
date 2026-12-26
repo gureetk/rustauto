@@ -12,15 +12,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DriverMapLayoutTest {
-    /** A Volvo's driver display. */
-    private val covered = CoveredEdges(left = 600, top = 160, right = 600, bottom = 155)
+    /** A driver display with a gauge on each side. */
+    private val covered = CoveredEdges(left = 500, top = 120, right = 500, bottom = 120)
 
     private val left = StepCard(image = null, ManeuverGlyph(ManeuverGlyph.Shape.ARROW, -90), "200 m", emptyList())
 
     @Test
     fun theVehicleStaysBetweenTheCarsGauges() {
         val layout = DriverMapLayout.of(1920, 720, covered, pill = false)
-        assertEquals(PixelRect(600, 160, 720, 405), layout.clear)
+        assertEquals(PixelRect(500, 120, 920, 480), layout.clear)
         assertEquals(layout.clear, layout.map)
     }
 

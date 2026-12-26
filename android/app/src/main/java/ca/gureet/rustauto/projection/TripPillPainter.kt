@@ -31,7 +31,7 @@ data class TripPill(val turn: StepCard?, val eta: Eta?) {
  * The next turn, time left, distance left and arrival time in one small pill
  * on the driver display ("↰ 200 m · 9 min · 3.9 km · 07:43").
  */
-class TripPillPainter : CanvasLayer.Painter {
+class TripPillPainter(typeface: Typeface) : CanvasLayer.Painter {
     private data class Content(val trip: TripPill, val layout: DriverMapLayout)
 
     @Volatile
@@ -41,7 +41,7 @@ class TripPillPainter : CanvasLayer.Painter {
     private var stale = true
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = BACKGROUND }
-    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.create(Typeface.DEFAULT, 600, false) }
+    private val text = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { this.typeface = typeface }
     private val maneuvers = ManeuverPainter()
     private val icon = RectF()
 
@@ -71,7 +71,7 @@ class TripPillPainter : CanvasLayer.Painter {
         val whole = text.measureText(parts.joinToString("") { it.first })
         val pill = layout.pill((iconRoom + whole).toInt() + 1)
         canvas.drawRoundRect(pill.toRectF(), pill.height / 2f, pill.height / 2f, fill)
-        var x = pill.left + pill.height / 2f
+        var x = pill.left + layout.pillPadding.toFloat()
         if (trip.turn != null) {
             val top = pill.top + (pill.height - iconSize) / 2f
             icon.set(x, top, x + iconSize, top + iconSize)
@@ -79,7 +79,7 @@ class TripPillPainter : CanvasLayer.Painter {
             x += iconRoom
         }
         // Text too long for the pill is squeezed to fit.
-        val room = pill.width - pill.height - iconRoom
+        val room = pill.width - 2 * layout.pillPadding - iconRoom
         if (whole > room) text.textSize *= room / whole
         val metrics = text.fontMetrics
         val baseline = pill.top + pill.height / 2f - (metrics.ascent + metrics.descent) / 2f
@@ -91,8 +91,8 @@ class TripPillPainter : CanvasLayer.Painter {
     }
 
     companion object {
-        private const val TEXT_SIZE = 0.6f
-        private const val ICON_SIZE = 0.8f
+        private const val TEXT_SIZE = 0.52f
+        private const val ICON_SIZE = 0.68f
 
         /** The space after the turn's icon, as a share of its size. */
         private const val ICON_GAP = 0.15f

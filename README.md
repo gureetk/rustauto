@@ -39,3 +39,14 @@ To build and install the app, see [`android/README.md`](android/README.md).
 ## Licence
 
 GPL-3.0-or-later. See [`LICENSE`](LICENSE).
+
+The driver display's trip pill is set in
+[Google Sans Flex](https://github.com/googlefonts/googlesans-flex), under the
+[SIL Open Font License 1.1](android/app/src/main/assets/licenses/GoogleSansFlex-OFL.txt).
+Google Sans is a trademark of Google LLC. The bundled file is one weight of the
+variable font:
+
+```sh
+fonttools varLib.instancer --static -o google_sans_flex_medium.ttf \
+  google_sans_flex.ttf wght=500 wdth=100 GRAD=0 ROND=0 slnt=0 opsz=18
+```

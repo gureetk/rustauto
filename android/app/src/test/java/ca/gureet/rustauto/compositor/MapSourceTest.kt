@@ -7,21 +7,21 @@ import org.junit.Test
 class MapSourceTest {
     @Test
     fun theMapGrowsToFitTheCopyAroundTheMainScreensPart() {
-        // A Volvo's main screen and driver display.
-        val frame = MapFrame.of(768, 730, 1920, 720)
-        assertEquals(MapFrame(1920, 730, PixelRect(576, 0, 768, 730)), frame)
-        assertEquals(PixelRect(586, 20, 300, 200), frame.onMap(PixelRect(10, 20, 300, 200)))
+        // A nearly square main screen and a wide driver display.
+        val frame = MapFrame.of(800, 750, 1920, 720)
+        assertEquals(MapFrame(1920, 750, PixelRect(560, 0, 800, 750)), frame)
+        assertEquals(PixelRect(570, 20, 300, 200), frame.onMap(PixelRect(10, 20, 300, 200)))
     }
 
     @Test
     fun withoutACopyTheMainScreenShowsTheWholeMap() {
-        assertEquals(MapFrame(768, 730, PixelRect(0, 0, 768, 730)), MapFrame.of(768, 730))
+        assertEquals(MapFrame(800, 750, PixelRect(0, 0, 800, 750)), MapFrame.of(800, 750))
         assertEquals(MapFrame(1920, 1080, PixelRect(0, 0, 1920, 1080)), MapFrame.of(1920, 1080, 1920, 720))
     }
 
     @Test
     fun aCopyAsWideAsTheMapIsPixelForPixel() {
-        val crop = MapSource.cropFor(1920, 730, PixelRect(576, 0, 768, 554), 1920, 720)
+        val crop = MapSource.cropFor(1920, 750, PixelRect(560, 0, 800, 554), 1920, 720)
         assertEquals(PixelRect(0, 0, 1920, 720), crop)
     }
 
@@ -49,10 +49,10 @@ class MapSourceTest {
 
     @Test
     fun theCropStaysInsideTheMap() {
-        for (clear in listOf(PixelRect(0, 0, 10, 10), PixelRect(758, 720, 10, 10), PixelRect(0, 0, 768, 730))) {
+        for (clear in listOf(PixelRect(0, 0, 10, 10), PixelRect(790, 740, 10, 10), PixelRect(0, 0, 800, 750))) {
             for ((w, h) in listOf(720 to 405, 100 to 2000, 3000 to 50, 1 to 1)) {
-                val crop = MapSource.cropFor(768, 730, clear, w, h)
-                assertTrue("$crop", crop.left >= 0 && crop.top >= 0 && crop.right <= 768 && crop.bottom <= 730)
+                val crop = MapSource.cropFor(800, 750, clear, w, h)
+                assertTrue("$crop", crop.left >= 0 && crop.top >= 0 && crop.right <= 800 && crop.bottom <= 750)
                 assertTrue("$crop", crop.width > 0 && crop.height > 0)
             }
         }
