@@ -152,6 +152,14 @@ object RustAuto {
     external fun nativeRestartVideo(handle: Long)
 
     /**
+     * Restarts one stream like [nativeRestartVideo] because its encoder
+     * failed. Never asks for the car's screen: while the head unit shows its
+     * own, such as a camera, this does nothing. The driver display isn't
+     * reported as paused in between. Same threading rules as [nativeStop].
+     */
+    external fun nativeRecoverVideo(handle: Long, driverDisplay: Boolean)
+
+    /**
      * Frees the native handle exactly once. Callers must ensure no concurrent
      * [nativeSubmitVideo] or [nativeStop] call is in flight for [handle].
      */

@@ -19,8 +19,16 @@ class WidgetCards {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
 
-    /** A card over [area] with [corner] radius; [unit] is pixels per dp. */
+    /**
+     * A card over [area] with [corner] radius; [unit] is pixels per dp. With
+     * no corners it's a full-screen app's background: solid, and flat.
+     */
     fun draw(canvas: Canvas, area: RectF, corner: Float, theme: CarTheme, unit: Float) {
+        if (corner <= 0f) {
+            fill.color = theme.solidSurface
+            canvas.drawRect(area, fill)
+            return
+        }
         shadow(canvas, area, corner, theme, unit)
         fill.color = theme.surface
         canvas.drawRoundRect(area, corner, corner, fill)

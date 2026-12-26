@@ -113,7 +113,7 @@ class PhoneScreen(
         if (isOpen) return
         isOpen = true
         openedForCall = false
-        painter.openFrom(from)
+        painter.cardMotion.openFrom(from)
         book.refresh()
         relayout()
     }

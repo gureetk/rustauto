@@ -427,10 +427,10 @@ class RustAutoService : Service() {
 
     private fun createDriverDisplay(sessionId: Long, handle: SessionHandle, mainLayers: LayerStack, scene: Scene): DriverDisplay {
         Log.i(TAG, "Asking the car for its driver display")
-        return DriverDisplay(this, handle, mainLayers, scene::onMapCopy, HostSettings.driverDisplayOptions(this)) { msg ->
+        return DriverDisplay(this, handle, mainLayers, scene::onMapCopy, HostSettings.driverDisplayOptions(this)) {
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
-                    SessionStatusStore.setLastError(getString(R.string.driver_display_error, msg))
+                    SessionStatusStore.setLastError(getString(R.string.driver_display_gave_up))
                 }
             }
         }
@@ -521,10 +521,10 @@ class RustAutoService : Service() {
                     }
                 }
             },
-            onEncoderError = { msg ->
+            onGaveUp = {
                 mainHandler.post {
                     if (activeSession?.id == sessionId) {
-                        SessionStatusStore.setLastError(msg)
+                        SessionStatusStore.setLastError(getString(R.string.picture_gave_up))
                     }
                 }
             },

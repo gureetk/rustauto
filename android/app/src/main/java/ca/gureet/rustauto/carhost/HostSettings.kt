@@ -49,6 +49,7 @@ object HostSettings {
     const val MAX_OPACITY_PERCENT = 100
     private const val KEY_VOICE = "voice_button"
     private const val KEY_WHEEL_KEYS = "wheel_keys"
+    private const val KEY_FULL_SCREEN_APPS = "full_screen_apps"
     private const val KEY_TOUCH_MODE = "touch_mode"
     private const val KEY_SHOW_TOUCHES = "show_touches"
     private const val KEY_FRAME_RATE = "frame_rate_limit"
@@ -152,6 +153,16 @@ object HostSettings {
 
     fun saveWheelKeys(context: Context, on: Boolean) {
         prefs(context).edit().putBoolean(KEY_WHEEL_KEYS, on).apply()
+    }
+
+    /**
+     * Whether music, messages, the phone and the app launcher fill the screen
+     * (on) or float over the map (off). Read when the car connects.
+     */
+    fun fullScreenApps(context: Context): Boolean = prefs(context).getBoolean(KEY_FULL_SCREEN_APPS, false)
+
+    fun saveFullScreenApps(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FULL_SCREEN_APPS, on).apply()
     }
 
     /** Debugging: how to read the car's touch coordinates. Read on every touch, so it applies at once. */

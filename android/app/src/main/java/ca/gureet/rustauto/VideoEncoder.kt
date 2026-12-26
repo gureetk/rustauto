@@ -27,6 +27,9 @@ enum class VideoStream(val label: String, val threadName: String) {
  * and by [FrameSchedule] to the rate and the changes in the picture that
  * [tuning] asks for.
  *
+ * When the encoder or a frame fails, the stream is restarted, which brings a
+ * new encoder ([PictureRecovery]). [onGaveUp] is told once that hasn't helped.
+ *
  * All `on*` methods are safe to call directly on the Rust JNI callback thread:
  * they perform only fast lock/atomic updates and hand off MediaCodec creation,
  * composing, keyframe requests, and teardown to the dedicated
@@ -40,7 +43,7 @@ class VideoEncoder(
     /** The frame rate limit and skipping as set now. Asked for every frame, so a change applies at once. */
     private val tuning: () -> VideoTuning,
     private val onFrameSubmitted: (Long) -> Unit,
-    private val onEncoderError: (String) -> Unit,
+    private val onGaveUp: () -> Unit,
     private val stream: VideoStream = VideoStream.MAIN,
 ) {
     private data class StartConfig(
@@ -57,6 +60,8 @@ class VideoEncoder(
         val target: Compositor.Target,
         val config: StartConfig,
         val stopFlag: AtomicBoolean,
+        /** Set by the drain thread when the encoder failed. */
+        val failed: AtomicBoolean,
         val drainThread: Thread,
     )
 
@@ -104,8 +109,12 @@ class VideoEncoder(
         pacer.onVideoWindow(available)
     }
 
-    /** Called on Rust event thread: reconciles a rejected frame credit. */
+    /**
+     * Called on Rust event thread: reconciles a rejected frame credit. The
+     * frames after it build on the lost one, so asks for a keyframe.
+     */
     fun onFrameRejected() {
+        pendingSyncFrame.set(true)
         pacer.onFrameRejected()
     }
 
@@ -130,6 +139,7 @@ class VideoEncoder(
         var compositor: Compositor? = null
         var active: ActiveCodec? = null
         val schedule = FrameSchedule()
+        val recovery = PictureRecovery()
         // The settings as last logged for this stream.
         var logged: VideoTuning? = null
         // A keyframe was asked for: the next frame goes out even if nothing changed.
@@ -143,28 +153,36 @@ class VideoEncoder(
                     active = null
                     schedule.reset()
                     logged = null
+                    recovery.onStarting(System.nanoTime())
 
                     // The GL context lives as long as this thread, so layers
                     // stay attached across encoder restarts.
                     val comp = compositor ?: createCompositor()
                     compositor = comp
                     active = comp?.let { createActiveEncoder(it, startReq) }
-                    if (active == null) {
-                        pacer.onVideoPaused()
-                        continue
-                    }
+                    if (active == null) onStreamFailed(recovery)
                     // Fresh MediaCodec always starts with SPS/PPS + IDR; still clear any
                     // paired initial KeyframeNeeded flag to avoid a redundant sync request.
                     pendingSyncFrame.set(false)
+                }
+
+                if (active?.failed?.get() == true) {
+                    teardownActive(compositor, active)
+                    active = null
+                    onStreamFailed(recovery)
                 }
 
                 val current = active
                 val comp = compositor
                 if (current == null || comp == null || !pacer.isStreaming()) {
                     schedule.reset()
+                    if (recovery.takeRetry(System.nanoTime(), pacer.isStreaming())) {
+                        Log.i(TAG, "${stream.label}: restarting the stream after a failure")
+                        sessionHandle.recoverVideo(stream)
+                    }
                     // The driver display's copy of the map carries on while the car shows its own main screen.
                     val mirroring = comp?.mirrorMapWhileIdle() == true
-                    pacer.awaitDrawOrWake(
+                    pacer.awaitWake(
                         timeoutNanos = if (mirroring) 1_000_000_000L / tuning().limit.fps else 100_000_000L,
                         wakeCondition = { pendingStart.get() != null },
                     )
@@ -182,7 +200,7 @@ class VideoEncoder(
                     pacer.awaitDrawOrWake(
                         timeoutNanos = 50_000_000L,
                         wakeCondition = {
-                            pendingStart.get() != null || pendingSyncFrame.get()
+                            pendingStart.get() != null || pendingSyncFrame.get() || current.failed.get()
                         },
                     )
                     continue
@@ -229,10 +247,10 @@ class VideoEncoder(
                 }
 
                 if (!comp.render(current.target, drawTimeNanos)) {
-                    onEncoderError("Compositor could not post a frame to the encoder")
                     pacer.releaseUnusedDraw()
                     teardownActive(comp, active)
                     active = null
+                    onStreamFailed(recovery)
                     continue
                 }
                 framesDrawn.incrementAndGet()
@@ -245,11 +263,17 @@ class VideoEncoder(
         }
     }
 
+    /** The stream has no encoder any more: plans a restart, or gives up. The cause is already logged. */
+    private fun onStreamFailed(recovery: PictureRecovery) {
+        if (pacer.isClosed() || recovery.onFailed(System.nanoTime())) return
+        Log.e(TAG, "${stream.label}: restarting the stream hasn't helped; giving up")
+        onGaveUp()
+    }
+
     private fun createCompositor(): Compositor? = try {
         Compositor(layers).also { Log.i(TAG, "GL compositor ready") }
     } catch (err: Throwable) {
         Log.e(TAG, "Failed to set up the GL compositor", err)
-        onEncoderError("GL compositor failed: ${err.message}")
         null
     }
 
@@ -269,8 +293,19 @@ class VideoEncoder(
             encoder.start()
 
             val stopFlag = AtomicBoolean(false)
+            val failed = AtomicBoolean(false)
             val drainThread = Thread(
-                { runDrainLoop(encoder, config.codec, stopFlag) },
+                {
+                    try {
+                        runDrainLoop(encoder, config.codec, stopFlag)
+                    } catch (err: RuntimeException) {
+                        if (!stopFlag.get() && !pacer.isClosed()) {
+                            Log.e(TAG, "Reading from the encoder failed", err)
+                            failed.set(true)
+                            pacer.signalWake()
+                        }
+                    }
+                },
                 "${stream.threadName}-drain",
             )
             drainThread.start()
@@ -279,10 +314,9 @@ class VideoEncoder(
                 TAG,
                 "MediaCodec ${config.codec.label} encoder started for the ${stream.label}: ${config.width}x${config.height} @ ${config.fps} fps (max_unacked=${config.maxUnacked})",
             )
-            return ActiveCodec(encoder, inputSurface, glTarget, config, stopFlag, drainThread)
+            return ActiveCodec(encoder, inputSurface, glTarget, config, stopFlag, failed, drainThread)
         } catch (err: Throwable) {
             Log.e(TAG, "Failed to start MediaCodec ${config.codec.label} encoder", err)
-            onEncoderError("${config.codec.label} encoder start failed: ${err.message}")
             try { target?.let { compositor.destroyTarget(it) } } catch (_: Throwable) {}
             try { surface?.release() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
@@ -431,6 +465,7 @@ class VideoEncoder(
         }
     }
 
+    /** Hands what the encoder puts out to the car. Throws if the encoder fails. */
     private fun runDrainLoop(codec: MediaCodec, videoCodec: VideoCodec, stopFlag: AtomicBoolean) {
         val info = MediaCodec.BufferInfo()
         // Last parameter sets (codec config) from this encoder, re-sent in-band before each IDR that
@@ -473,16 +508,7 @@ class VideoEncoder(
                 latencyMaxUs = 0L
                 waitedNanos = 0L
             }
-            val outIndex = try {
-                codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
-            } catch (err: Throwable) {
-                if (!stopFlag.get() && !pacer.isClosed()) {
-                    Log.e(TAG, "MediaCodec dequeueOutputBuffer failed", err)
-                    onEncoderError("Encoder drain failed: ${err.message}")
-                }
-                break
-            }
-
+            val outIndex = codec.dequeueOutputBuffer(info, DEQUEUE_TIMEOUT_US)
             if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                 continue
             }
@@ -555,6 +581,7 @@ class VideoEncoder(
                         codecConfig = isCodecConfig,
                     )
                 }
+                if (rc == SUBMIT_INVALID) throw IllegalStateException("the core refused an encoded frame")
                 if (rc != 0) {
                     Log.i(TAG, "nativeSubmitVideo returned $rc; stopping drain thread")
                     pacer.onClosed()
@@ -610,6 +637,9 @@ class VideoEncoder(
         // periodic keyframes only add a large frame to push over USB.
         private const val KEY_I_FRAME_INTERVAL_SECS = 60
         private const val DEQUEUE_TIMEOUT_US = 10_000L
+
+        /** What `nativeSubmitVideo` returns for a frame it can't take, rather than a closed session. */
+        private const val SUBMIT_INVALID = 2
         private const val STATS_INTERVAL_NANOS = 10_000_000_000L
         private const val MAX_PLAUSIBLE_LATENCY_US = 60_000_000L
     }

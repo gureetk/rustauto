@@ -214,6 +214,46 @@ data class DashboardLayout(
     /** [value] dp in pixels. */
     fun px(value: Float): Float = value * density
 
+    /**
+     * The same screen with the rail [t] of the way (0 to 1) from floating to
+     * docked for a full-screen app: along the screen's whole edge, flush with
+     * it. The clock and buttons only move with it, across the rail, so they
+     * stay under the driver's finger. Nothing else changes, the map's areas
+     * included.
+     */
+    fun docked(t: Float = 1f): DashboardLayout {
+        val margin = px(MARGIN_DP).roundToInt()
+        fun part(value: Int) = (value * t).roundToInt()
+        val shift = part(margin)
+        fun moved(r: PixelRect) = if (portrait) r.copy(top = r.top + shift) else r.copy(left = r.left - shift)
+        val across = moved(rail)
+        return copy(
+            rail = if (portrait) {
+                across.copy(left = rail.left - part(rail.left), width = rail.width + part(width - rail.width))
+            } else {
+                across.copy(top = rail.top - part(rail.top), height = rail.height + part(height - rail.height))
+            },
+            clock = moved(clock),
+            railButtons = railButtons.map { it.copy(rect = moved(it.rect)) },
+        )
+    }
+
+    /**
+     * Where the media, phone and launcher screens go, on a floating layout: a
+     * card over everything beside the rail (above it on a portrait screen),
+     * [MARGIN_DP] from the edges, or with [fullScreen] all of the screen the
+     * [docked] rail leaves.
+     */
+    fun appArea(fullScreen: Boolean): PixelRect {
+        val bar = if (fullScreen) docked().rail else rail
+        val m = if (fullScreen) 0 else px(MARGIN_DP).roundToInt()
+        return if (portrait) {
+            PixelRect(m, m, (width - 2 * m).coerceAtLeast(1), (bar.top - 2 * m).coerceAtLeast(1))
+        } else {
+            PixelRect(bar.right + m, m, (width - bar.right - 2 * m).coerceAtLeast(1), (height - 2 * m).coerceAtLeast(1))
+        }
+    }
+
     /** The buttons that take taps right now. */
     fun hits(withPlayer: Boolean): List<Hit> {
         val end = nav.end?.let { listOf(Hit(Control.END_NAVIGATION, it)) }.orEmpty()

@@ -270,6 +270,22 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
     }
 
     /**
+     * Blocks up to [timeoutNanos] while there's nothing to draw into, until
+     * the session closes, [wakeCondition] returns `true` or something changes.
+     * Free credits don't end the wait, unlike in [awaitDrawOrWake].
+     */
+    fun awaitWake(timeoutNanos: Long, wakeCondition: () -> Boolean) {
+        lock.withLock {
+            if (closed || wakeCondition()) return
+            try {
+                changed.awaitNanos(timeoutNanos)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    /**
      * Sleeps up to [waitNanos] while pacing to the target FPS, waking early if
      * the stream pauses/closes or [wakeCondition] becomes `true`.
      */

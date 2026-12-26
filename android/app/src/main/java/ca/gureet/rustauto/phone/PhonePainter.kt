@@ -56,14 +56,16 @@ data class PhoneFrame(
  * Paints the phone screen ([PhoneLayout]) into its layer.
  *
  * Opening, the card rises into place, or grows out of the launcher's phone
- * tile ([openFrom]); closing, it sinks and fades ([CardMotion], on the GPU).
+ * tile; closing, it sinks and fades ([CardMotion], on the GPU).
  * The selected tab's pill slides to a newly picked tab, and while a call
  * rings, soft rings pulse out of the Answer button: only the square around
  * it is repainted for them ([dirty]).
  *
- * GL thread, except [show] and [openFrom].
+ * With [fullScreen] it fills its area, edge to edge.
+ *
+ * GL thread, except [show].
  */
-class PhonePainter : CanvasLayer.Painter {
+class PhonePainter(private val fullScreen: Boolean = false) : CanvasLayer.Painter {
     private val frame = AtomicReference<PhoneFrame?>(null)
     private val painted = AtomicReference<PhoneFrame?>(null)
     private val cards = WidgetCards()
@@ -73,7 +75,7 @@ class PhonePainter : CanvasLayer.Painter {
     private val medium = Typeface.create(Typeface.DEFAULT, 500, false)
     private val rect = RectF()
 
-    private val cardMotion = CardMotion(CardMotion.Style.SLIDE)
+    val cardMotion = CardMotion(CardMotion.Style.SLIDE, fullScreen)
     private var lastLayout: PhoneLayout? = null
 
     /** The frame [dirty] clipped the next paint for; that paint draws it, not a newer one. */
@@ -87,11 +89,6 @@ class PhonePainter : CanvasLayer.Painter {
 
     fun show(next: PhoneFrame?) {
         frame.set(next)
-    }
-
-    /** The next time the screen opens, it grows out of [tile] (the launcher's phone tile). Main thread, before [show]. */
-    fun openFrom(tile: PixelRect?) {
-        cardMotion.openFrom(tile)
     }
 
     private fun sync(nowMs: Long) {
@@ -200,7 +197,7 @@ class PhonePainter : CanvasLayer.Painter {
     private fun paintFrame(canvas: Canvas, f: PhoneFrame, now: Long) {
         val l = f.layout
         val t = f.theme
-        cards.draw(canvas, l.area.toRectF(), l.px(CORNER_DP), t, l.px(1f))
+        cards.draw(canvas, l.area.toRectF(), if (fullScreen) 0f else l.px(CORNER_DP), t, l.px(1f))
         text.typeface = medium
         when (val view = l.view) {
             is PhoneView.Browse -> {

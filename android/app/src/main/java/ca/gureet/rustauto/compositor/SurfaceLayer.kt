@@ -35,8 +35,11 @@ open class SurfaceLayer(
     private val frames = AtomicLong(0)
     private val nextFrameCallback = AtomicReference<(() -> Unit)?>(null)
 
-    /** What [draw] puts in the frame: the producer's picture from [timestamp], where, and how opaque. */
-    private data class Look(val timestamp: Long, val place: PixelRect, val alpha: Float, val frame: MapFrame?)
+    /** What [draw] puts in the frame: the producer's picture from [timestamp], where, how opaque, and cut to what shape. */
+    private data class Look(val timestamp: Long, val place: PixelRect, val alpha: Float, val frame: MapFrame?, val fan: Fan?)
+
+    /** A [clip] of a layer [width] x [height] pixels. */
+    private data class Fan(val clip: RoundedRect, val width: Int, val height: Int)
 
     // Guarded by lock.
     private var texture = 0
@@ -81,6 +84,10 @@ open class SurfaceLayer(
 
     @Volatile
     var pivotY: Int = 0
+
+    /** Only this part of the layer is drawn, in [dest]'s pixels before it's scaled: for transitions. Null for all of it. */
+    @Volatile
+    var clip: RoundedRect? = null
 
     init {
         surfaceTexture.setDefaultBufferSize(bufferWidth, bufferHeight)
@@ -144,7 +151,8 @@ open class SurfaceLayer(
         if (!hasImage) hasImage = frames.get() > 0L || timestamp != 0L
         val opacity = alpha
         if (!shown() || !hasImage || opacity <= 0f) return null
-        return Look(timestamp, placed(dest), opacity, frame)
+        val at = dest
+        return Look(timestamp, placed(at), opacity, frame, clip?.let { Fan(it, at.width, at.height) })
     }
 
     override fun draw(renderer: GlRenderer) {
@@ -154,7 +162,12 @@ open class SurfaceLayer(
             if (next == null) return
             surfaceTexture.getTransformMatrix(texMatrix)
             next.frame?.let { cropTo(it.shown, it.width, it.height) }
-            renderer.drawExternal(texture, texMatrix, next.place, next.alpha)
+            val fan = next.fan
+            if (fan == null) {
+                renderer.drawExternal(texture, texMatrix, next.place, next.alpha)
+            } else {
+                renderer.drawExternal(texture, texMatrix, next.place, next.alpha, fan.clip.fan(fan.width, fan.height))
+            }
         }
     }
 
@@ -294,7 +307,8 @@ class CanvasLayer(
 
     /**
      * A whole layer's opacity (0 to 1) and offset in pixels, and its [scale]
-     * about ([pivotX], [pivotY]) in the layer's pixels, applied first.
+     * about ([pivotX], [pivotY]) in the layer's pixels, applied first. Only
+     * [clip] of it is drawn, if set.
      */
     data class LayerMotion(
         val alpha: Float,
@@ -303,6 +317,7 @@ class CanvasLayer(
         val scale: Float = 1f,
         val pivotX: Int = 0,
         val pivotY: Int = 0,
+        val clip: RoundedRect? = null,
     ) {
         companion object {
             val NONE = LayerMotion(1f)
@@ -325,6 +340,7 @@ class CanvasLayer(
             scale = motion.scale
             pivotX = motion.pivotX
             pivotY = motion.pivotY
+            clip = motion.clip
         }
         return super.update()
     }

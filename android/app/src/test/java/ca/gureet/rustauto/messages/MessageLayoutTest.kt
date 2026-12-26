@@ -244,7 +244,7 @@ class MessageLayoutTest {
         assertEquals(l.column, l.covered)
         // Wider than the music panel, but the map keeps a strip.
         assertTrue(l.frame.width > d.player!!.frame.width)
-        assertTrue(l.covered.left > d.rail.right + 100)
+        assertTrue(l.covered!!.left > d.rail.right + 100)
         assertNotNull(l.rectOf(MessageTarget.ReadAloud))
         assertNotNull(l.rectOf(MessageTarget.Reply))
         assertNotNull(l.rectOf(MessageTarget.MarkRead))
@@ -328,5 +328,16 @@ class MessageLayoutTest {
         // The column's margin too, in split screen.
         assertEquals(MessageTarget.Panel, l.hitTest(l.column!!.left + 1, 2, 0))
         assertNull(l.hitTest(l.column.left - 10, 200, 0))
+    }
+
+    @Test
+    fun aFullScreenPanelFillsTheAppsAreaAndLeavesTheMapAlone() {
+        for (d in listOf(dashboard(), dashboard(width = 800, height = 1000))) {
+            val l = MessageLayout.compute(d, MessageView.Inbox(), rows = 3, fullScreen = true)
+            assertEquals(d.appArea(fullScreen = true), l.frame)
+            assertNull(l.column)
+            assertNull(l.covered)
+            l.targets.forEach { (_, rect) -> assertInside(l.frame, rect) }
+        }
     }
 }

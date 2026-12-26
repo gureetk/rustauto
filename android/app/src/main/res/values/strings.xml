@@ -24,6 +24,7 @@
     <string name="restart_restarting">Restarting the picture</string>
     <string name="restart_asking">Asking the car to show rustauto</string>
     <string name="restart_not_ready">Still connecting to the car</string>
+    <string name="picture_gave_up">The picture on the car screen stopped and restarting it didn\'t help. Press Restart picture to try again.</string>
     <string name="restart_not_connected">rustauto isn\'t connected to the car</string>
     <string name="btn_choose_nav_app">Car screen settings</string>
     <string name="btn_export_logs">Export logs</string>
@@ -116,7 +117,7 @@
     <string name="driver_display_showing">Now: the car accepted the picture and is being sent it</string>
     <string name="driver_display_hidden">Now: the car is keeping its own picture there</string>
     <string name="driver_display_unavailable">Now: this car didn\'t offer it or refused it. The log says why.</string>
-    <string name="driver_display_error">Driver display: %1$s</string>
+    <string name="driver_display_gave_up">The driver display\'s picture stopped and restarting it didn\'t help. Plug the phone in again to get it back.</string>
     <string name="driver_display_choice_off">Off</string>
     <string name="driver_display_choice_picture">Test picture</string>
     <string name="driver_display_choice_map">Map from the main screen</string>
@@ -137,6 +138,9 @@
     <string name="host_settings_touch_frame">Full video resolution\nTouches cover the whole video, including the parts the car crops off</string>
     <string name="host_settings_touch_pixels">Car\'s own pixels\nNo scaling: for taps that land short of your finger, more so further right and down</string>
     <string name="host_settings_show_touches">Show touches on the car screen\nA marker where each tap lands, with the car\'s coordinates. Takes effect the next time the car connects.</string>
+    <string name="host_settings_full_screen_heading">Full screen apps</string>
+    <string name="host_settings_full_screen_hint">Music, messages, the phone and the apps list usually float over the map. With this on they fill the car screen, and the bar of buttons moves to the edge of the screen until you go back to the map. The map keeps running underneath, and on the driver display. Takes effect the next time the car connects.</string>
+    <string name="host_settings_full_screen_apps">Open apps in full screen</string>
     <string name="host_settings_player_heading">Mini player in full screen</string>
     <string name="host_settings_player_hint">Where the small music player floats over the map when the map is full screen. Choose Hidden for a car with its own media screen. Split screen always shows the music player (on the right, or along the bottom of a portrait screen).</string>
     <string name="host_settings_player_right">Right</string>

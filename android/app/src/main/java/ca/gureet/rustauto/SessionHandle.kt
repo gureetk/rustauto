@@ -136,6 +136,16 @@ class SessionHandle(initialHandle: Long = 0L) {
         }
     }
 
+    /** Restarts [stream] because its encoder failed; see [RustAuto.nativeRecoverVideo]. */
+    fun recoverVideo(stream: VideoStream) {
+        lock.read {
+            val handle = rawHandle
+            if (handle != 0L) {
+                RustAuto.nativeRecoverVideo(handle, stream == VideoStream.DRIVER_DISPLAY)
+            }
+        }
+    }
+
     /**
      * Sets the native handle once `nativeStartDesk`/`nativeStartUsb` returns.
      *

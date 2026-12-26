@@ -286,6 +286,10 @@ night themes that follow the car, and motion that's cheap to draw. See
 - [x] A phone screen: the call (answer, decline, mute, keypad, end), recents,
       contacts and a keypad, opening by itself for calls, with a call chip
       on the rail's clock while it's closed.
+- [x] Full screen apps, an opt-in setting: music, messages, the phone and
+      the launcher fill the screen, growing out of their button while the
+      rail docks to the screen's edge, and go back the same way. The map
+      underneath, and its copy on the driver display, don't change.
 - [ ] Confirmed on the DHU (landscape, portrait and wide).
 - [ ] Confirmed in the car.
 

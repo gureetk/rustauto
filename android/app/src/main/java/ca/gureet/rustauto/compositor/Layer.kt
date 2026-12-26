@@ -55,6 +55,15 @@ class LayerStack {
         }
     }
 
+    /** Puts [layer] on top of the others at its z. */
+    fun raise(layer: Layer) {
+        synchronized(lock) {
+            val entry = entries.firstOrNull { it.layer === layer } ?: return
+            entries = (entries - entry + Entry(layer, entry.z, nextOrder++))
+                .sortedWith(compareBy<Entry> { it.z }.thenBy { it.order })
+        }
+    }
+
     fun remove(layer: Layer) {
         synchronized(lock) {
             entries = entries.filterNot { it.layer === layer }
@@ -92,7 +101,8 @@ class LayerStack {
         /**
          * Messages (Milestone 6): the new-message banner and the conversation
          * panel, over the dashboard and the media screen but never over the
-         * rail, which they're laid out beside.
+         * rail, which they're laid out beside. With full screen apps the
+         * panel is one of them, at [Z_MEDIA].
          */
         const val Z_MESSAGES = 320
 
