@@ -54,16 +54,31 @@ jobs:
               exit 1
           fi
           for f in shots/*.png; do
-              convert "$f" -resize 540x -strip -quality 78 "${f%.png}.jpg"
+              convert "$f" -resize 540x -strip -quality 68 "${f%.png}.webp"
           done
           ls -l shots
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: screenshots
-          path: shots/*.png
-      # The pictures again as text in this run's notes, ten to a step.
-      - run: python3 .github/screenshots/notes.py 0
-      - run: python3 .github/screenshots/notes.py 1
-      - run: python3 .github/screenshots/notes.py 2
-      - run: python3 .github/screenshots/notes.py 3
-      - run: python3 .github/screenshots/notes.py 4
+          path: shots/*.webp
+
+  # The pictures again as text in these jobs' notes: 4 KB a note, 50 a job.
+  notes:
+    needs: screenshots
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -n screenshots -D shots
+      - run: python3 .github/screenshots/notes.py ${{ matrix.part }} 0
+      - run: python3 .github/screenshots/notes.py ${{ matrix.part }} 1
+      - run: python3 .github/screenshots/notes.py ${{ matrix.part }} 2
+      - run: python3 .github/screenshots/notes.py ${{ matrix.part }} 3
+      - run: python3 .github/screenshots/notes.py ${{ matrix.part }} 4
