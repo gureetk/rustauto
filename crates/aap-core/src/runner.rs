@@ -131,6 +131,7 @@ fn run_loop<O: SessionObserver>(
                 Ok(Event::Command(input)) => Some(input),
                 Err(RecvTimeoutError::Timeout) => None,
                 Ok(Event::Transport(TransportEvent::Closed(reason))) => {
+                    session.log_last_heard(Instant::now());
                     return closed(app_tx, observer, CloseCause::Transport(reason));
                 }
                 Err(RecvTimeoutError::Disconnected) => {

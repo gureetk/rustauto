@@ -97,6 +97,12 @@ jobs:
           mkdir -p "$(dirname "$keystore")"
           printf '%s' "$TEST_BUILD_KEY" | base64 -d > "$keystore"
           keytool -list -keystore "$keystore" -storepass android -alias androiddebugkey
+      # The logs say which build made them: this workflow's run number and the
+      # commit. On a pull request that's its latest commit, not GitHub's merge.
+      - name: Name the build
+        env:
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: echo "RUSTAUTO_BUILD=$GITHUB_RUN_NUMBER.${COMMIT:0:7}" >> "$GITHUB_ENV"
       - name: Build debug APK and run unit tests
         working-directory: android
         run: ./gradlew assembleDebug testDebugUnitTest

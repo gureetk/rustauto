@@ -27,6 +27,11 @@ object LogExport {
     private const val MAX_LINES = "20000"
     private val stamp = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
 
+    /** This build's version, with CI's run number and the commit. */
+    fun version(context: Context): String? = runCatching {
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    }.getOrNull()
+
     /** Saves the lines the [DriveLog] leaves out, when a session ends. Blocks; call off the main thread. */
     fun saveSessionLog(context: Context, reason: String) {
         try {
@@ -54,10 +59,7 @@ object LogExport {
         dir.listFiles()?.forEach { it.delete() }
         val file = File(dir, "rustauto-logs-${LocalDateTime.now().format(stamp)}.txt")
         file.bufferedWriter().use { out ->
-            val version = runCatching {
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            }.getOrNull()
-            out.write("rustauto $version, Android ${android.os.Build.VERSION.RELEASE}\n")
+            out.write("rustauto ${version(context)}, Android ${android.os.Build.VERSION.RELEASE}\n")
             // Lines from Android itself, and errors, can name the apps rustauto connects to.
             val names = privatePackages(context)
             fun writeHidden(lines: Sequence<String>) = lines.forEach { out.write(LogNames.hide(it, names) + "\n") }

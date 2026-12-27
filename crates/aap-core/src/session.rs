@@ -1187,6 +1187,18 @@ impl Session {
         }
     }
 
+    /// Logs when the head unit last sent something, for when the connection
+    /// is lost: whether it went quiet first, or was talking until the end.
+    pub(crate) fn log_last_heard(&self, now: Instant) {
+        let ago = |since: Instant| now.saturating_duration_since(since);
+        let text = last_heard_text(
+            self.last_heard.map(ago),
+            self.pending_ping.map(|ping| ago(ping.sent_at)),
+            self.video_stats.last_ping(),
+        );
+        tracing::info!(state = %self.state, "connection ended: {text}");
+    }
+
     /// Most video frames that can be on their way at once, for both screens.
     #[must_use]
     pub fn max_video_in_flight(&self) -> u32 {
@@ -2674,6 +2686,29 @@ impl Session {
     }
 }
 
+/// How long ago the head unit last sent anything, how long a ping has gone
+/// without an answer, and how long the last answer took.
+fn last_heard_text(
+    heard: Option<Duration>,
+    unanswered: Option<Duration>,
+    round_trip: Option<Duration>,
+) -> String {
+    let Some(heard) = heard else {
+        return "the car had sent nothing in this session".to_owned();
+    };
+    let mut text = format!("the car last sent something {} ms ago", heard.as_millis());
+    if let Some(waited) = unanswered {
+        text += &format!(
+            "; no answer yet to a ping from {} ms ago",
+            waited.as_millis()
+        );
+    }
+    if let Some(took) = round_trip {
+        text += &format!("; the last answer took {} ms", took.as_millis());
+    }
+    text
+}
+
 enum HandshakeStepError {
     Alert { description: String },
     Tls(TlsError),
@@ -3036,6 +3071,23 @@ fn parse_channel_descriptor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_when_the_car_was_last_heard() {
+        let ms = |n| Some(Duration::from_millis(n));
+        assert_eq!(
+            last_heard_text(None, None, None),
+            "the car had sent nothing in this session"
+        );
+        assert_eq!(
+            last_heard_text(ms(40), None, ms(1)),
+            "the car last sent something 40 ms ago; the last answer took 1 ms"
+        );
+        assert_eq!(
+            last_heard_text(ms(4900), ms(3000), None),
+            "the car last sent something 4900 ms ago; no answer yet to a ping from 3000 ms ago"
+        );
+    }
 
     #[test]
     fn only_real_failures_end_as_failed() {

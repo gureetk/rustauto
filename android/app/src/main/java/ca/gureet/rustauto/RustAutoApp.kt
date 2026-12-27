@@ -7,6 +7,8 @@ class RustAutoApp : Application() {
     override fun onCreate() {
         super.onCreate()
         DriveLog.start(this)
+        Log.i(TAG, "Starting rustauto ${LogExport.version(this)}")
+        UsbStateLog.start(this)
         try {
             RustAuto.nativeInit()
         } catch (err: UnsatisfiedLinkError) {

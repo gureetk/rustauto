@@ -738,6 +738,7 @@ class RustAutoService : Service() {
             session.closeEncoders()
             val sessionEnd = SessionEnd.fromCode(end)
             Log.w(TAG, "Session closed ($sessionEnd): $cause")
+            mainHandler.post { UsbStateLog.logNow(applicationContext, "session closed") }
             // The car never started this one, which says nothing about the one before it.
             val waitedInVain = session.waiting && session.startedAt == null
             if (!waitedInVain) {
