@@ -433,6 +433,9 @@ message UiConfig
 {
     optional Insets margins = 1;
     optional Insets content_insets = 2;
+    // What the car draws itself (UIElement in open-android-auto): 1 clock,
+    // 2 battery, 3 phone signal, 4 its own screen's button, 5 the next turn.
+    repeated uint32 car_elements = 5;
 }
 
 message AVChannel

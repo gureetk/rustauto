@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use aap_proto::wifi;
 use bytes::Bytes;
+use prost::Message as _;
 
 use crate::av::{self, AvMessage, FocusKind};
 use crate::error::SessionError;
@@ -656,8 +657,12 @@ impl VideoChannel {
     /// has focus, and expect the phone to confirm them. The ones from service
     /// discovery stay in use; the log has the bytes in case they differ.
     fn on_ui_config_request(&self, config: Bytes) -> VideoStep {
+        let elements = wifi::UiConfig::decode(config.clone())
+            .map(|ui| ui.car_elements)
+            .ok();
         tracing::info!(
             channel = self.channel,
+            ?elements,
             "head unit UI config: {}; confirming it",
             hex(&config)
         );
@@ -1048,6 +1053,14 @@ mod tests {
             .handle_message(&[0x80, 0x09], SessionState::Ready)
             .expect("empty ui config");
         assert!(step.outputs.is_empty());
+    }
+
+    #[test]
+    fn a_ui_config_lists_what_the_car_draws_itself() {
+        for wire in [&[0x28, 0x01, 0x28, 0x05][..], &[0x2a, 0x02, 0x01, 0x05]] {
+            let ui = wifi::UiConfig::decode(wire).expect("decodes");
+            assert_eq!(ui.car_elements, [1, 5]);
+        }
     }
 
     /// The request for `focus_mode`, 1 being projected.

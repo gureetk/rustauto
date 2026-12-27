@@ -292,7 +292,8 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   current road (0x8007). Both are sent every second, or as seldom as the car
   asks, changed or not: Android Auto does the same, and a driver display that
   restarts on a parked car would otherwise hear nothing. What the car says on
-  the channel is logged by its message id. A car with a protocol version before
+  the channel is logged by its message id, and the elements its UI config says
+  it draws itself by their numbers (5 is the next turn). A car with a protocol version before
   1.6 takes turns in other messages and gets none. The setting applies at once.
   No car has shown a strip from it yet.
 - Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`

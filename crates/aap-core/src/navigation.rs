@@ -61,14 +61,18 @@ pub struct Turn {
     pub current_road: Option<String>,
 }
 
-/// Leaves out the roads and the instruction, which say where the driver is.
+/// Says only whether the roads and the instruction are known: they tell where
+/// the driver is.
 impl fmt::Debug for Turn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Turn")
             .field("maneuver", &self.maneuver)
             .field("exit_number", &self.exit_number)
             .field("exit_angle", &self.exit_angle)
-            .finish_non_exhaustive()
+            .field("road", &!self.road.is_empty())
+            .field("cue", &!self.cue.is_empty())
+            .field("current_road", &self.current_road.is_some())
+            .finish()
     }
 }
 
