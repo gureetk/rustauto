@@ -117,6 +117,31 @@ pub struct SessionConfig {
     /// ([`HeadUnitInfo::driver_display_channel`]). Otherwise it's left to the
     /// car.
     pub driver_display: bool,
+    /// Cars whose own [`Self::keycodes`] and [`Self::driver_display`] replace
+    /// the two above, picked once the head unit has said which car it is.
+    pub car_options: Vec<CarOptions>,
+}
+
+/// What one car ([`HeadUnitInfo::identity`]) is asked for.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CarOptions {
+    /// The car's [`HeadUnitInfo::identity`].
+    pub identity: String,
+    /// Its [`SessionConfig::keycodes`].
+    pub keycodes: Vec<u32>,
+    /// Its [`SessionConfig::driver_display`].
+    pub driver_display: bool,
+}
+
+/// Leaves out the identity, which holds the car's serial number, so that a
+/// logged configuration doesn't.
+impl std::fmt::Debug for CarOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CarOptions")
+            .field("keycodes", &self.keycodes)
+            .field("driver_display", &self.driver_display)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SessionConfig {
@@ -132,6 +157,7 @@ impl Default for SessionConfig {
             keycodes: Vec::new(),
             h265: false,
             driver_display: false,
+            car_options: Vec::new(),
         }
     }
 }
@@ -883,6 +909,22 @@ pub struct HeadUnitInfo {
 }
 
 impl HeadUnitInfo {
+    /// Tells this car apart from others, the same at every connection: what
+    /// it says about its make, model, year, serial number and head unit,
+    /// without control characters. Not for logs.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        [
+            &self.manufacturer,
+            &self.model,
+            &self.car_model,
+            &self.car_year,
+            &self.car_serial,
+        ]
+        .map(|part| part.chars().filter(|c| !c.is_control()).collect::<String>())
+        .join("|")
+    }
+
     /// Returns the video channel of the main display, or the first one if
     /// none is marked as that.
     #[must_use]
@@ -1844,6 +1886,17 @@ impl Session {
                 let info = parse_head_unit_info(&resp, msg.payload.get(2..).unwrap_or_default());
                 let mut outputs = Vec::new();
                 outputs.push(SessionOutput::Event(SessionEvent::HeadUnit(info.clone())));
+
+                let identity = info.identity();
+                if let Some(car) = self
+                    .config
+                    .car_options
+                    .iter()
+                    .find(|car| car.identity == identity)
+                {
+                    self.config.keycodes.clone_from(&car.keycodes);
+                    self.config.driver_display = car.driver_display;
+                }
 
                 let mut to_open = Vec::new();
                 self.channels.clear();

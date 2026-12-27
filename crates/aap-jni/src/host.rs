@@ -324,10 +324,18 @@ impl fmt::Display for VideoStart {
 pub trait HostEvents: Send + 'static {
     /// Session transitioned to a new state (e.g. `"Ready"`, `"Closed"`).
     fn on_state_changed(&mut self, state: &str);
-    /// Head unit completed service discovery. `touch_width` and
+    /// Head unit completed service discovery. `identity` is
+    /// [`aap_core::session::HeadUnitInfo::identity`]. `touch_width` and
     /// `touch_height` are its touch screen's coordinate space, or 0 if it
     /// advertised no touch screen.
-    fn on_head_unit_info(&mut self, name: &str, model: &str, touch_width: u32, touch_height: u32);
+    fn on_head_unit_info(
+        &mut self,
+        name: &str,
+        model: &str,
+        identity: &str,
+        touch_width: u32,
+        touch_height: u32,
+    );
     /// Video focus was granted and `START_INDICATION` was sent.
     fn on_video_started(&mut self, video: &VideoStart);
     /// Producer must supply a keyframe (IDR), preceded by codec config if needed.
@@ -763,6 +771,7 @@ fn dispatch_session_event<E: HostEvents>(
             events.on_head_unit_info(
                 &info.name,
                 &info.model,
+                &info.identity(),
                 touch.map_or(0, |t| t.width),
                 touch.map_or(0, |t| t.height),
             );

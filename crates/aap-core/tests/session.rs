@@ -31,8 +31,9 @@ use aap_core::navigation::{self, Arrival, Distance, NavigationClaim, Turn, TurnD
 use aap_core::runner::run_session;
 use aap_core::sensor::SensorKind;
 use aap_core::session::{
-    AudioStreamType, ChannelState, ChannelType, CloseCause, HeadUnitInfo, Session, SessionConfig,
-    SessionEvent, SessionInput, SessionOutput, SessionState, VideoFps, VideoResolution,
+    AudioStreamType, CarOptions, ChannelState, ChannelType, CloseCause, HeadUnitInfo, Session,
+    SessionConfig, SessionEvent, SessionInput, SessionOutput, SessionState, VideoFps,
+    VideoResolution,
 };
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
@@ -65,6 +66,7 @@ fn test_config() -> SessionConfig {
         keycodes: Vec::new(),
         h265: true,
         driver_display: false,
+        car_options: Vec::new(),
     }
 }
 
@@ -2733,6 +2735,45 @@ fn unit_wheel_keys_are_bound_where_the_head_unit_has_them() {
         input_channel_binding(config),
         aap_core::input::binding_request(&[5, 6, 85, 87, 88]).as_ref()
     );
+}
+
+#[test]
+fn unit_a_car_with_its_own_options_gets_them() {
+    let identity = parse_identity(&realistic_service_discovery_response());
+    let car = |identity: &str| CarOptions {
+        identity: identity.to_owned(),
+        keycodes: aap_core::input::WHEEL_KEYCODES.to_vec(),
+        driver_display: false,
+    };
+    let own = SessionConfig {
+        car_options: vec![car("another car"), car(&identity)],
+        ..test_config()
+    };
+    assert_eq!(
+        input_channel_binding(own),
+        aap_core::input::binding_request(&[5, 6, 85, 87, 88]).as_ref()
+    );
+    let other = SessionConfig {
+        car_options: vec![car("another car")],
+        ..test_config()
+    };
+    assert_eq!(
+        input_channel_binding(other),
+        aap_core::input::binding_request(&[]).as_ref()
+    );
+}
+
+/// [`HeadUnitInfo::identity`] of a head unit that answers with `response`.
+fn parse_identity(response: &wifi::ServiceDiscoveryResponse) -> String {
+    [
+        &response.headunit_manufacturer,
+        &response.headunit_model,
+        &response.car_model,
+        &response.car_year,
+        &response.car_serial,
+    ]
+    .map(String::as_str)
+    .join("|")
 }
 
 #[test]

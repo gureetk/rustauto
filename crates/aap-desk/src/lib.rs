@@ -416,6 +416,7 @@ pub fn run_desk_listener(
             // Its video files are H.264.
             h265: false,
             driver_display: false,
+            car_options: Vec::new(),
         };
         let session = Session::new(
             session_cfg,

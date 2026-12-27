@@ -75,7 +75,14 @@ impl HostEvents for ChannelEvents {
         let _ = self.tx.send(RecordedEvent::StateChanged(state.to_owned()));
     }
 
-    fn on_head_unit_info(&mut self, name: &str, model: &str, touch_width: u32, touch_height: u32) {
+    fn on_head_unit_info(
+        &mut self,
+        name: &str,
+        model: &str,
+        _identity: &str,
+        touch_width: u32,
+        touch_height: u32,
+    ) {
         let _ = self.tx.send(RecordedEvent::HeadUnitInfo {
             name: name.to_owned(),
             model: model.to_owned(),
@@ -183,6 +190,7 @@ fn test_host_config() -> SessionConfig {
         keycodes: Vec::new(),
         h265: true,
         driver_display: false,
+        car_options: Vec::new(),
     }
 }
 

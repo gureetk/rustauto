@@ -53,6 +53,7 @@ fn test_config() -> SessionConfig {
         keycodes: Vec::new(),
         h265: true,
         driver_display: false,
+        car_options: Vec::new(),
     }
 }
 

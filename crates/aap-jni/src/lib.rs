@@ -50,6 +50,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use aap_core::navigation::{Arrival, Distance, NavigationClaim, Turn, TurnDistance};
+use aap_core::session::CarOptions;
 use aap_core::session::{CoveredEdges, SessionConfig, SessionEnd};
 use aap_core::video::VideoRejectReason;
 use bytes::Bytes;
@@ -267,17 +268,26 @@ impl HostEvents for JniEvents {
         });
     }
 
-    fn on_head_unit_info(&mut self, name: &str, model: &str, touch_width: u32, touch_height: u32) {
+    fn on_head_unit_info(
+        &mut self,
+        name: &str,
+        model: &str,
+        identity: &str,
+        touch_width: u32,
+        touch_height: u32,
+    ) {
         self.invoke("onHeadUnitInfo", |env, cb| {
             let jname = JString::from_str(env, name)?;
             let jmodel = JString::from_str(env, model)?;
+            let jidentity = JString::from_str(env, identity)?;
             env.call_method(
                 cb,
                 jni_str!("onHeadUnitInfo"),
-                jni_sig!((name: JString, model: JString, touch_width: jint, touch_height: jint) -> void),
+                jni_sig!((name: JString, model: JString, identity: JString, touch_width: jint, touch_height: jint) -> void),
                 &[
                     JValue::Object(&jname),
                     JValue::Object(&jmodel),
+                    JValue::Object(&jidentity),
                     JValue::Int(clamp_u32_to_jint(touch_width)),
                     JValue::Int(clamp_u32_to_jint(touch_height)),
                 ],
@@ -460,6 +470,31 @@ fn wheel_keycodes(wheel_keys: jboolean) -> Vec<u32> {
     }
 }
 
+/// The cars with settings of their own, from Kotlin: records separated by
+/// U+001E, each a `0` or `1` for the steering wheel keys, another for the
+/// driver display, and the car's identity. A record that isn't that is left
+/// out.
+fn car_options(records: &str) -> Vec<CarOptions> {
+    let flag = |c: Option<char>| match c {
+        Some('0') => Some(false),
+        Some('1') => Some(true),
+        _ => None,
+    };
+    records
+        .split('\u{1e}')
+        .filter_map(|record| {
+            let mut chars = record.chars();
+            let wheel_keys = flag(chars.next())?;
+            let driver_display = flag(chars.next())?;
+            Some(CarOptions {
+                identity: chars.as_str().to_owned(),
+                keycodes: wheel_keycodes(wheel_keys),
+                driver_display,
+            })
+        })
+        .collect()
+}
+
 fn rotation_hook() -> host::AuthRejectionHook {
     Box::new(|failed_index| {
         lock_identities().rotate_after_auth_rejection(failed_index);
@@ -583,12 +618,13 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartDesk<'caller>(
     _this: JObject<'caller>,
     wheel_keys: jboolean,
     driver_display: jboolean,
+    cars: JString<'caller>,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
-            let _ = (&mut unowned_env, &callback, wheel_keys, driver_display);
+            let _ = (&mut unowned_env, &callback, wheel_keys, driver_display, &cars);
             tracing::error!("nativeStartDesk is only supported on Linux and Android");
             return 0;
         }
@@ -612,10 +648,19 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartDesk<'caller>(
                     }
                 };
 
+                let cars = match cars.try_to_string(env) {
+                    Ok(records) => car_options(&records),
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartDesk: can't read the cars' settings");
+                        Vec::new()
+                    }
+                };
+
                 let config = SessionConfig {
                     identity_index,
                     keycodes: wheel_keycodes(wheel_keys),
                     driver_display,
+                    car_options: cars,
                     ..host_config()
                 };
 
@@ -712,12 +757,13 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
     _this: JObject<'caller>,
     wheel_keys: jboolean,
     driver_display: jboolean,
+    cars: JString<'caller>,
     callback: JObject<'caller>,
 ) -> jlong {
     catch_unwind(AssertUnwindSafe(|| {
         #[cfg(not(unix))]
         {
-            let _ = (&mut unowned_env, &callback, wheel_keys, driver_display);
+            let _ = (&mut unowned_env, &callback, wheel_keys, driver_display, &cars);
             tracing::error!("nativeStartUsb is only supported on Unix/Android targets");
             return 0;
         }
@@ -741,10 +787,19 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeStartUsb<'caller>(
                     }
                 };
 
+                let cars = match cars.try_to_string(env) {
+                    Ok(records) => car_options(&records),
+                    Err(err) => {
+                        tracing::error!(error = %err, "nativeStartUsb: can't read the cars' settings");
+                        Vec::new()
+                    }
+                };
+
                 let config = SessionConfig {
                     identity_index,
                     keycodes: wheel_keycodes(wheel_keys),
                     driver_display,
+                    car_options: cars,
                     ..host_config()
                 };
 
@@ -1157,4 +1212,22 @@ pub extern "C" fn Java_ca_gureet_rustauto_RustAuto_nativeRelease<'caller>(
             drop(host);
         }
     }));
+}
+
+#[cfg(test)]
+mod car_options_tests {
+    use super::car_options;
+
+    #[test]
+    fn reads_each_car_and_leaves_out_what_it_cant() {
+        let cars = car_options("10a|b|2\u{1e}01c\u{1e}x1d\u{1e}");
+        assert_eq!(cars.len(), 2);
+        assert_eq!(cars[0].identity, "a|b|2");
+        assert!(!cars[0].keycodes.is_empty());
+        assert!(!cars[0].driver_display);
+        assert_eq!(cars[1].identity, "c");
+        assert!(cars[1].keycodes.is_empty());
+        assert!(cars[1].driver_display);
+        assert!(car_options("").is_empty());
+    }
 }
