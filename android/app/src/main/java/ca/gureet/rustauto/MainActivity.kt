@@ -73,7 +73,7 @@ class MainActivity : Page() {
             }
         }
         group(R.string.section_app) {
-            link(R.drawable.ic_ra_system, getString(R.string.page_system), getString(R.string.page_system_summary)) {
+            link(R.drawable.ic_ra_key, getString(R.string.page_system), getString(R.string.page_system_summary)) {
                 openSystem()
             }
         }
@@ -158,7 +158,7 @@ class MainActivity : Page() {
             certificate?.let {
                 link(R.drawable.ic_ra_warning, getString(it), getString(R.string.setup_certificate_hint)) { openSystem() }
             }
-            if (noMap) info(R.drawable.ic_ra_warning, getString(R.string.no_map_app), getString(R.string.host_settings_no_apps))
+            if (noMap) info(R.drawable.ic_ra_warning, getString(R.string.setup_map), getString(R.string.host_settings_no_apps))
             if (noAccess) {
                 link(R.drawable.ic_ra_warning, getString(R.string.setup_notifications), getString(R.string.setup_notifications_hint)) {
                     open(PhoneFeaturesActivity.Section.MESSAGES)

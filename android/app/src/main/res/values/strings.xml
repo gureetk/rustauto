@@ -162,6 +162,7 @@
     <string name="section_help">Help</string>
     <string name="section_desk">Desk test</string>
     <string name="section_session">This session</string>
+    <string name="setup_map">Install a navigation app</string>
     <string name="setup_certificate">Import a certificate</string>
     <string name="setup_certificate_expired">The certificate has expired</string>
     <string name="setup_certificate_soon">The certificate expires soon</string>

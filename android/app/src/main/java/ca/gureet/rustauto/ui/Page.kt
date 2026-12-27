@@ -45,7 +45,6 @@ abstract class Page : AppCompatActivity() {
         }
         scroll = ScrollView(this).apply {
             isFillViewport = true
-            clipToPadding = false
             addView(column)
         }
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
