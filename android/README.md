@@ -142,6 +142,24 @@ MTP, then delete the temporary copies after importing):
 5. On every app or service start, the saved pair is reloaded into Rust via
    `nativeImportIdentity`. Private key contents are never logged.
 
+## Settings on the phone
+
+The first screen shows the connection, with **Restart picture**, **Reconnect to
+the car** and **Stop**, then anything still to set up. Under it:
+
+- **Cars**: **Default settings**, which every car follows, and a page for each
+  car that has connected. A change on a car's page is for that car only. Cars
+  are told apart by what their head unit says (maker, model, year and serial
+  number), which stays on the phone and out of the logs.
+  - **Display**: map app; day, night and colors; layout; picture size and
+    position (black edges on each side and the size of text and buttons, which
+    apply at once).
+  - **Buttons**: steering wheel and car screen buttons, and returning after a
+    call.
+  - **Advanced**: driver display (with its own black edges), video and touch.
+- **Messages**, **Phone calls** and **Music apps**, the same for every car.
+- **Certificate, logs and status**, which also starts desk mode.
+
 ## Desk testing with Google's DHU
 
 See [`docs/desk-testing.md`](../docs/desk-testing.md) for DHU installation
@@ -185,7 +203,7 @@ streams the map it draws to the head unit. Background in
 
 1. Install Vela Maps (`app.vela`) and open it once on the phone so it has its
    permissions and map data.
-2. In rustauto, tap **Car screen settings** and pick it under **Navigation
+2. In rustauto, open **Default settings** (or the car) and pick it under **Map
    app** (Vela Maps is the default when it's installed). **Test pattern** (debug builds only) brings back the colour bars.
    The choice applies from the next session.
 3. Start desk mode and the DHU as above. **Car screen** shows the app's
@@ -229,13 +247,13 @@ player over the map. The player and turn card grow a little on wide or large
 screens. Background in
 [`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-4-lays-out-the-car-screen).
 
-1. In rustauto, tap **Car screen settings**:
+1. In rustauto, open **Default settings** (or the car), then **Layout**:
    - **Mini player in full screen**: Right (default), Left or Hidden. Hidden
      suits a car with its own media screen. Split screen always has the
      music player.
-   - **Music player on portrait screens**: Large, Standard (default) or
+   - **Music player on tall screens**: Large, Standard (default) or
      Compact, for the strip under the map in split screen.
-   - **Notification access**: tap **Allow notification access** and turn rustauto on. On
+   - **Notification access**, under **Messages** on the first screen: tap **Allow notification access** and turn rustauto on. On
      Android 13 and later a sideloaded app may show "Restricted setting":
      open App info for rustauto, tap ⋮, choose **Allow restricted settings**,
      then try again.
@@ -312,9 +330,8 @@ place, the conversation beside the map, read aloud on the phone, and quick
 replies. Background in
 [`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-6-shows-messages).
 
-1. Allow **Notification access** in **Car screen settings** as for
-   Milestone 4 (it was called Media access before). Under **Messages on the
-   car screen** check the switches: show new messages, show the message
+1. Allow **Notification access** under **Messages** as for
+   Milestone 4 (it was called Media access before). On the same page check the switches: show new messages, show the message
    text, read new messages aloud (off by default). Apps show in the list
    once each has had a message; quick replies can be edited and added (up
    to six).
@@ -365,11 +382,10 @@ can show up; each app decides whether it lets rustauto browse it. Background
 in [`docs/media-host.md`](../docs/media-host.md).
 
 1. Install your music apps and open each once on the phone (sign in, let
-   them load). Allow **Notification access** in **Car screen settings** as for
+   them load). Allow **Notification access** under **Music apps** as for
    Milestone 4: some apps only let apps with it browse them, and it keeps
    Now Playing working for apps that refuse.
-2. In **Car screen settings**, under **Music apps on the car screen**, tap
-   **Check media apps**. Each app shows **Works** (with its tabs or item
+2. In **Music apps**, tap **Check media apps**. Each app shows **Works** (with its tabs or item
    count and whether it has search), **shows nothing**, **doesn't let
    rustauto browse it**, or **didn't answer**.
 3. Start desk mode and the DHU as above, then tap the note on the rail. The
@@ -402,7 +418,7 @@ with rustauto's widgets floating over it, day and night themes, and motion.
 Background in
 [`docs/car-app-host.md`](../docs/car-app-host.md#how-milestone-8-moves-things).
 
-1. In rustauto, tap **Car screen settings** and set **Car screen theme** to
+1. In rustauto, open **Default settings**, then **Day, night and colors**, and set **Car screen theme** to
    Automatic (follows the car, then the phone's dark theme), Light or Dark.
    The sliders under it let the map show through the turn card and the
    split-screen music player (solid by default). The rail shows the phone's battery
@@ -456,7 +472,7 @@ Background in
   and otherwise every 60 s, `KEY_LATENCY = 1` on API 30+, `KEY_PRIORITY = 0`),
   paced before the encoder: by the head unit's `max_unacked` credit window
   (`VideoPacer`), and by the frame rate limit and the changes in the picture
-  (`FrameSchedule`, set by `VideoTuning` in **Test drive settings**).
+  (`FrameSchedule`, set by `VideoTuning` in **Video and touch**).
   Each frame is composed by the GL compositor.
 - `compositor/`: EGL + GLES2 compositor that draws a z-ordered `LayerStack`
   into the encoder's input surface, on the encoder's draw thread. Layers are

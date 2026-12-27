@@ -292,11 +292,11 @@ class PhoneScreen(
                             avatar = name,
                         )
                     },
-                    empty = if (book.canReadCallLog) "No recent calls" else "Allow call log access in rustauto's car screen settings",
+                    empty = if (book.canReadCallLog) "No recent calls" else "Allow call logs in the rustauto app, under Phone calls",
                 )
                 tab == PhoneTab.CONTACTS -> frame.copy(
                     rows = visible(l, book.contacts) { PhoneRow(if (it.starred) "★ ${it.name}" else it.name, it.number, avatar = it.name) },
-                    empty = if (book.canReadContacts) "No contacts with a phone number" else "Allow contacts access in rustauto's car screen settings",
+                    empty = if (book.canReadContacts) "No contacts with a phone number" else "Allow contacts in the rustauto app, under Phone calls",
                 )
                 else -> frame
             },

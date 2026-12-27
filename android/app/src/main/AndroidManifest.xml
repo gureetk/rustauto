@@ -81,11 +81,15 @@
         </activity>
 
         <activity
-            android:name=".carhost.HostSettingsActivity"
+            android:name=".carhost.CarSettingsActivity"
             android:exported="false" />
 
         <activity
-            android:name=".carhost.DebugSettingsActivity"
+            android:name=".carhost.PhoneFeaturesActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".SystemActivity"
             android:exported="false" />
 
         <activity

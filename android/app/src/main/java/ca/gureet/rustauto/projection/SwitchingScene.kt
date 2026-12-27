@@ -57,9 +57,26 @@ class SwitchingScene(
         onSwitchApp = { next -> main.post { switchTo(next) } },
     )
 
+    private var app = first
+
+    override fun onSettingsChanged() {
+        if (!stopped && !switching) current.onSettingsChanged()
+    }
+
+    override fun onCarChanged(choice: VideoSourceChoice) {
+        if (stopped || switching) return
+        // A new scene, so that it reads this car's settings.
+        restart((choice as? VideoSourceChoice.CarApp))
+    }
+
     private fun switchTo(app: VideoSourceChoice.CarApp) {
         if (stopped || switching) return
         Log.i(TAG, "switching car app to ${LogNames.component(app.component)}")
+        restart(app)
+    }
+
+    private fun restart(app: VideoSourceChoice.CarApp?) {
+        this.app = app
         switching = true
         // The old app's route goes with it, and it can't say so any more.
         onNavigating(false)

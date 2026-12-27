@@ -50,7 +50,7 @@ class DialWatch {
             )
             DialResult.NOT_ALLOWED -> DialNotice(
                 "rustauto can't make calls",
-                "Allow Phone in rustauto's car screen settings, or call from your phone.",
+                "Allow Phone in the rustauto app, under Phone calls, or call from your phone.",
             )
             DialResult.FAILED -> NOT_STARTED
         }

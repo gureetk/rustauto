@@ -36,7 +36,7 @@ object RustAuto {
      *
      * @return opaque non-zero handle on success, or `0` on failure.
      */
-    external fun nativeStartDesk(wheelKeys: Boolean, driverDisplay: Boolean, callback: RustAutoCallback): Long
+    external fun nativeStartDesk(wheelKeys: Boolean, driverDisplay: Boolean, cars: String, callback: RustAutoCallback): Long
 
     /**
      * Takes sole ownership of a detached USB accessory `fd` obtained from
@@ -57,7 +57,7 @@ object RustAuto {
      * @return opaque non-zero handle on success, or `0` on failure. Either
      * way the connection stays open.
      */
-    external fun nativeStartUsb(wheelKeys: Boolean, driverDisplay: Boolean, callback: RustAutoCallback): Long
+    external fun nativeStartUsb(wheelKeys: Boolean, driverDisplay: Boolean, cars: String, callback: RustAutoCallback): Long
 
     /**
      * Copies one encoded H.264 or H.265 access unit (or codec config) once out of a

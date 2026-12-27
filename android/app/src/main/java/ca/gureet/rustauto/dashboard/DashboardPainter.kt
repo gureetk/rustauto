@@ -396,7 +396,7 @@ class DashboardPainter : CanvasLayer.Painter {
             subtitle = media.artist
         } else {
             title = "Nothing playing"
-            subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow notification access in rustauto's car screen settings"
+            subtitle = if (f.mediaAccess) "Play music on your phone" else "Allow notification access in the rustauto app"
         }
         drawTitle(canvas, slots, title, subtitle, ::sp)
 

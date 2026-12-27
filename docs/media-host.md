@@ -70,7 +70,7 @@ the caller's real package and uid.
   system and platform-signed apps, apps holding `MEDIA_CONTENT_CONTROL`, and
   **any app with an enabled notification listener**. rustauto has one for
   its player, so these apps let it in once notification access is allowed in the
-  car screen settings. Unknown callers get an empty root, which rustauto
+  rustauto app. Unknown callers get an empty root, which rustauto
   reports as "shows rustauto nothing to browse".
 - **Media3** accepts every controller by default and marks notification
   listeners as trusted (`ControllerInfo.isTrusted()`); an app can still
@@ -98,7 +98,7 @@ What rustauto does when an app turns it down:
 
 ### Checking your apps
 
-Car screen settings → **Music apps on the car screen** → **Check media
+**Music apps** → **Check media
 apps** connects to each app as the car screen would and shows one of:
 works (with its tabs or item count, and search), shows nothing (empty
 root), doesn't let rustauto browse it, or didn't answer. The same results go

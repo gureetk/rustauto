@@ -266,7 +266,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   camera; while the car shows its own screen, the stream waits for the car to
   give the screen back.
 - Driver display: newer head units offer the screen behind the steering wheel
-  as a second video channel (`display_type` 1). **Test drive settings** can
+  as a second video channel (`display_type` 1). The car's **Driver display** page can
   send a test picture or a map there (off by default, from the next
   connection; switching between them applies at once).
   `aap_core::driver_display` runs that channel beside the main one, and a
@@ -310,7 +310,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   discovery) to the visible area, or, when the touch screen is exactly the
   video frame's size, shifts them by the margins. A head unit can list more
   than one touch screen; the first one not marked secondary is used, and
-  each is logged. **Test drive settings** in the phone app
+  each is logged. **Video and touch** in the phone app
   forces a reading (Shown area, Full video resolution, or Car's own pixels,
   which uses the car's coordinates unscaled for a car that reports a bigger
   touch screen than it sends) from the next touch, and can mark each touch on the car

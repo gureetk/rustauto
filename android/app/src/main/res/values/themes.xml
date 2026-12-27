@@ -3,8 +3,14 @@
     <!--
         No action bar: with targetSdk 35+ the app is drawn edge to edge, and the
         AppCompat action bar covered the top of the content. The title is part
-        of the layout instead, and MainActivity pads the root by the system bar
-        insets.
+        of the page instead, and ui/Page pads it by the system bar insets.
     -->
-    <style name="Theme.RustAuto" parent="Theme.AppCompat.DayNight.NoActionBar" />
+    <style name="Theme.RustAuto" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/ra_primary</item>
+        <item name="colorAccent">@color/ra_primary</item>
+        <item name="colorControlNormal">@color/ra_on_surface_variant</item>
+        <item name="android:windowBackground">@color/ra_background</item>
+        <item name="android:textColorPrimary">@color/ra_on_surface</item>
+        <item name="android:textColorSecondary">@color/ra_on_surface_variant</item>
+    </style>
 </resources>

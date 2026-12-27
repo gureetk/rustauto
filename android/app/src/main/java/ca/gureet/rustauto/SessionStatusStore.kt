@@ -22,6 +22,8 @@ data class SessionStatus(
     val certificateNotAfter: Instant? = null,
     val sessionState: String = "Idle",
     val headUnit: String = "—",
+    /** The connected car's [ca.gureet.rustauto.carhost.CarProfile.id], once it has said who it is. */
+    val carId: String? = null,
     val videoInfo: String = "—",
     /** What the car screen is showing: the car app and how it's doing, or the test pattern. */
     val carApp: String = "—",

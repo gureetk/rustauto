@@ -11,8 +11,10 @@ interface RustAutoCallback {
     /**
      * The head unit described itself. [touchWidth] x [touchHeight] is its
      * touch screen, in the coordinates [onTouch] uses; 0 x 0 without one.
+     * [identity] tells this car from others and holds its serial number:
+     * never log it.
      */
-    fun onHeadUnitInfo(name: String, model: String, touchWidth: Int, touchHeight: Int)
+    fun onHeadUnitInfo(name: String, model: String, identity: String, touchWidth: Int, touchHeight: Int)
 
     /**
      * A touch on the car screen. [action] is the head unit's action (0 press,

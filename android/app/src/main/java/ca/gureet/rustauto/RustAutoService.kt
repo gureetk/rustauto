@@ -17,6 +17,7 @@ import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import ca.gureet.rustauto.carhost.CarProfiles
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.compositor.LayerStack
@@ -83,6 +84,9 @@ class RustAutoService : Service() {
         val initialDriverDisplay: DriverDisplayState
             get() = if (driverDisplay == null) DriverDisplayState.OFF else DriverDisplayState.WAITING
 
+        /** Whose settings it runs with: the last car's until this one says who it is. Main thread only. */
+        var car: String? = null
+
         /** The map app is navigating a route. Main thread only. */
         var route = false
 
@@ -134,6 +138,7 @@ class RustAutoService : Service() {
         mainHandler.removeCallbacks(applySettings)
         if (activeSession?.isIdle == true) mainHandler.postDelayed(applySettings, SETTINGS_SETTLE_MS)
         activeSession?.let {
+            it.scene.onSettingsChanged()
             it.driverDisplay?.show(HostSettings.driverDisplayOptions(this))
             tellNavigation(it)
         }
@@ -227,7 +232,12 @@ class RustAutoService : Service() {
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartDesk(HostSettings.wheelKeys(this), session.driverDisplay != null, callback)
+            RustAuto.nativeStartDesk(
+                HostSettings.wheelKeys(this, null),
+                HostSettings.driverDisplay(this, null) != DriverDisplayChoice.OFF,
+                HostSettings.carOptions(this),
+                callback,
+            )
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartDesk threw", err)
             0L
@@ -250,6 +260,7 @@ class RustAutoService : Service() {
                 waitingForCar = false,
                 sessionState = stateText,
                 headUnit = "—",
+                carId = null,
                 videoInfo = "—",
                 carApp = session.initialCarAppStatus(this),
                 screen = ScreenOwner.UNKNOWN,
@@ -338,7 +349,12 @@ class RustAutoService : Service() {
         val callback = createCallback(session)
 
         val rawHandle = try {
-            RustAuto.nativeStartUsb(HostSettings.wheelKeys(this), session.driverDisplay != null, callback)
+            RustAuto.nativeStartUsb(
+                HostSettings.wheelKeys(this, null),
+                HostSettings.driverDisplay(this, null) != DriverDisplayChoice.OFF,
+                HostSettings.carOptions(this),
+                callback,
+            )
         } catch (err: Throwable) {
             Log.e(TAG, "nativeStartUsb threw", err)
             0L
@@ -367,6 +383,7 @@ class RustAutoService : Service() {
                 waitingForCar = waiting,
                 sessionState = stateText,
                 headUnit = "—",
+                carId = null,
                 videoInfo = "—",
                 carApp = if (waiting) getString(R.string.waiting_for_car_hint) else session.initialCarAppStatus(this),
                 screen = ScreenOwner.UNKNOWN,
@@ -390,6 +407,8 @@ class RustAutoService : Service() {
         val sessionId = nextSessionId.getAndIncrement()
         val handle = SessionHandle()
         val encoder = createEncoder(sessionId, handle)
+        // The car isn't known yet: most likely it's the last one.
+        val car = CarProfiles.active(this)
         val source = HostSettings.load(this)
         val callReturn = CallReturn(CallCenter.current?.state)
         Log.i(TAG, "Car screen source: ${describe(source)}")
@@ -417,12 +436,13 @@ class RustAutoService : Service() {
             onTurn = { turn -> activeSession?.takeIf { it.id == sessionId }?.handle?.setTurn(turn) },
             onMapApp = { app -> activeSession?.takeIf { it.id == sessionId }?.driverDisplay?.onMapApp(app) },
         )
-        val driverDisplay = if (HostSettings.driverDisplay(this) == DriverDisplayChoice.OFF) {
+        val driverDisplay = if (!HostSettings.anyDriverDisplay(this)) {
             null
         } else {
             createDriverDisplay(sessionId, handle, encoder.layers, scene)
         }
         return ActiveSession(sessionId, handle, encoder, source, scene, callReturn, driverDisplay, usbConnection, waiting)
+            .also { it.car = car }
     }
 
     private fun createDriverDisplay(sessionId: Long, handle: SessionHandle, mainLayers: LayerStack, scene: Scene): DriverDisplay {
@@ -552,15 +572,31 @@ class RustAutoService : Service() {
             }
         }
 
-        override fun onHeadUnitInfo(name: String, model: String, touchWidth: Int, touchHeight: Int) {
+        override fun onHeadUnitInfo(name: String, model: String, identity: String, touchWidth: Int, touchHeight: Int) {
             val formatted = listOf(name, model).filter { it.isNotBlank() }.joinToString(" / ")
                 .ifEmpty { getString(R.string.status_unknown) }
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
+                    onCar(CarProfiles.seen(this@RustAutoService, identity, name, model))
                     session.scene.onTouchScreen(touchWidth, touchHeight)
-                    SessionStatusStore.update { it.copy(headUnit = formatted) }
+                    SessionStatusStore.update { it.copy(headUnit = formatted, carId = session.car) }
                 }
             }
+        }
+
+        /** The car said who it is. Main thread. */
+        private fun onCar(car: String) {
+            if (car != session.car) {
+                session.car = car
+                Log.i(TAG, "Another car than last time: using its settings")
+                session.scene.onCarChanged(HostSettings.load(this@RustAutoService, car))
+            }
+            val display = session.driverDisplay ?: return
+            display.show(HostSettings.driverDisplayOptions(this@RustAutoService, car))
+            if (HostSettings.driverDisplay(this@RustAutoService, car) == DriverDisplayChoice.OFF) {
+                showDriverDisplay(DriverDisplayState.OFF)
+            }
+            tellNavigation(session)
         }
 
         override fun onTouch(action: Int, actionIndex: Int, pointers: IntArray) {
@@ -615,6 +651,9 @@ class RustAutoService : Service() {
                 if (activeSession?.id == sessionId) {
                     session.callReturn.onVideoStarted()
                     scheduleCallReturn(session)
+                    session.car?.let {
+                        CarProfiles.saveScreen(this@RustAutoService, it, content.width, content.height, driverDisplay = false)
+                    }
                     session.scene.onVideoStarted(geometry, fps.coerceAtLeast(1))
                     SessionStatusStore.update { it.copy(videoInfo = info, screen = ScreenOwner.RUSTAUTO) }
                     updateNotification(getString(R.string.notification_streaming, width, height, fps))
@@ -691,6 +730,10 @@ class RustAutoService : Service() {
             )
             mainHandler.post {
                 if (activeSession?.id == sessionId) {
+                    session.car?.let {
+                        val shown = geometry.content
+                        CarProfiles.saveScreen(this@RustAutoService, it, shown.width, shown.height, driverDisplay = true)
+                    }
                     display.onStarted(geometry, covered)
                     showDriverDisplay(DriverDisplayState.SHOWING)
                 }

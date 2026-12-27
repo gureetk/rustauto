@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.KeyEvent
 import ca.gureet.rustauto.carhost.CarAppBridge
 import ca.gureet.rustauto.carhost.CarTurn
+import ca.gureet.rustauto.carhost.CarProfiles
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.carhost.VideoSourceChoice
 import ca.gureet.rustauto.carhost.VoiceAssistant
@@ -70,6 +71,12 @@ import kotlin.math.roundToInt
 interface Scene {
     /** Video (re)started with [geometry]. Called on every start; usually the same geometry. */
     fun onVideoStarted(geometry: VideoGeometry, fps: Int)
+
+    /** A setting changed: what of it applies at once takes effect. */
+    fun onSettingsChanged() {}
+
+    /** The car turned out to be another one than last time, with [choice] as its map. */
+    fun onCarChanged(choice: VideoSourceChoice) {}
 
     /** The head unit's touch screen is [width] x [height]; touches come in those coordinates. */
     fun onTouchScreen(width: Int, height: Int) {}
@@ -359,6 +366,11 @@ class CarAppScene(
     private var layout: DashboardLayout? = null
     private var bridge: CarAppBridge? = null
     private var geometry: VideoGeometry? = null
+    /** As the head unit gave it, before the picture settings ([PictureSettings.applyTo]). */
+    private var carGeometry: VideoGeometry? = null
+    private var carFps = 0
+    /** The picture settings leave part of what the car shows black. */
+    private var inset = false
     private var statusShowing = true
     private var ticks = 0
     private var stopped = false
@@ -438,19 +450,27 @@ class CarAppScene(
         }
     }
 
+    override fun onSettingsChanged() {
+        val car = carGeometry ?: return
+        if (HostSettings.picture(context).applyTo(car) != geometry) onVideoStarted(car, carFps)
+    }
+
     override fun onVideoStarted(geometry: VideoGeometry, fps: Int) {
         if (stopped) return
+        carGeometry = geometry
+        carFps = fps
+        show(geometry, HostSettings.picture(context).applyTo(geometry))
+    }
+
+    /** Lays the screen out in [geometry], the part of the car's picture ([car]) that's in use. */
+    private fun show(car: VideoGeometry, geometry: VideoGeometry) {
         val content = geometry.content
+        val shown = car.content
         val previous = this.geometry
         this.geometry = geometry
-        touch.setVideoFrame(
-            geometry.width,
-            geometry.height,
-            content.left,
-            content.top,
-            content.width,
-            content.height,
-        )
+        touch.setVideoFrame(car.width, car.height, shown.left, shown.top, shown.width, shown.height)
+        inset = content != shown
+        touch.setPicture(content.left - shown.left, content.top - shown.top, inset)
         val surfaceLayer = appLayer
         val frame = MapFrame.of(content.width, content.height, copyWidth, copyHeight)
         mapFrame = frame
@@ -596,7 +616,11 @@ class CarAppScene(
         }
         val x = touch.mapX(rawX, current.width)
         val y = touch.mapY(rawY, current.height)
-        if (action == TouchMapping.ACTION_PRESS) owner = ownerOf(current, x, y, timeMs)
+        if (action == TouchMapping.ACTION_PRESS) {
+            // A finger on the black edges the picture settings leave does nothing.
+            val outside = inset && (x !in 0 until current.width || y !in 0 until current.height)
+            owner = if (outside) TouchOwner.None else ownerOf(current, x, y, timeMs)
+        }
         if (action == ACTION_POINTER_DOWN && owner != TouchOwner.Map) {
             // Two fingers aren't a tap on a button.
             touch.cancel()
@@ -793,11 +817,11 @@ class CarAppScene(
                 if (entry.component == app?.component) return
                 val choice = VideoSourceChoice.CarApp(entry.component, entry.label)
                 // Kept for the next connection too, as if picked in the phone's settings.
-                HostSettings.save(context, choice)
+                HostSettings.save(context, choice, CarProfiles.active(context))
                 onSwitchApp(choice)
             }
             is LauncherEntry.MediaApp -> {
-                HostSettings.saveMediaApp(context, entry.packageName)
+                HostSettings.saveMediaApp(context, entry.packageName, CarProfiles.active(context))
                 closeLauncher(forApp = true)
                 mediaPainter.cardMotion.openFrom(icon)
                 openMediaScreen(entry.packageName)
@@ -887,7 +911,7 @@ class CarAppScene(
     private fun setMode(next: DashboardMode) {
         if (next == mode) return
         mode = next
-        HostSettings.saveDashboardMode(context, next)
+        HostSettings.saveDashboardMode(context, next, CarProfiles.active(context))
         relayout()
     }
 

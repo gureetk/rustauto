@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import ca.gureet.rustauto.LogNames
+import ca.gureet.rustauto.carhost.CarProfiles
 import ca.gureet.rustauto.carhost.HostSettings
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.TouchMapping
@@ -197,7 +198,7 @@ class MediaScreen(
         keyboard = false
         view = MediaView.BROWSE
         showPlaybackOnConnect = showPlayback
-        HostSettings.saveMediaApp(context, app.packageName)
+        HostSettings.saveMediaApp(context, app.packageName, CarProfiles.active(context))
         val created = MediaBrowserHost(context, app, art) { onHostChanged() }
         host = created
         created.connect()

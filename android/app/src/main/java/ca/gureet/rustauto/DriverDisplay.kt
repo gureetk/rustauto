@@ -5,6 +5,7 @@ import android.util.Log
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.LayerStack
 import ca.gureet.rustauto.compositor.MapMirror
+import ca.gureet.rustauto.compositor.PictureSettings
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.projection.CoveredEdges
@@ -51,6 +52,8 @@ data class DriverDisplayOptions(
     val choice: DriverDisplayChoice,
     /** Show the next turn, the time and distance left and the arrival over the app's own map. */
     val tripPill: Boolean,
+    /** Where on the screen the picture goes. */
+    val picture: PictureSettings = PictureSettings(),
 )
 
 /**
@@ -99,6 +102,8 @@ class DriverDisplay(
     private var showing = false
     private var layer: CanvasLayer? = null
     private var geometry: VideoGeometry? = null
+    /** The geometry and covered edges as the car gave them, before the picture settings. */
+    private var car: Pair<VideoGeometry, CoveredEdges>? = null
     private var claimed = false
     private var route = false
 
@@ -109,6 +114,23 @@ class DriverDisplay(
 
     /** The car shows the stream, laid out as [geometry], and may cover its [covered] edges. */
     fun onStarted(geometry: VideoGeometry, covered: CoveredEdges) {
+        car = geometry to covered
+        layOut(geometry, covered)
+        showing = true
+        applyChoice()
+    }
+
+    private fun layOut(carGeometry: VideoGeometry, carCovered: CoveredEdges) {
+        val geometry = options.picture.applyTo(carGeometry)
+        // What the car covers counts from its own edges, so less of it reaches a picture set in from them.
+        val shown = carGeometry.content
+        val used = geometry.content
+        val covered = CoveredEdges(
+            left = (carCovered.left - (used.left - shown.left)).coerceAtLeast(0),
+            top = (carCovered.top - (used.top - shown.top)).coerceAtLeast(0),
+            right = (carCovered.right - (shown.right - used.right)).coerceAtLeast(0),
+            bottom = (carCovered.bottom - (shown.bottom - used.bottom)).coerceAtLeast(0),
+        )
         this.covered = covered
         val content = geometry.content
         val existing = layer
@@ -127,8 +149,6 @@ class DriverDisplay(
         }
         if (mirror == null || geometry != this.geometry) replaceMirror(content)
         this.geometry = geometry
-        showing = true
-        applyChoice()
     }
 
     /** The car shows something of its own there, or won't show it at all. */
@@ -140,7 +160,9 @@ class DriverDisplay(
     /** Applies [next] from the next frame. Turning the display off waits for the next session. */
     fun show(next: DriverDisplayOptions) {
         if (next == options || next.choice == DriverDisplayChoice.OFF) return
+        val moved = next.picture != options.picture
         options = next
+        if (moved) car?.let { (geometry, covered) -> if (layer != null) layOut(geometry, covered) }
         Log.i(
             TAG,
             "driver display: ${next.choice.name.lowercase()}, trip details ${if (next.tripPill) "shown" else "left out"}",

@@ -71,6 +71,21 @@ class TouchMapping {
         contentHeightPx = contentHeight
     }
 
+    private var pictureLeft = 0
+    private var pictureTop = 0
+    private var inset = false
+
+    /**
+     * The picture is only part of the visible area given to [setVideoFrame],
+     * starting [left] and [top] pixels into it, when [inset]. Touches are
+     * then mapped to the visible area and counted from the picture's corner.
+     */
+    fun setPicture(left: Int, top: Int, inset: Boolean) {
+        pictureLeft = left
+        pictureTop = top
+        this.inset = inset
+    }
+
     /** How to read touch coordinates; [TouchMode.AUTO] unless the debug setting says otherwise. */
     var mode = TouchMode.AUTO
 
@@ -85,21 +100,29 @@ class TouchMapping {
         }
 
     /**
-     * Maps a touch x to a [toWidth]-wide visible area. Covering the frame,
-     * it's scaled to the frame first (nothing to do when the touch screen is
-     * the frame's size), then the left margin comes off.
+     * Maps a touch x to a [toWidth]-wide picture. Covering the frame, it's
+     * scaled to the frame first (nothing to do when the touch screen is the
+     * frame's size), then the left margin comes off.
      */
-    fun mapX(x: Int, toWidth: Int): Int = when {
-        mode == TouchMode.PIXELS -> scale(x, contentWidthPx, toWidth)
-        touchesIncludeMargins -> scale(scale(x, touchWidth, frameWidth) - contentLeft, contentWidthPx, toWidth)
-        else -> scale(x, touchWidth, toWidth)
+    fun mapX(x: Int, toWidth: Int): Int {
+        val to = if (inset) contentWidthPx else toWidth
+        val inArea = when {
+            mode == TouchMode.PIXELS -> scale(x, contentWidthPx, to)
+            touchesIncludeMargins -> scale(scale(x, touchWidth, frameWidth) - contentLeft, contentWidthPx, to)
+            else -> scale(x, touchWidth, to)
+        }
+        return if (inset) inArea - pictureLeft else inArea
     }
 
-    /** Maps a touch y to a [toHeight]-high visible area, as [mapX]. */
-    fun mapY(y: Int, toHeight: Int): Int = when {
-        mode == TouchMode.PIXELS -> scale(y, contentHeightPx, toHeight)
-        touchesIncludeMargins -> scale(scale(y, touchHeight, frameHeight) - contentTop, contentHeightPx, toHeight)
-        else -> scale(y, touchHeight, toHeight)
+    /** Maps a touch y to a [toHeight]-high picture, as [mapX]. */
+    fun mapY(y: Int, toHeight: Int): Int {
+        val to = if (inset) contentHeightPx else toHeight
+        val inArea = when {
+            mode == TouchMode.PIXELS -> scale(y, contentHeightPx, to)
+            touchesIncludeMargins -> scale(scale(y, touchHeight, frameHeight) - contentTop, contentHeightPx, to)
+            else -> scale(y, touchHeight, to)
+        }
+        return if (inset) inArea - pictureTop else inArea
     }
 
     /** The button under the finger while it's down, drawn as pressed. */
