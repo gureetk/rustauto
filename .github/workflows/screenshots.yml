@@ -27,7 +27,10 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebug -PrustTargets=x86_64
       - name: Start an emulator
+        env:
+          ANDROID_AVD_HOME: /home/runner/avd
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -37,7 +40,10 @@ jobs:
           echo no | "$sdk/avdmanager" create avd -n shots -k "$image" -d pixel_6
           "$ANDROID_HOME/emulator/emulator" -avd shots -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > emulator.log 2>&1 &
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          timeout 600 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          if ! timeout 420 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'; then
+              echo "::error title=emulator::$(tail -n 40 emulator.log | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+              exit 1
+          fi
           sleep 30
       - name: Take the pictures
         run: |
