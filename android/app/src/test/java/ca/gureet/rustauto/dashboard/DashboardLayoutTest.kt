@@ -87,9 +87,9 @@ class DashboardLayoutTest {
         listOfNotNull(player.source, player.art, player.text, player.progress).forEach { assertInside(player.frame, it) }
         assertTrue(player.progress!!.bottom <= player.playPause.top)
         // The navigation card in the map's corner; the clear map under it.
-        assertEquals(PixelRect(96, 12, 280, 240), l.nav.bounds)
-        assertEquals(PixelRect(104, 20, 264, 108), l.nav.turnCard)
-        assertEquals(PixelRect(84, 264, 440, 216), l.clear)
+        assertEquals(PixelRect(96, 12, 280, 228), l.nav.bounds)
+        assertEquals(PixelRect(96, 12, 280, 112), l.nav.turnCard)
+        assertEquals(PixelRect(84, 252, 440, 228), l.clear)
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
     }
 
@@ -145,7 +145,7 @@ class DashboardLayoutTest {
         // The rail keeps every button, so split screen is one tap away.
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
         // A wide map gets the wider card, and the clear area beside it.
-        assertEquals(PixelRect(96, 12, 300, 240), l.nav.bounds)
+        assertEquals(PixelRect(96, 12, 300, 228), l.nav.bounds)
         assertEquals(PixelRect(408, 0, 392, 480), l.clear)
     }
 

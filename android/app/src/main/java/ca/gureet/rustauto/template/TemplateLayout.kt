@@ -64,7 +64,7 @@ sealed interface TemplateTarget {
  *   the map's top-left corner (the design's search card): the app's Search
  *   action as a search box, and its other actions as chips under it. While
  *   navigating, the strip's icons (Vela's volume) join the map buttons'
- *   pill, its End button goes in the turn card's ETA row ([ButtonRules.isEnd]), and any
+ *   pill, its End button goes on the trip card ([ButtonRules.isEnd]), and any
  *   titled actions are pills in the top-right corner. The map buttons are
  *   one vertical pill in the bottom-right corner, the app's re-centre
  *   nearest the corner.

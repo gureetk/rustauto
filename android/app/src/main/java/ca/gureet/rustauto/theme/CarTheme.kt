@@ -11,7 +11,8 @@ enum class ThemeChoice {
 /**
  * The car screen's colours, from the "Native Material 3" design: neutral
  * near-black or off-white widgets over the full-bleed map, with the accent
- * only on the turn card, the Home and Work chips, Play/Pause and Reply.
+ * only on the Home and Work chips, Play/Pause and Reply, and the turn card in
+ * Vela's green (teal at night).
  * Music always sits on its dimmed album art, so its colours are the same day
  * and night.
  *
@@ -19,11 +20,11 @@ enum class ThemeChoice {
  */
 data class CarTheme(
     val night: Boolean,
-    /** Widget cards: the rail, the turn card's frame, the map buttons. */
+    /** Widget cards: the rail, the trip card, the map buttons. */
     val surface: Int,
     /** The 1 px edge around a widget card. */
     val outline: Int,
-    /** Rows, the search box, the ETA block, the active rail button, the Read button. */
+    /** Rows, the search box, the active rail button, the Read button. */
     val surfaceTonal: Int,
     val onSurface: Int,
     val onSurfaceVariant: Int,
@@ -33,8 +34,9 @@ data class CarTheme(
     /** Home and Work chips. */
     val accentChip: Int,
     val onAccentChip: Int,
-    /** The current maneuver block. */
+    /** The turn card and the darker "Then" tab under it, in the colours of Vela's own (`NavOverlays.kt`). */
     val turnCard: Int,
+    val turnCardThen: Int,
     val onTurnCard: Int,
     /** End navigation, unread badges. */
     val error: Int,
@@ -59,7 +61,8 @@ data class CarTheme(
             onAccent = 0xFF00363F.toInt(),
             accentChip = 0xFF00505E.toInt(),
             onAccentChip = 0xFFC2EFFB.toInt(),
-            turnCard = 0xFF00505E.toInt(),
+            turnCard = 0xFF015F61.toInt(),
+            turnCardThen = 0xFF005153.toInt(),
             onTurnCard = 0xFFFFFFFF.toInt(),
             error = 0xFFF2B8B5.toInt(),
             onError = 0xFF410002.toInt(),
@@ -78,13 +81,17 @@ data class CarTheme(
             onAccent = 0xFFFFFFFF.toInt(),
             accentChip = 0xFFB9EBF8.toInt(),
             onAccentChip = 0xFF001F27.toInt(),
-            turnCard = 0xFF00677A.toInt(),
+            turnCard = 0xFF00654F.toInt(),
+            turnCardThen = 0xFF005643.toInt(),
             onTurnCard = 0xFFFFFFFF.toInt(),
             error = 0xFFB3261E.toInt(),
             onError = 0xFFFFFFFF.toInt(),
             keyShadow = 0x40000000,
             pressed = 0x141A1A1C,
         )
+
+        /** Laid over the turn card behind the lanes, as on Vela's: black at 22%. */
+        const val LANES_SHADE = 0x38000000
 
         /** Music on its dimmed album art: white text, the night accent on Play/Pause. */
         const val MUSIC_BASE = 0xFF161618.toInt()

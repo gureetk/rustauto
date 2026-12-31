@@ -437,7 +437,8 @@ Background in
    - Idle: the search card in the map's top-left corner ("Search Vela Maps",
      then round chips for Vela's other buttons); tapping the box opens
      Vela's search. The map buttons are one pill in the top right.
-   - Navigating: the turn card with the turn block, "Then" row and ETA; the
+   - Navigating: the turn card (green by day, teal at night) with its "Then"
+     tab, and the trip card with End under it; the
      map buttons stay top right.
    - Music: on its blurred album art, in the split-screen card, the portrait
      strip (try Large, Standard and Compact) and the full-screen mini player.

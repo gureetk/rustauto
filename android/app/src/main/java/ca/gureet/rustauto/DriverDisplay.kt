@@ -200,7 +200,7 @@ class DriverDisplay(
         }
         val trip = if (options.tripPill) TripPill.of(mapApp.navigation) else null
         val layout = DriverMapLayout.of(geometry.content.width, geometry.content.height, covered, pill = trip != null)
-        pillPainter.show(trip, layout)
+        pillPainter.show(trip, layout, mapApp.night)
         appMap.show(DriverAppMap.Wanted(app, geometry, layout.map, mapApp.night))
     }
 

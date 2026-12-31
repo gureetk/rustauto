@@ -256,12 +256,12 @@ night themes that follow the car, and motion that's cheap to draw. See
 
 - [x] The car's night signal from its sensor channel (`NIGHT_DATA`).
 - [x] Day and night themes: neutral off-white and near-black widgets, the
-      accent only on the turn card, Play/Pause and Reply. A "Car screen
+      accent only on Play/Pause and Reply. A "Car screen
       theme" setting (Automatic, Light, Dark), and the car app told the same
       through its configuration so its map matches.
 - [x] Floating widgets 12 dp apart: a pill rail with the real apps' icons as
       circles, evenly spaced, and a round highlight; the navigation card as
-      one widget with the turn block, "Then" row and ETA block.
+      a turn card with a "Then" tab in Vela's colours, and a trip card.
 - [x] Music on its blurred, dimmed album art: the split-screen card, the
       portrait strips (80, 112 and 208 dp) and the mini player pill.
 - [x] The message banner as its own card above a smaller music card, and

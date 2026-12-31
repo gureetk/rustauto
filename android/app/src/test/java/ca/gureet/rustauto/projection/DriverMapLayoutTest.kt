@@ -43,10 +43,10 @@ class DriverMapLayoutTest {
     }
 
     @Test
-    fun thePillSaysWhatTheAppGave() {
+    fun thePillSaysWhatTheAppGaveAfterTheTurn() {
         fun text(eta: Eta?, turn: StepCard? = null) = TripPillPainter.parts(TripPill(turn, eta)).joinToString("") { it.first }
-        assertEquals("200 m · 9 min · 3.9 km · 07:43", text(Eta("9 min", "3.9 km", "07:43"), left))
-        assertEquals("200 m", text(null, left))
+        assertEquals("9 min · 3.9 km · 07:43", text(Eta("9 min", "3.9 km", "07:43"), left))
+        assertEquals("", text(null, left))
         assertEquals("9 min · 3.9 km · 07:43", text(Eta("9 min", "3.9 km", "07:43")))
         assertEquals("3.9 km", text(Eta(null, "3.9 km", " ")))
         assertEquals("", text(Eta(null, null, null)))

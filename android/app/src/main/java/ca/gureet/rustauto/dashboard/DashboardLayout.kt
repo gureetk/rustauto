@@ -67,7 +67,7 @@ enum class Control {
     /** The player's art and title (not its buttons): the media app full screen. */
     OPEN_PLAYER,
 
-    /** The turn card's X: the navigation app's End navigation button. */
+    /** The trip card's X: the navigation app's End navigation button. */
     END_NAVIGATION,
 }
 

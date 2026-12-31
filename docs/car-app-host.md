@@ -123,7 +123,7 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
   Any other template hides the cards.
 - `TurnCardPainter` draws the cards over the map, only when the content
   changes. `OverlayLayout` places them in dp scaled by the head unit's dpi.
-  Short screens drop the lane image, then the "Then" strip, then the ETA.
+  Short screens drop the lane image, then the "Then" tab, then the trip card.
   (Milestone 4 moved the cards into the dashboard; see below.)
 - Maneuver icons use the app's tint. An untinted icon that is dark and grey
   (a black arrow meant to be tinted) is drawn white so it shows on the dark
@@ -146,8 +146,9 @@ junction images, and other templates such as route previews and lists.
 The car screen becomes a dashboard: the map fills the screen, and widgets
 float over it: a rail on the driver's side, the navigation card in the map's
 corner, and a music player. The look is the "Native Material 3" design
-(round 5): neutral near-black or off-white cards, the accent only on the turn
-card, Play/Pause and Reply, and music on its blurred album art. Code:
+(round 5): neutral near-black or off-white cards, the accent only on
+Play/Pause and Reply, the turn card in Vela's green, and music on its
+blurred album art. Code:
 `dashboard/`, `theme/`, `media/`, `projection/Scene.kt`.
 
 - `DashboardLayout` computes everything in dp scaled by the head unit's dpi,
@@ -158,7 +159,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     player a card on the right a third of the screen wide, 240 to 300 dp.
     Full screen shows the map with a 400x72 dp mini player pill in a bottom
     corner. On the DHU's 800x480: rail (12, 12, 72x456), turn card
-    (96, 12, 280x240), player (524, 12, 264x456).
+    (96, 12, 280x228), player (524, 12, 264x456).
   - Portrait: a 72 dp pill rail along the bottom and the map above it. Split
     screen puts a music strip 12 dp above the rail: 208, 112 or 80 dp tall
     (the Large, Standard and Compact setting; Standard by default), drawn at
@@ -199,11 +200,20 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     cascade, presses, the phone's tab pill and its ringing pulse repaint,
     and only while they move. With the phone's animations off everything is
     a 100 ms fade.
-  - The navigation card is one widget card in the map's top-left corner:
-    the turn block (maneuver, distance, road) on the turn card colour, the
-    "Then" row, lanes and the ETA block, 4 dp apart. It's 280 dp wide (300
-    over a map 600 dp or wider) and shrinks to 85% when the map is narrower
-    than 400 dp.
+  - The navigation cards go in the map's top-left corner and follow Vela's
+    phone screen (`NavOverlays.kt` there). The turn card has a 72 dp arrow,
+    the distance, and the road in bigger type, in Vela's green by day and
+    teal at night, with the lanes on a darker strip along its foot. The
+    "Then" tab hangs off its lower left, a shade darker and as wide as its
+    text. 8 dp under them, the trip card has End, the time left in the
+    traffic's colour, and the distance and arrival. They're 280 dp wide
+    (300 over a map 600 dp or wider) and shrink to 85% when the map is
+    narrower than 400 dp. Every map app gets the same colours; the
+    template's own background colour isn't used.
+  - The road is the longest of the step's texts that fits on one line at
+    28 dp ("J St" for "Turn right onto J St", as the arrow says the rest),
+    except one that loses a number, such as an exit's (`StepText`). If none
+    fits, the text wraps at 20 dp.
   - The player and the navigation card grow with the screen: the UI scale is
     the square root of the screen's area in dp over 800x480 dp, between 1 and
     1.4. A 1920x720 screen at 240 dpi (1280x480 dp) gets 1.26. The rail and
@@ -228,7 +238,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - The biggest rectangle of map that nothing covers (`ClearArea`) goes to the
   app as its visible and stable area, whenever it changes. On the DHU at
   800x480 in split screen, with a turn card showing, that's
-  `Rect(84, 264, 524, 480)`; full screen with the player hidden and the card
+  `Rect(84, 252, 524, 480)`; full screen with the player hidden and the card
   showing, `Rect(408, 0, 800, 480)`.
 - Media: `MediaWatcher` follows the phone's active media session through
   `MediaSessionManager.getActiveSessions()`, which needs notification access
@@ -291,7 +301,8 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   which edges it draws its gauges over (`content_insets`, field 2 of the video
   config's `UiConfig`); the app is told to keep the vehicle inside them
   (`DriverMapLayout`). A setting that applies at once adds a pill with the next
-  turn, the time and distance left and the arrival (`TripPillPainter`, off).
+  turn, the time and distance left and the arrival (`TripPillPainter`, off). Its
+  turn is in the main screen's turn card colour.
   Some cars fade the edges under their gauges, or draw a turn strip of their
   own from turn data on the navigation channel. A further setting claims
   navigation: a navigation focus request, and while the map app has a route,
@@ -435,8 +446,8 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     titled when they all fit. The card is left out of the app's visible area
     like a place list. While navigating, the strip's icon buttons (Vela's
     volume) join the top of the map buttons' pill, its End button (a primary
-    icon on a coloured background, Vela's red X) is drawn as a red X at the
-    end of the turn card's ETA row and tapped there, and titled actions
+    icon on a coloured background, Vela's red X) is drawn as a ringed X at
+    the start of the trip card and tapped there, and titled actions
     (Vela's faster-route offer, Done) stay as pills in the top-right corner.
     The map action strip is one vertical pill of 56 dp buttons in the
     bottom-right corner, above any of rustauto's cards there: the app's

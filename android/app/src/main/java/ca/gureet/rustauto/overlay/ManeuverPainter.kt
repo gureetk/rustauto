@@ -68,7 +68,7 @@ class ManeuverPainter {
 
     /**
      * Draws [image] fitted and centred in [area], over [background]. A
-     * colourless image (an arrow meant to be tinted) is drawn in [onColor];
+     * plain grey image (an arrow meant to be tinted) is drawn in [onColor];
      * so is one whose tint wouldn't show on the background. Otherwise the
      * app's tint, or the image as it is. Returns false if it couldn't be drawn.
      */
@@ -88,14 +88,14 @@ class ManeuverPainter {
                 drawable.setBounds(0, 0, w, h)
                 drawable.draw(Canvas(bmp))
             }
-            Rendered(bmp, isColourless(bmp)).also { images[key] = it }
+            Rendered(bmp, isPlainGrey(bmp)).also { images[key] = it }
         } catch (e: RuntimeException) {
             Log.w(TAG, "couldn't draw the app's image", e)
             return false
         }
         val tint = when {
             image.tint != null -> onBackground(image.tint, background, onColor)
-            rendered.colourless -> onColor
+            rendered.plain -> onColor
             else -> null
         }
         imagePaint.colorFilter = tint?.let { PorterDuffColorFilter(it, PorterDuff.Mode.SRC_IN) }
@@ -106,7 +106,7 @@ class ManeuverPainter {
     /** Equal for the same loaded drawable at the same size. */
     private data class ImageKey(val drawable: Drawable, val width: Int, val height: Int)
 
-    private class Rendered(val bitmap: Bitmap, val colourless: Boolean)
+    private class Rendered(val bitmap: Bitmap, val plain: Boolean)
 
     /** Built-in arrows, for when the app's icon is missing or fails to load. */
     private fun drawGlyph(canvas: Canvas, glyph: ManeuverGlyph, area: RectF, color: Int) {
@@ -210,12 +210,18 @@ class ManeuverPainter {
             return if (abs(luminance(solid) - luminance(background)) < 0.35f) fallback else solid
         }
 
-        /** True for an image whose visible pixels are grey, like an untinted black or white icon. */
-        private fun isColourless(bitmap: Bitmap): Boolean {
+        /**
+         * True for an image whose visible pixels are one grey, like an untinted
+         * black or white icon. White beside a darker grey isn't: lane images
+         * light the lanes to take that way.
+         */
+        private fun isPlainGrey(bitmap: Bitmap): Boolean {
             val pixels = IntArray(bitmap.width * bitmap.height)
             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
             var count = 0
             var chroma = 0f
+            var light = 0
+            var dim = 0
             for (p in pixels) {
                 if (Color.alpha(p) < 128) continue
                 count++
@@ -223,9 +229,12 @@ class ManeuverPainter {
                 val g = Color.green(p)
                 val b = Color.blue(p)
                 chroma += (max(r, max(g, b)) - min(r, min(g, b))) / 255f
+                val luminance = luminance(p)
+                if (luminance > 0.85f) light++ else if (luminance in 0.3f..0.7f) dim++
             }
             if (count == 0) return false
-            return chroma / count < 0.15f
+            val twoTone = min(light, dim) > count * 0.05f
+            return chroma / count < 0.15f && !twoTone
         }
     }
 }

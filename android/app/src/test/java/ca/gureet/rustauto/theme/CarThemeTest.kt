@@ -33,8 +33,11 @@ class CarThemeTest {
         // Widgets are 97% opaque.
         assertEquals(0xF7, CarTheme.NIGHT.surface ushr 24)
         assertEquals(0xF7, CarTheme.DAY.surface ushr 24)
-        assertEquals(0xFF00505E.toInt(), CarTheme.NIGHT.turnCard)
-        assertEquals(0xFF00677A.toInt(), CarTheme.DAY.turnCard)
+        // Vela's own turn card and "Then" tab.
+        assertEquals(0xFF015F61.toInt(), CarTheme.NIGHT.turnCard)
+        assertEquals(0xFF005153.toInt(), CarTheme.NIGHT.turnCardThen)
+        assertEquals(0xFF00654F.toInt(), CarTheme.DAY.turnCard)
+        assertEquals(0xFF005643.toInt(), CarTheme.DAY.turnCardThen)
     }
 }
 

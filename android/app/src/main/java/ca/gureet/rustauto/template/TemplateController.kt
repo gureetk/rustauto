@@ -62,7 +62,7 @@ class TemplateController(
     /** The part of the map the screen's card covers, for the app's visible area. */
     val covered: PixelRect? get() = layout?.covered
 
-    /** The app's End navigation button, drawn in the turn card's ETA row instead of over the map. */
+    /** The app's End navigation button, drawn on the trip card instead of over the map. */
     val endAction: ScreenAction?
         get() = screen?.takeIf { it.kind == ScreenKind.MAP }?.actions?.firstOrNull { rules.isEnd(it) }
 
