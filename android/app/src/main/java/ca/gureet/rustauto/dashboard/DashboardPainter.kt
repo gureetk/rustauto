@@ -740,8 +740,8 @@ class DashboardPainter : CanvasLayer.Painter {
         /** The apps' round icons on the rail. */
         const val RAIL_APP_ICON_DP = 40f
 
-        /** The rail's corners, squarer than the turn card's: on a bar this narrow, larger ones read as a pill. */
-        const val RAIL_CORNER_DP = 20f
+        /** The rail's corners: round like the cards' beside it, but short of a pill's half circles (36). */
+        const val RAIL_CORNER_DP = 26f
 
         const val ART_PLACEHOLDER = 0x33FFFFFF
         const val PRESSED_ON_ACCENT = 0x24000000
