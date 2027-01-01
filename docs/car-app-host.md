@@ -155,12 +155,12 @@ blurred album art. Code:
   in pixels of the visible area. A screen narrower than 1.2 times its height
   counts as portrait, so a near-square area such as 800x760 does too.
   Widgets sit 12 dp from the screen's edges and from each other.
-  - Landscape: a 72 dp pill rail down the left. Split screen gives the
+  - Landscape: a 72 dp rail down the left, its corners 20 dp. Split screen gives the
     player a card on the right a third of the screen wide, 240 to 300 dp.
     Full screen shows the map with a 400x72 dp mini player pill in a bottom
     corner. On the DHU's 800x480: rail (12, 12, 72x456), turn card
     (96, 12, 280x228), player (524, 12, 264x456).
-  - Portrait: a 72 dp pill rail along the bottom and the map above it. Split
+  - Portrait: the same rail along the bottom and the map above it. Split
     screen puts a music strip 12 dp above the rail: 208, 112 or 80 dp tall
     (the Large, Standard and Compact setting; Standard by default), drawn at
     that size rather than the UI scale. Compact puts "Title · Artist" on one

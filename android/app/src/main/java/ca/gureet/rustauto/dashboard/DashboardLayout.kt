@@ -170,7 +170,7 @@ data class PlayerSlots(
  * origin at its top left). The map fills the whole screen and rustauto's
  * widgets float over it, 12 dp from the edges and from each other:
  *
- * - a pill-shaped rail on the driver's side with the clock and buttons, down
+ * - a rail on the driver's side with the clock and buttons, down
  *   the left of a landscape screen or along the bottom of a portrait (or
  *   near-square) one;
  * - the turn card in the top-left corner of the map, and the trip card (End,
@@ -200,7 +200,7 @@ data class DashboardLayout(
     val mode: DashboardMode,
     /** How much the player and navigation card grow on this screen: 1 to [MAX_UI_SCALE]. */
     val uiScale: Float,
-    /** The rail's pill. */
+    /** The rail's bar. */
     val rail: PixelRect,
     /** Where the clock goes, inside [rail]. */
     val clock: PixelRect,
@@ -291,7 +291,7 @@ data class DashboardLayout(
         const val RAIL_GAP_DP = 8f
         /** The least it shrinks to on a rail that's a little short for all its buttons. */
         const val RAIL_MIN_GAP_DP = 6f
-        /** From the pill's ends to the clock and the last button; (72 - 56) / 2, as on its sides. */
+        /** From the rail's ends to the clock and the last button; (72 - 56) / 2, as on its sides. */
         const val RAIL_PADDING_DP = 8f
         /** The clock with the phone's signal and battery under it. */
         const val CLOCK_DP = 60f
