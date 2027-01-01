@@ -24,8 +24,8 @@ import kotlin.math.roundToInt
  * Draws the navigation cards ([NavDisplay]) at the places [OverlayLayout]
  * gives, in the look of Vela's phone screen: the turn card in the theme's
  * turn card colour with the lanes on a darker strip along its foot, the
- * "Then" tab hanging off its lower left, and the trip card under them like
- * Vela's bottom bar. Part of the car screen's dashboard
+ * "Then" tab hanging off its lower left, and the trip card at the map's foot
+ * like Vela's bottom bar. Part of the car screen's dashboard
  * ([ca.gureet.rustauto.dashboard.DashboardPainter]), which calls it on the
  * compositor's GL thread.
  */

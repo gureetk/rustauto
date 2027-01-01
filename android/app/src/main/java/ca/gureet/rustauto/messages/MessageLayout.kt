@@ -75,7 +75,9 @@ data class BannerLayout(
  * - portrait split screen: the left of the music strip, with the music
  *   shrunk to its art, Play/Pause and Next on the right;
  * - full screen: beside the mini player, which shrinks the same way, in its
- *   corner; or that corner on its own when there's no mini player.
+ *   corner; or that corner on its own when there's no mini player. It
+ *   leaves the trip card in the map's bottom left corner uncovered: beside
+ *   it, or above it when that's too narrow.
  *
  * The map is never covered on a split screen.
  *
@@ -84,6 +86,8 @@ data class BannerLayout(
 object BannerPlacement {
     const val ROW_HEIGHT_DP = 80f
     const val ROW_WIDTH_DP = 400f
+    /** The narrowest row beside the trip card, before it goes above it. */
+    const val ROW_MIN_WIDTH_DP = 300f
     const val CARD_PAD_DP = 12f
     /** The countdown line along the card's top edge. */
     const val COUNTDOWN_DP = 4f
@@ -129,18 +133,31 @@ object BannerPlacement {
         // Full screen: the mini player's corner.
         val map = d.map
         val width = px(ROW_WIDTH_DP).coerceAtMost(map.width - 2 * margin).coerceAtLeast(1)
+        // Between [left] and [right] on [bottom], at the end the corner says, without covering the trip card.
+        fun banner(left: Int, right: Int, bottom: Int, height: Int, atRight: Boolean): PixelRect {
+            fun at(from: Int): PixelRect {
+                val w = width.coerceAtMost(right - from).coerceAtLeast(1)
+                return PixelRect(if (atRight) right - w else from, bottom - height, w, height)
+            }
+            val trip = d.nav.eta?.takeIf { it.right + margin > at(left).left && it.bottom > bottom - height && it.top < bottom } ?: return at(left)
+            val beside = at(trip.right + margin)
+            return if (beside.width >= px(ROW_MIN_WIDTH_DP)) beside else at(left).let { it.copy(top = trip.top - margin - height) }
+        }
         if (slots == null || !slots.mini) {
-            val height = px(ROW_HEIGHT_DP)
-            val left = if (corner == PlayerPosition.LEFT) map.left + margin else map.right - margin - width
-            return d to row(PixelRect(left, map.bottom - margin - height, width, height), unit, canReply)
+            val frame = banner(map.left + margin, map.right - margin, map.bottom - margin, px(ROW_HEIGHT_DP), atRight = corner != PlayerPosition.LEFT)
+            return d to row(frame, unit, canReply)
         }
         val mini = slots.frame
         val onLeft = mini.left < map.left + map.width / 2
         val music = compactPlayer(slots, mini, rightAligned = !onLeft, unit)
-        val room = if (onLeft) map.right - margin - (music.frame.right + margin) else music.frame.left - margin - (map.left + margin)
-        val bannerWidth = width.coerceAtMost(room).coerceAtLeast(1)
-        val left = if (onLeft) music.frame.right + margin else music.frame.left - margin - bannerWidth
-        return d.copy(player = music) to row(PixelRect(left, mini.top, bannerWidth, mini.height), unit, canReply)
+        val frame = banner(
+            left = if (onLeft) music.frame.right + margin else map.left + margin,
+            right = if (onLeft) map.right - margin else music.frame.left - margin,
+            bottom = mini.bottom,
+            height = mini.height,
+            atRight = !onLeft,
+        )
+        return d.copy(player = music) to row(frame, unit, canReply)
     }
 
     /**

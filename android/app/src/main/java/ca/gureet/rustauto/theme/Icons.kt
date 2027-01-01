@@ -71,6 +71,8 @@ enum class Glyph(data: String) : CarIcon {
             "M22 19H7.07L2.4 12l4.66-7H22v14z" +
             "M10.41 17L14 13.41 17.59 17 19 15.59 15.41 12 19 8.41 17.59 7 14 10.59 10.41 7 9 8.41 12.59 12 9 15.59z",
     ),
+    ADD("M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"),
+    REMOVE("M19 13H5v-2h14v2z"),
     PAN("M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2l-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"),
     /** Material's navigation arrow, for Go. */
     NAVIGATE("M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"),

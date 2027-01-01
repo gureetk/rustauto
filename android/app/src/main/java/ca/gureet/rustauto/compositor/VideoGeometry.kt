@@ -10,6 +10,10 @@ data class PixelRect(val left: Int, val top: Int, val width: Int, val height: In
         width > 0 && height > 0 &&
             x >= left - slop && x < right + slop && y >= top - slop && y < bottom + slop
 
+    /** Whether it and [other] share a pixel, or come within [gap] pixels of each other. */
+    fun overlaps(other: PixelRect, gap: Int = 0): Boolean =
+        left < other.right + gap && right > other.left - gap && top < other.bottom + gap && bottom > other.top - gap
+
     /** How far ([x], [y]) is from the centre, squared: for comparing only. */
     private fun distanceToCentre(x: Int, y: Int): Long {
         val dx = (x - (left + width / 2)).toLong()

@@ -166,7 +166,7 @@ class TestPatternScene(private val layers: LayerStack) : Scene {
 
 /**
  * The Milestone 4 dashboard: a car app's surface (Vela Maps' map) filling the
- * visible area, with rustauto's rail, music player and navigation card drawn
+ * visible area, with rustauto's rail, music player and navigation cards drawn
  * over it ([DashboardLayout]), and a status card over the map until the app
  * draws its first frame, and again if it stops. With no navigation app
  * installed the card stays, saying so, and everything else works.
@@ -235,6 +235,8 @@ class CarAppScene(
     private val templates = TemplateController(
         painter = templatePainter,
         perform = { tap -> bridge?.perform(tap) },
+        scrollMap = { sendToMap(listOf(it)) },
+        zoomMap = { zoomMap(it) },
         onScreenChanged = { relayout() },
         appName = app?.label,
         rules = ButtonRules.of(app?.component?.packageName),
@@ -698,6 +700,15 @@ class CarAppScene(
         }
     }
 
+    /**
+     * Zooms the app's map by [factor], as two fingers at the middle of its
+     * visible area would: the app keeps what it looks at there.
+     */
+    private fun zoomMap(factor: Float) {
+        val clear = mapClear ?: return
+        bridge?.sendMapGesture(MapGesture.Scale(clear.left + clear.width / 2f, clear.top + clear.height / 2f, factor))
+    }
+
     /** Every finger in [pointers] (id, x, y each), in visible-area pixels. */
     private fun fingers(pointers: IntArray, current: DashboardLayout): List<Finger> =
         (0 until pointers.size / 3).map { i ->
@@ -718,9 +729,9 @@ class CarAppScene(
         return dashboardCards(current).any { it.contains(x, y) }
     }
 
-    /** rustauto's own cards over the map: the navigation card and the mini player. */
+    /** rustauto's own cards over the map: the navigation cards and the mini player. */
     private fun dashboardCards(current: DashboardLayout): List<PixelRect> =
-        listOfNotNull(current.nav.bounds, current.player?.takeIf { it.mini && nowPlaying != null }?.frame)
+        current.nav.cards + listOfNotNull(current.player?.takeIf { it.mini && nowPlaying != null }?.frame)
 
     private fun perform(control: Control) {
         Log.i(TAG, "car screen tap: ${control.name.lowercase()}")
@@ -982,24 +993,14 @@ class CarAppScene(
             main.postDelayed(settlePanel, if (panel != null) Motion.ENTER_MS else Motion.EXIT_MS)
         }
         val covering = listOfNotNull(templates.covered, mapPanel)
-        val clear = if (covering.isEmpty()) {
-            base.clear
-        } else {
-            ClearArea.largest(base.map, ownCards + covering, base.px(DashboardLayout.MARGIN_DP).roundToInt())
-        }
-        // The cards stay put while navigating, so the stable area is the visible one, short of the
-        // map buttons' pill: the app puts its corner pieces (Vela's speed limit sign) in the stable
-        // area's bottom right, which would be under the pill.
-        val pill = templates.layout?.mapPill
         val margin = base.px(DashboardLayout.MARGIN_DP).roundToInt()
-        val stable = if (pill != null && pill.left - margin > clear.left && pill.left < clear.right) {
-            PixelRect(clear.left, clear.top, pill.left - margin - clear.left, clear.height)
-        } else {
-            clear
-        }
+        val uncovered = if (covering.isEmpty()) base.clear else ClearArea.largest(base.map, ownCards + covering, margin)
+        // The cards stay put while navigating, so the stable area is the visible one.
+        val clear = ClearArea.besidePill(uncovered, templates.layout?.mapPill, margin)
         val frame = mapFrame ?: return
-        bridge?.setAreas(visible = frame.onMap(clear), stable = frame.onMap(stable))
-        mapClear = frame.onMap(clear)
+        val onMap = frame.onMap(clear)
+        bridge?.setAreas(visible = onMap, stable = onMap)
+        mapClear = onMap
         shareMap()
         render()
     }

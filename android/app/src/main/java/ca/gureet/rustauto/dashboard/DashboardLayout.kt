@@ -173,14 +173,15 @@ data class PlayerSlots(
  * - a pill-shaped rail on the driver's side with the clock and buttons, down
  *   the left of a landscape screen or along the bottom of a portrait (or
  *   near-square) one;
- * - the navigation card in the top-left corner of the map;
+ * - the turn card in the top-left corner of the map, and the trip card (End,
+ *   the time left and the arrival) in its bottom-left one;
  * - the music player in split screen: a tall card on the right of a
  *   landscape screen, or a strip above the rail on a portrait one
  *   ([PortraitPlayerSize]);
  * - in full screen, a mini player in a bottom corner of the map.
  *
  * [map] is the part of the map between the rail and the split-screen player,
- * where the navigation card, the app's own cards and its map buttons go.
+ * where the navigation cards, the app's own cards and its map buttons go.
  * [clear] is the biggest rectangle of it that nothing covers. It goes to the
  * car app as its visible and stable area, so the vehicle and route stay in
  * view. Sizes are in dp scaled by the head unit's dpi. The player and the
@@ -413,25 +414,26 @@ data class DashboardLayout(
             val (clock, buttons) = railButtons(rail, portrait, voiceButton, restartButton, ::px)
 
             val mini = slots?.takeIf { it.mini }?.frame
-            // The card mustn't run into a mini player below it on the same side.
-            val navBottom = if (mini != null && mini.left < map.left + map.width / 2) {
-                mini.top - margin
-            } else {
-                map.bottom - margin
-            }
-            // A narrow map (split screen on a small screen) gets the compact card.
+            // A narrow map (split screen on a small screen) gets the compact cards.
             val compact = map.width < spx(OverlayLayout.COMPACT_BELOW_DP)
-            val nav = OverlayLayout.stack(
-                left = map.left + margin,
+            val navScale = scale * (if (compact) OverlayLayout.COMPACT_SCALE else 1f)
+            val navLeft = map.left + margin
+            // The trip card stands beside a mini player on the right, a little narrower if it has
+            // to be; without room for that, or with the player in its corner, it stands on it.
+            val besideMini = if (mini == null) map.width - 2 * margin else mini.left - margin - navLeft
+            val onMini = besideMini < (OverlayLayout.TRIP_MIN_WIDTH_DP * density * navScale).roundToInt().coerceAtMost(map.width - 2 * margin)
+            val nav = OverlayLayout.place(
+                left = navLeft,
                 top = map.top + margin,
                 maxWidth = (map.width - 2 * margin).coerceAtLeast(1),
-                maxBottom = navBottom,
+                maxBottom = if (mini != null && onMini) mini.top - margin else map.bottom - margin,
                 density = density,
                 parts = parts,
-                scale = scale * (if (compact) OverlayLayout.COMPACT_SCALE else 1f),
+                scale = navScale,
                 widthDp = if (map.width >= spx(NAV_WIDE_MAP_DP)) NAV_WIDE_WIDTH_DP else NAV_WIDTH_DP,
+                tripMaxWidth = (if (onMini) map.width - 2 * margin else besideMini).coerceAtLeast(1),
             )
-            val obstacles = listOfNotNull(nav.bounds, mini)
+            val obstacles = nav.cards + listOfNotNull(mini)
             val clear = ClearArea.largest(map, obstacles, margin)
 
             return DashboardLayout(
@@ -765,4 +767,18 @@ object ClearArea {
         // Everything covered (a tiny screen): fall back to the whole map rather than nothing.
         return best ?: area
     }
+
+    /**
+     * [clear] short of the map buttons' [pill] down its right side, with
+     * [gap] pixels between. The app centres the vehicle in its visible area
+     * and keeps its corner pieces (Vela's street name and speed limit sign)
+     * in its stable one: cutting both the same keeps the name under the
+     * vehicle, and the sign out from under the buttons.
+     */
+    fun besidePill(clear: PixelRect, pill: PixelRect?, gap: Int): PixelRect =
+        if (pill != null && pill.left - gap > clear.left && pill.left < clear.right) {
+            clear.copy(width = pill.left - gap - clear.left)
+        } else {
+            clear
+        }
 }

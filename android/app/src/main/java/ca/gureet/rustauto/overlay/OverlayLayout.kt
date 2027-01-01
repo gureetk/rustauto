@@ -21,10 +21,10 @@ data class OverlayParts(
 
 /**
  * Where the navigation cards go, in pixels of the car app's surface (origin
- * at its top left), stacked in the map's top corner the way Vela's phone
- * screen draws them: the turn card (the current maneuver, with the lane image
- * along its foot), the "Then" tab hanging off its lower left, and a gap below
- * them the trip card (End, time left, distance and arrival).
+ * at its top left), the way Vela's phone screen draws them. In the map's top
+ * left corner, the turn card (the current maneuver, with the lane image along
+ * its foot) and the "Then" tab hanging off its lower left. In the bottom left
+ * one, the trip card (End, time left, distance and arrival).
  *
  * Sizes are in dp scaled by the head unit's dpi. [scale] grows the cards on
  * wide or large screens and shrinks them a little when the map is narrow.
@@ -45,8 +45,8 @@ data class OverlayLayout(
     val eta: PixelRect?,
     /** Multiplies every size: the screen's UI scale, times [COMPACT_SCALE] for the compact cards. */
     val scale: Float = 1f,
-    /** Around them all, or null when nothing shows. */
-    val bounds: PixelRect? = null,
+    /** Around the turn card, its lanes and its tab, or null without them. */
+    val guide: PixelRect? = null,
     /** The app's End navigation button, a square at the start of [eta]. */
     val end: PixelRect? = null,
 ) {
@@ -56,8 +56,11 @@ data class OverlayLayout(
     /** The whole turn card: the maneuver and the lanes under it. */
     val card: PixelRect? get() = turnCard?.let { it.copy(height = it.height + (lanes?.height ?: 0)) }
 
+    /** What the cards cover, apart: the map between them stays in view. */
+    val cards: List<PixelRect> get() = listOfNotNull(guide, eta)
+
     companion object {
-        /** Between the turn card (or its tab) and the trip card. */
+        /** The least between the turn card (or its tab) and the trip card. */
         const val GAP_DP = 8f
         /** The cards' corners, and the "Then" tab's. */
         const val CORNER_DP = 24f
@@ -92,18 +95,22 @@ data class OverlayLayout(
         /** Card width at scale 1, unless the dashboard asks for another. */
         const val CARD_WIDTH_DP = 280f
 
+        /** The narrowest trip card that's still easy to read. */
+        const val TRIP_MIN_WIDTH_DP = 220f
+
         /** Size of the compact card, used when the map is narrower than [COMPACT_BELOW_DP]. */
         const val COMPACT_SCALE = 0.85f
         const val COMPACT_BELOW_DP = 400f
 
         /**
-         * Stacks [parts] with their top left at ([left], [top]), [widthDp]
-         * wide but at most [maxWidth] pixels, and ending above [maxBottom],
-         * with every size multiplied by [scale]. When there isn't room for
-         * everything, the lanes go first, then the "Then" tab, then the trip
-         * card. The maneuver always stays.
+         * Places [parts] along the left: the turn card with its top left at
+         * ([left], [top]), and the trip card standing on [maxBottom]. They're
+         * [widthDp] wide but at most [maxWidth] pixels ([tripMaxWidth] for
+         * the trip card), with every size multiplied by [scale]. When there
+         * isn't room for everything, the lanes go first, then the "Then" tab,
+         * then the trip card. The maneuver always stays.
          */
-        fun stack(
+        fun place(
             left: Int,
             top: Int,
             maxWidth: Int,
@@ -112,6 +119,7 @@ data class OverlayLayout(
             parts: OverlayParts,
             scale: Float = 1f,
             widthDp: Float = CARD_WIDTH_DP,
+            tripMaxWidth: Int = maxWidth,
         ): OverlayLayout {
             if (!parts.any) return OverlayLayout(density, null, null, null, null, scale)
             fun px(dp: Float): Int = (dp * density * scale).roundToInt()
@@ -125,28 +133,29 @@ data class OverlayLayout(
             var showNext = parts.guidance && parts.next
             var showLanes = parts.guidance && parts.lanes
             var showEta = parts.eta
-            fun bottom(): Int {
-                var y = top
-                if (parts.guidance) y += turnHeight
-                if (showLanes) y += lanesHeight
-                if (showNext) y += nextHeight
-                if (showEta) y += etaHeight + (if (parts.guidance) gap else 0)
-                return y
+            /** How tall the turn card is with what's left of its lanes and tab. */
+            fun guideHeight(): Int = when {
+                !parts.guidance -> 0
+                else -> turnHeight + (if (showLanes) lanesHeight else 0) + (if (showNext) nextHeight else 0)
             }
-            if (bottom() > maxBottom) showLanes = false
-            if (bottom() > maxBottom) showNext = false
-            if (bottom() > maxBottom && parts.guidance) showEta = false
+            fun tooTall(): Boolean = top + guideHeight() + (if (showEta) gap + etaHeight else 0) > maxBottom
+            if (tooTall()) showLanes = false
+            if (tooTall()) showNext = false
+            if (tooTall() && parts.guidance) showEta = false
 
             var y = top
             fun next(height: Int): PixelRect = PixelRect(left, y, width, height).also { y = it.bottom }
             val turnCard = if (parts.guidance) next(turnHeight) else null
             val lanes = if (showLanes) next(lanesHeight) else null
             val nextStrip = if (showNext) next(nextHeight) else null
-            if (turnCard != null) y += gap
-            val eta = if (showEta) next(etaHeight) else null
-            val bounds = PixelRect(left, top, width, bottom() - top)
+            val guide = turnCard?.copy(height = guideHeight())
+            val eta = if (showEta) {
+                PixelRect(left, (maxBottom - etaHeight).coerceAtLeast(top), width.coerceAtMost(tripMaxWidth).coerceAtLeast(1), etaHeight)
+            } else {
+                null
+            }
             val end = eta?.takeIf { parts.end }?.let { PixelRect(it.left, it.top, it.height, it.height) }
-            return OverlayLayout(density, turnCard, nextStrip, lanes, eta, scale, bounds, end)
+            return OverlayLayout(density, turnCard, nextStrip, lanes, eta, scale, guide, end)
         }
     }
 }

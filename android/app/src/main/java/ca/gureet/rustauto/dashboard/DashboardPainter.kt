@@ -104,7 +104,7 @@ data class DashboardFrame(
 /**
  * Paints the dashboard's widgets over the car app's map: the rail pill with
  * the clock and buttons, the music player (card, strip or mini player) on
- * its blurred album art, and the navigation card. Everything else stays
+ * its blurred album art, and the navigation cards. Everything else stays
  * transparent, so the map shows through. While a media app is full screen
  * (Milestone 7), only the rail. With full screen apps the rail moves to the
  * screen's edge and back as the app comes and goes, and the other widgets fade.
@@ -231,7 +231,8 @@ class DashboardPainter : CanvasLayer.Painter {
         val widgets = if (covered) 0f else (1f - docked / WIDGETS_GONE_AT).coerceIn(0f, 1f)
         if (widgets > 0f) {
             f.navigation?.let {
-                faded(canvas, layout.nav.bounds, widgets, layout) { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
+                // The turn card and the trip card are at opposite ends of the map.
+                faded(canvas, layout.map, widgets, layout) { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
             }
             player(f, layout.player, now)?.let { slots ->
                 if (!slots.mini || f.media != null) faded(canvas, slots.frame, widgets, layout) { drawPlayer(canvas, f, slots) }
