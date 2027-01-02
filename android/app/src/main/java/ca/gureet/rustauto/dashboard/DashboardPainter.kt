@@ -102,9 +102,9 @@ data class DashboardFrame(
 )
 
 /**
- * Paints the dashboard's widgets over the car app's map: the rail pill with
+ * Paints the dashboard's widgets over the car app's map: the rail with
  * the clock and buttons, the music player (card, strip or mini player) on
- * its blurred album art, and the navigation card. Everything else stays
+ * its blurred album art, and the navigation cards. Everything else stays
  * transparent, so the map shows through. While a media app is full screen
  * (Milestone 7), only the rail. With full screen apps the rail moves to the
  * screen's edge and back as the app comes and goes, and the other widgets fade.
@@ -231,7 +231,8 @@ class DashboardPainter : CanvasLayer.Painter {
         val widgets = if (covered) 0f else (1f - docked / WIDGETS_GONE_AT).coerceIn(0f, 1f)
         if (widgets > 0f) {
             f.navigation?.let {
-                faded(canvas, layout.nav.bounds, widgets, layout) { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
+                // The turn card and the trip card are at opposite ends of the map.
+                faded(canvas, layout.map, widgets, layout) { turnCards.draw(canvas, it, layout.nav, f.theme, f.turnCardOpacity) }
             }
             player(f, layout.player, now)?.let { slots ->
                 if (!slots.mini || f.media != null) faded(canvas, slots.frame, widgets, layout) { drawPlayer(canvas, f, slots) }
@@ -251,18 +252,18 @@ class DashboardPainter : CanvasLayer.Painter {
     }
 
     /**
-     * The rail: a pill with the clock, then the navigation app, the music
+     * The rail: a bar with the clock, then the navigation app, the music
      * app and the messaging app as round icons, and the split/full toggle and
      * exit at the far end. The lit button gets a round tonal highlight. As it
-     * docks ([docked], 0 to 1) it loses its round ends, shadow and edge.
+     * docks ([docked], 0 to 1) it loses its round corners, shadow and edge.
      */
     private fun drawRail(canvas: Canvas, f: DashboardFrame, docked: Float) {
         val layout = f.layout
         val theme = f.theme
-        val pill = layout.rail.toRectF()
-        val radius = min(pill.width(), pill.height()) / 2f * (1f - docked)
+        val bar = layout.rail.toRectF()
+        val radius = layout.px(RAIL_CORNER_DP).coerceAtMost(min(bar.width(), bar.height()) / 2f) * (1f - docked)
         val card = if (docked > 0f) theme.docking(docked) else theme
-        cards.draw(canvas, pill, radius, card, layout.px(1f))
+        cards.draw(canvas, bar, radius, card, layout.px(1f))
 
         text.typeface = semibold
         text.textSize = layout.px(19f)
@@ -738,6 +739,9 @@ class DashboardPainter : CanvasLayer.Painter {
         const val FRAME_MS = 17L
         /** The apps' round icons on the rail. */
         const val RAIL_APP_ICON_DP = 40f
+
+        /** The rail's corners: round like the cards' beside it, but short of a pill's half circles (36). */
+        const val RAIL_CORNER_DP = 26f
 
         const val ART_PLACEHOLDER = 0x33FFFFFF
         const val PRESSED_ON_ACCENT = 0x24000000

@@ -88,11 +88,28 @@ data class ScreenAction(
         ActionKind.BACK -> "back"
         ActionKind.APP_ICON -> "app icon"
         ActionKind.PAN -> "pan"
+        ActionKind.ZOOM_IN -> "zoom in"
+        ActionKind.ZOOM_OUT -> "zoom out"
+        ActionKind.MOVE -> "move the map"
         ActionKind.CUSTOM -> "button $handle"
     }
 }
 
-enum class ActionKind { CUSTOM, BACK, APP_ICON, PAN }
+enum class ActionKind {
+    CUSTOM,
+    BACK,
+    APP_ICON,
+
+    /** The app's own pan button, for a host without touch. Not drawn. */
+    PAN,
+
+    // rustauto's own map buttons, in the app's pill ([ButtonRules]).
+    ZOOM_IN,
+    ZOOM_OUT,
+
+    /** Shows and hides the arrows that move the map ([PanPad]). */
+    MOVE,
+}
 
 data class ScreenList(
     val rows: List<ScreenRow>,

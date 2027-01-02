@@ -161,6 +161,20 @@ class MessageLayoutTest {
     }
 
     @Test
+    fun fullScreenBannerNeverCoversTheTripCard() {
+        for ((w, h) in listOf(800 to 480, 1280 to 480, 1280 to 720, 800 to 760, 720 to 1080)) {
+            for (position in listOf(PlayerPosition.RIGHT, PlayerPosition.LEFT)) for (music in listOf(true, false)) {
+                val d = dashboard(width = w, height = h, mode = DashboardMode.FULL, player = position, hasMedia = music)
+                val (_, banner) = BannerPlacement.place(d, position)
+                val trip = d.nav.eta!!
+                assertFalse("${w}x$h $position: $banner over $trip", overlaps(banner.frame, trip))
+                assertInside(d.map, banner.frame)
+                assertBannerParts(banner)
+            }
+        }
+    }
+
+    @Test
     fun fullScreenBannerWithoutMusicGoesInTheCorner() {
         val right = BannerPlacement.place(dashboard(mode = DashboardMode.FULL, hasMedia = false), PlayerPosition.RIGHT)
         val left = BannerPlacement.place(dashboard(mode = DashboardMode.FULL, hasMedia = false), PlayerPosition.LEFT)
@@ -169,8 +183,9 @@ class MessageLayoutTest {
         assertInside(map, right.second.frame)
         assertInside(map, left.second.frame)
         assertEquals(map.right - 12, right.second.frame.right)
-        assertEquals(map.left + 12, left.second.frame.left)
         assertEquals(map.bottom - 12, right.second.frame.bottom)
+        // Beside the trip card, which has the left one.
+        assertEquals(left.first.nav.eta!!.right + 12, left.second.frame.left)
         assertBannerParts(right.second)
     }
 

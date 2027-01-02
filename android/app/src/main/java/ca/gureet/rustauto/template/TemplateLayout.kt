@@ -22,6 +22,8 @@ data class TemplateState(
     val numbers: Boolean = false,
     /** The row the driver picked in a selectable list, until the app confirms it. */
     val selected: Int? = null,
+    /** The arrows that move the map are out. */
+    val panPad: Boolean = false,
 )
 
 /** A button drawn at [rect]; [showTitle] is false when only its icon fits. */
@@ -29,6 +31,11 @@ data class ButtonSlot(val action: ScreenAction, val rect: PixelRect, val showTit
 
 /** A list row drawn at [rect], in screen pixels after scrolling; [tappable] when a tap does something. */
 data class RowSlot(val row: ScreenRow, val rect: PixelRect, val tappable: Boolean)
+
+/** The arrows that move the map, in a cross on a card of their own beside the map buttons. */
+data class PanPad(val rect: PixelRect, val arrows: List<PanArrow>)
+
+data class PanArrow(val direction: PanDirection, val rect: PixelRect)
 
 data class HeaderSlots(
     val rect: PixelRect,
@@ -47,6 +54,9 @@ sealed interface TemplateTarget {
     data object SearchBox : TemplateTarget
 
     data class KeyTarget(val key: Key) : TemplateTarget
+
+    /** An arrow of the [PanPad]. It works while it's held, not when it's tapped. */
+    data class Pan(val direction: PanDirection) : TemplateTarget
 
     /** A card or panel with nothing tappable under the finger: the touch isn't for the map. */
     data object Surface : TemplateTarget
@@ -67,7 +77,9 @@ sealed interface TemplateTarget {
  *   pill, its End button goes on the trip card ([ButtonRules.isEnd]), and any
  *   titled actions are pills in the top-right corner. The map buttons are
  *   one vertical pill in the bottom-right corner, the app's re-centre
- *   nearest the corner.
+ *   nearest the corner. rustauto adds zoom in and out where the app has none
+ *   ([ButtonRules.lacksZoom]), and a button for the arrows that move the map
+ *   ([PanPad]), for car screens that can't pinch.
  * - [ScreenKind.MAP_WITH_CARD]: a card on the left of the map with the app's
  *   header, its list and its buttons (a place list, a route preview), and
  *   the strip and map buttons beside it on the right. The card is reported
@@ -110,6 +122,8 @@ data class TemplateLayout(
     val searchHint: String? = null,
     /** The pill card holding the map buttons. */
     val mapPill: PixelRect? = null,
+    /** The arrows that move the map, while they're out. */
+    val panPad: PanPad? = null,
     /** The pill card holding the strip's icons when they're stacked down the right side. */
     val stripPill: PixelRect? = null,
     val header: HeaderSlots?,
@@ -157,6 +171,11 @@ data class TemplateLayout(
                 return if (slot.tappable) TemplateTarget.Row(slot.row) else TemplateTarget.Surface
             }
         }
+        panPad?.let { pad ->
+            if (pad.rect.contains(x, y)) {
+                return PixelRect.nearest(pad.arrows, x, y, slop) { it.rect }?.let { TemplateTarget.Pan(it.direction) } ?: TemplateTarget.Surface
+            }
+        }
         for (surface in listOfNotNull(panel, card, actionCard, mapPill, stripPill)) {
             if (surface.contains(x, y)) return TemplateTarget.Surface
         }
@@ -183,12 +202,18 @@ data class TemplateLayout(
         const val TOUCH_SLOP_DP = 8f
 
         const val MAP_BUTTON_DP = 56f
+
+        /** The least a map button shrinks to, without the UI scale, before one of them goes. */
+        const val MAP_BUTTON_MIN_DP = 48f
         const val STRIP_GAP_DP = 8f
         const val PILL_PADDING_DP = 16f
         const val PILL_ICON_DP = 24f
         const val PILL_ICON_GAP_DP = 8f
         const val PILL_TEXT_DP = 18f
         const val PILL_MAX_DP = 220f
+
+        private val ZOOM = listOf(ScreenAction(ActionKind.ZOOM_IN), ScreenAction(ActionKind.ZOOM_OUT))
+        private val MOVE = ScreenAction(ActionKind.MOVE)
 
         /** Android Auto shows at most four actions in a strip. */
         const val MAX_STRIP_ACTIONS = 4
@@ -291,7 +316,8 @@ data class TemplateLayout(
          * turn card, the mini player), which the strips and the card keep
          * clear of. [toast] is the app's toast text, if one is showing.
          * [appName] goes in the search card's box ("Search Vela Maps").
-         * [rules] say which of the app's buttons are Search and End.
+         * [rules] say which of the app's buttons are Search and End, and
+         * which map buttons it lacks.
          */
         fun compute(
             screen: CarScreen,
@@ -331,7 +357,7 @@ data class TemplateLayout(
         val state: TemplateState,
         val measure: TextMeasure,
         val appName: String?,
-        /** The turn card draws the app's End button ([ButtonRules.isEnd]), so it's left out here. */
+        /** The trip card draws the app's End button ([ButtonRules.isEnd]), so it's left out here. */
         val endInCard: Boolean,
         val rules: ButtonRules,
     ) {
@@ -341,6 +367,7 @@ data class TemplateLayout(
         var searchAction: ButtonSlot? = null
         var searchHint: String? = null
         var mapPill: PixelRect? = null
+        var panPad: PanPad? = null
         var stripPill: PixelRect? = null
         var header: HeaderSlots? = null
         var searchBox: PixelRect? = null
@@ -375,6 +402,7 @@ data class TemplateLayout(
             searchAction = searchAction,
             searchHint = searchHint,
             mapPill = mapPill,
+            panPad = panPad,
             stripPill = stripPill,
             header = header,
             searchBox = searchBox,
@@ -493,7 +521,8 @@ data class TemplateLayout(
         fun map() {
             val band = PixelRect(area.left, area.top, area.width, margin + button + margin)
             val inBand = obstacles.filter { it.top < band.bottom && it.bottom > band.top }
-            if (inBand.isEmpty() && searchCard()) {
+            // With the trip card's End showing it's a drive, even before the first turn.
+            if (inBand.isEmpty() && !endInCard && searchCard()) {
                 mapButtons(area.top + margin)
                 return
             }
@@ -697,16 +726,17 @@ data class TemplateLayout(
 
         /**
          * The map buttons, one pill in the map's bottom-right corner (above
-         * any of rustauto's cards there), no higher than [top]: the app's
-         * first map button (recentre) at the bottom, nearest the corner, and
-         * the rest above it in order (zoom in, then out), under [extra] (the
-         * strip's icons while navigating). The top ones go first when they
-         * don't all fit.
+         * any of rustauto's cards there), no higher than [top]. From the
+         * top: [extra] (the strip's icons while navigating), rustauto's zoom
+         * in and out if the app has none, the app's own after its first, the
+         * button for the arrows ([PanPad]), and the app's first (recentre)
+         * nearest the corner. When they don't all fit they get a little
+         * shorter, and then some go ([leastNeeded]).
          */
         fun mapButtons(top: Int, extra: List<ScreenAction> = emptyList()) {
             val mapActions = screen.mapActions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
-            val stack = extra + mapActions.drop(1) + mapActions.take(1)
-            if (stack.isEmpty()) return
+            val onMap = screen.kind == ScreenKind.MAP
+            val zoom = if (onMap && rules.lacksZoom(screen.mapActions)) ZOOM else emptyList()
             val right = area.right - margin
             val column = PixelRect(right - button, area.top, button, area.height)
             var bottom = area.bottom - margin
@@ -716,15 +746,63 @@ data class TemplateLayout(
                 if (o.left >= column.right || o.right <= column.left) continue
                 if (o.top > middle) bottom = min(bottom, o.top - margin) else ceiling = max(ceiling, o.bottom + margin)
             }
-            val count = ((bottom - ceiling) / button).coerceIn(0, stack.size)
-            if (count == 0) return
-            val shown = stack.takeLast(count)
-            val pillTop = bottom - count * button
-            mapPill = PixelRect(column.left, pillTop, button, count * button)
-            var y = pillTop
-            mapStrip = shown.map { action ->
-                ButtonSlot(action, PixelRect(column.left, y, button, button), showTitle = false).also { y += button }
+            val pad = if (onMap && rules.canMove && mapActions.isNotEmpty()) placePad(column.left - margin, bottom) else null
+            val move = if (pad != null) listOf(MOVE) else emptyList()
+            val stack = (extra + zoom + mapActions.drop(1) + move + mapActions.take(1)).toMutableList()
+
+            val room = bottom - ceiling
+            val least = (MAP_BUTTON_MIN_DP * density).roundToInt().coerceIn(1, button)
+            for (group in leastNeeded(extra, zoom, mapActions, move)) {
+                if (stack.size * least <= room) break
+                stack.removeAll(group)
             }
+            if (stack.isEmpty()) return
+            val each = min(button, room / stack.size)
+            val pillTop = bottom - stack.size * each
+            mapPill = PixelRect(column.left, pillTop, button, stack.size * each)
+            mapStrip = stack.mapIndexed { i, action ->
+                ButtonSlot(action, PixelRect(column.left, pillTop + i * each, button, each), showTitle = false)
+            }
+            if (state.panPad && MOVE in stack) panPad = pad
+        }
+
+        /**
+         * The map buttons in the order they go when there's no room for them
+         * all: the arrows first, as a finger can drag the map, then the app's
+         * from the top, then rustauto's zoom, both at once. Recentre is the
+         * last but for End, which has nowhere else to be.
+         */
+        fun leastNeeded(
+            extra: List<ScreenAction>,
+            zoom: List<ScreenAction>,
+            mapActions: List<ScreenAction>,
+            move: List<ScreenAction>,
+        ): List<List<ScreenAction>> {
+            val end = extra.filter { rules.isEnd(it) }
+            val apps = (extra - end.toSet() + mapActions.drop(1)).map { listOf(it) }
+            return listOf(move) + apps + listOf(zoom, mapActions.take(1), end)
+        }
+
+        /**
+         * The arrows' card, its bottom right corner at ([right], [bottom])
+         * or above a card of rustauto's in the way; null where there's no
+         * room for it.
+         */
+        fun placePad(right: Int, bottom: Int): PanPad? {
+            val taken = obstacles + strip.map { it.rect }
+            val least = (MAP_BUTTON_MIN_DP * density).roundToInt().coerceIn(1, button)
+            for (size in listOf(button, least)) {
+                val side = 3 * size
+                var rect = PixelRect(right - side, bottom - side, side, side)
+                taken.filter { it.top > area.top + area.height / 2 && it.overlaps(rect, margin) }.minOfOrNull { it.top }
+                    ?.let { rect = rect.copy(top = it - margin - side) }
+                if (rect.left < area.left + margin || rect.top < area.top + margin || taken.any { it.overlaps(rect) }) continue
+                return PanPad(
+                    rect,
+                    PanDirection.entries.map { PanArrow(it, PixelRect(rect.left + (1 + it.dx) * size, rect.top + (1 + it.dy) * size, size, size)) },
+                )
+            }
+            return null
         }
 
         /** A round button for an icon, or a pill for a title (with its icon, if any). */
@@ -752,7 +830,10 @@ data class TemplateLayout(
             val textWidth = measure.width(text, px(TOAST_TEXT_DP).toFloat()).roundToInt()
             val width = (textWidth + 2 * px(TOAST_PADDING_DP)).coerceAtMost(area.width - 2 * margin).coerceAtLeast(1)
             val bottom = (keyboard?.top ?: buttons.minOfOrNull { it.rect.top } ?: area.bottom) - px(TOAST_LIFT_DP)
-            return PixelRect(area.left + (area.width - width) / 2, (bottom - height).coerceAtLeast(area.top), width, height)
+            val toast = PixelRect(area.left + (area.width - width) / 2, (bottom - height).coerceAtLeast(area.top), width, height)
+            // rustauto's cards are drawn over it, so it goes above the ones along the bottom.
+            val under = obstacles.filter { it.top > area.top + area.height / 2 && it.overlaps(toast) }.minOfOrNull { it.top } ?: return toast
+            return toast.copy(top = (under - margin - height).coerceAtLeast(area.top))
         }
     }
 }

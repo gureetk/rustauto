@@ -96,12 +96,27 @@ class TemplateLayoutTest {
         mapActions = listOf(custom(12), custom(13)),
     )
 
-    /** The turn card in the map's top-left corner. */
-    private val turnCard = PixelRect(88, 12, 300, 232)
+    /** The same in newer versions: End is a plain icon too, and every icon says by its name what it is. */
+    private fun driving(vararg extra: ScreenAction) = navigating().copy(
+        actions = extra.toList() + listOf(named(10, "ic_car_unmute"), named(11, "ic_car_close")),
+        mapActions = listOf(named(12, "ic_car_recenter"), named(13, "ic_car_overview")),
+    )
+
+    private fun named(handle: Int, name: String) =
+        ScreenAction(ActionKind.CUSTOM, handle, icon = AppImage(ColorDrawable(), null, name))
+
+    /** The turn card and its tab in the map's top-left corner, and the trip card in its bottom-left one. */
+    private val turnCard = PixelRect(88, 12, 300, 152)
+    private val tripCard = PixelRect(88, 400, 300, 68)
+    private val navCards = listOf(turnCard, tripCard)
+
+    /** What's in the map pill, top to bottom: the app's buttons by their handles, rustauto's by their kinds. */
+    private fun pillOf(l: TemplateLayout): List<Any> =
+        l.mapStrip.map { if (it.action.kind == ActionKind.CUSTOM) it.action.handle else it.action.kind }
 
     @Test
     fun mapButtonsAreOnePillInTheBottomRightWithRecentreAtTheBottom() {
-        val l = layout(landing)
+        val l = layout(landing, rules = ButtonRules.NONE)
         val pill = assertNotNullAndGet(l.mapPill)
         assertEquals(PixelRect(fullMap.right - 12 - 56, 480 - 12 - 3 * 56, 56, 3 * 56), pill)
         // Zoom in, zoom out, then the app's first button (re-centre) nearest the corner, touching.
@@ -114,29 +129,115 @@ class TemplateLayoutTest {
     fun mapButtonsSitAboveACardUnderThemAndDropFromTheTop() {
         val below = PixelRect(600, 330, 190, 72)
         assertEquals(330 - 12, layout(landing, obstacles = listOf(below)).mapPill?.bottom)
-        // With a card above too, 318 - 212 = 106 px: room for re-centre alone.
-        val above = PixelRect(600, 0, 190, 200)
+        // With a card above too, 318 - 222 = 96 px: re-centre and the one over it, a little shorter.
+        val two = layout(landing, obstacles = listOf(PixelRect(600, 0, 190, 210), below))
+        assertEquals(listOf(6, 4), two.mapStrip.map { it.action.handle })
+        assertTrue(two.mapStrip.all { it.rect.height == 48 && it.rect.width == 56 })
+        // A pixel less, and there's room for re-centre alone.
+        val above = PixelRect(600, 0, 190, 211)
         val l = layout(landing, obstacles = listOf(above, below))
         assertEquals(listOf(4), l.mapStrip.map { it.action.handle })
         assertEquals(PixelRect(fullMap.right - 12 - 56, 318 - 56, 56, 56), l.mapPill)
     }
 
     @Test
-    fun whileNavigatingVolumeJoinsTheMapButtonsAndEndGoesToTheTurnCard() {
-        val l = layout(navigating(), obstacles = listOf(turnCard), endInCard = true)
+    fun whileNavigatingVolumeJoinsTheMapButtonsAndEndGoesToTheTripCard() {
+        val l = layout(navigating(), obstacles = navCards, endInCard = true, rules = ButtonRules.of(CarApps.VELA_TEST_PACKAGE))
         assertTrue(l.strip.isEmpty())
         assertNull(l.stripPill)
-        // Volume on top, then overview, then re-centre in the corner.
-        assertEquals(listOf(10, 13, 12), l.mapStrip.map { it.action.handle })
-        assertEquals(PixelRect(fullMap.right - 12 - 56, 480 - 12 - 3 * 56, 56, 3 * 56), l.mapPill)
+        // Volume on top, then overview, the arrows' button, and re-centre in the corner. Nothing says
+        // whether these unnamed buttons zoom, so rustauto adds no zoom of its own.
+        assertEquals(listOf(10, 13, ActionKind.MOVE, 12), pillOf(l))
+        assertEquals(PixelRect(fullMap.right - 12 - 56, 480 - 12 - 4 * 56, 56, 4 * 56), l.mapPill)
     }
 
     @Test
-    fun whileNavigatingEndStaysOnTheMapWithoutTheTurnCardsEtaAndTitlesStayInTheCorner() {
+    fun aDriveWithoutZoomButtonsGetsRustautosOwn() {
+        val l = layout(driving(), obstacles = navCards, endInCard = true)
+        assertEquals(listOf(10, ActionKind.ZOOM_IN, ActionKind.ZOOM_OUT, 13, ActionKind.MOVE, 12), pillOf(l))
+        assertEquals(PixelRect(fullMap.right - 12 - 56, 480 - 12 - 6 * 56, 56, 6 * 56), l.mapPill)
+        assertTrue(l.strip.isEmpty())
+        // The app's own zoom is enough where it has one.
+        val own = driving().copy(mapActions = listOf(named(4, "ic_car_recenter"), named(5, "ic_car_zoom_in"), named(6, "ic_car_zoom_out")))
+        assertEquals(listOf(10, 5, 6, ActionKind.MOVE, 4), pillOf(layout(own, obstacles = navCards, endInCard = true)))
+        // An app rustauto doesn't know keeps to its own buttons.
+        val unknown = layout(driving(), obstacles = navCards, rules = ButtonRules.NONE)
+        assertEquals(listOf(10, 11, 13, 12), pillOf(unknown))
+    }
+
+    @Test
+    fun aShortMapShrinksItsButtonsAndThenDropsTheLeastNeeded() {
+        fun pill(height: Int, end: Boolean = true) =
+            layout(driving(), area = PixelRect(76, 0, 724, height), obstacles = listOf(turnCard), endInCard = end)
+        // Six at 48 dp need 288 dp, and 12 dp above and below.
+        val six = pill(312)
+        assertEquals(6, six.mapStrip.size)
+        assertTrue(six.mapStrip.all { it.rect.height == 48 && it.rect.width == 56 })
+        // The arrows go first: a finger can drag the map. Then volume, then overview, then the zoom, both at once.
+        assertEquals(listOf(10, ActionKind.ZOOM_IN, ActionKind.ZOOM_OUT, 13, 12), pillOf(pill(311)))
+        assertEquals(listOf(ActionKind.ZOOM_IN, ActionKind.ZOOM_OUT, 13, 12), pillOf(pill(24 + 4 * 48)))
+        assertEquals(listOf(ActionKind.ZOOM_IN, ActionKind.ZOOM_OUT, 12), pillOf(pill(24 + 3 * 48)))
+        assertEquals(listOf(12), pillOf(pill(24 + 2 * 48)))
+        // End is the last to go when there's no trip card for it.
+        assertEquals(listOf(11, ActionKind.ZOOM_IN, ActionKind.ZOOM_OUT, 12), pillOf(pill(24 + 4 * 48, end = false)))
+        assertEquals(listOf(11), pillOf(pill(24 + 48, end = false)))
+    }
+
+    @Test
+    fun theArrowsComeOutBesideTheMapButtonsAndMoveTheMap() {
+        val hidden = layout(driving(), obstacles = navCards, endInCard = true)
+        assertNull(hidden.panPad)
+        val l = layout(driving(), obstacles = navCards, endInCard = true, state = TemplateState(panPad = true))
+        val pill = assertNotNullAndGet(l.mapPill)
+        assertEquals(hidden.mapPill, pill)
+        val pad = assertNotNullAndGet(l.panPad)
+        assertEquals(PixelRect(pill.left - 12 - 168, pill.bottom - 168, 168, 168), pad.rect)
+        for (arrow in pad.arrows) {
+            val (x, y) = arrow.rect.left + 28 to arrow.rect.top + 28
+            assertEquals(TemplateTarget.Pan(arrow.direction), l.hitTest(x, y))
+            assertEquals(pad.rect.left + 84 + arrow.direction.dx * 56, x)
+            assertEquals(pad.rect.top + 84 + arrow.direction.dy * 56, y)
+        }
+        // Between the arrows is the card's, not the map's.
+        assertEquals(TemplateTarget.Surface, l.hitTest(pad.rect.left + 84, pad.rect.top + 84))
+        assertNull(l.hitTest(pad.rect.left - 20, pad.rect.top + 84))
+    }
+
+    @Test
+    fun theArrowsKeepClearOfTheCardsOrAreNotOffered() {
+        // Split screen: the trip card reaches under them, so they stand on it.
+        val trip = PixelRect(88, 410, 238, 58)
+        val l = layout(driving(), area = splitMap, obstacles = listOf(PixelRect(88, 12, 238, 129), trip), endInCard = true, state = TemplateState(panPad = true))
+        val pad = assertNotNullAndGet(l.panPad)
+        assertEquals(trip.top - 12, pad.rect.bottom)
+        // With no room between the cards either, there's no button for them.
+        val tall = layout(
+            driving(),
+            area = splitMap,
+            obstacles = listOf(PixelRect(88, 12, 300, 260), trip),
+            endInCard = true,
+            state = TemplateState(panPad = true),
+        )
+        assertNull(tall.panPad)
+        assertFalse(ActionKind.MOVE in pillOf(tall))
+    }
+
+    @Test
+    fun aToastGoesAboveTheTripCard() {
+        val trip = PixelRect(88, 400, 300, 68)
+        val clear = assertNotNullAndGet(layout(driving(), toast = "Route updated").toast)
+        val lifted = assertNotNullAndGet(layout(driving(), obstacles = listOf(trip), toast = "Route updated").toast)
+        assertEquals(480 - 24, clear.bottom)
+        assertEquals(trip.top - 12, lifted.bottom)
+        assertEquals(clear.left, lifted.left)
+    }
+
+    @Test
+    fun whileNavigatingEndStaysOnTheMapWithoutTheTripCardAndTitlesStayInTheCorner() {
         val l = layout(navigating(custom(9, "Faster -3 min", icon = false)), obstacles = listOf(turnCard))
         assertEquals(listOf(9, 11), l.strip.map { it.action.handle })
         assertTrue(l.strip.all { it.rect.top == 12 })
-        assertEquals(listOf(10, 13, 12), l.mapStrip.map { it.action.handle })
+        assertEquals(listOf(10, 13, ActionKind.MOVE, 12), pillOf(l))
     }
 
 

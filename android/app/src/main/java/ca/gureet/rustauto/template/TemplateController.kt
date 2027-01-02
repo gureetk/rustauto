@@ -16,6 +16,8 @@ import ca.gureet.rustauto.theme.ListTouch
  * shows the map ([place]), hands it to the [painter], and turns the
  * driver's taps into calls to the app ([perform]): button and row clicks,
  * toggles, list selection, search text from rustauto's keyboard, and back.
+ * rustauto's own map buttons go to the app as gestures on its map instead
+ * ([scrollMap], [zoomMap]).
  *
  * Scrolling, the keyboard and the typed text belong to one screen and start
  * over when the app shows another.
@@ -25,6 +27,10 @@ import ca.gureet.rustauto.theme.ListTouch
 class TemplateController(
     private val painter: TemplatePainter,
     private val perform: (TemplateTap) -> Unit,
+    /** Moves the app's map, as a finger on it would. */
+    private val scrollMap: (MapGesture.Scroll) -> Unit,
+    /** Zooms the app's map about its middle: by 2 is one level in. */
+    private val zoomMap: (factor: Float) -> Unit,
     /** The screen changed in a way that may move its card; the scene lays everything out again. */
     private val onScreenChanged: () -> Unit,
     /** The app's name, for the search card ("Search Vela Maps"). */
@@ -45,6 +51,8 @@ class TemplateController(
 
     private val main = Handler(Looper.getMainLooper())
     private val touch = ListTouch<TemplateTarget>(Frames.OnMain(), maxScroll = { layout?.maxScroll }, onScroll = { relayout() })
+    private val frames = Frames.OnMain()
+    private val mover = MapMover()
     private var screen: CarScreen? = null
     private var state = TemplateState()
     private var placement: Placement? = null
@@ -53,6 +61,15 @@ class TemplateController(
     private val hideToast = Runnable {
         toast = null
         relayout()
+    }
+    private val hidePad = Runnable { if (mover.moving) keepPad() else showPad(false) }
+
+    /** Moves the map on by a frame, while an arrow is held. */
+    private val moveStep = object : Runnable {
+        override fun run() {
+            mover.step(frames.now())?.let { scrollMap(it) }
+            if (mover.moving) frames.next(this)
+        }
     }
 
     /** Where the current screen is drawn, or null when there's none. */
@@ -79,10 +96,11 @@ class TemplateController(
     fun show(next: CarScreen?) {
         val previous = screen
         screen = next
-        if (next == null || previous == null || next.id != previous.id || next.template != previous.template) {
+        if (next == null || previous == null || !sameScreen(previous, next)) {
             val search = next?.search
             state = TemplateState(query = search?.initialText.orEmpty(), keyboard = search?.showKeyboard == true)
-            touch.cancel()
+            cancelTouch()
+            main.removeCallbacks(hidePad)
             touch.reset()
             lastVisible = null
         } else {
@@ -94,13 +112,23 @@ class TemplateController(
     }
 
     /**
+     * Whether [next] is [previous] brought up to date. The map's template
+     * gets a new id each time the app sends it, several times a minute on a
+     * drive, and has nothing to start over: a finger on a button stays down,
+     * and the arrows stay out.
+     */
+    private fun sameScreen(previous: CarScreen, next: CarScreen): Boolean =
+        next.template == previous.template && (next.id == previous.id || (next.kind == ScreenKind.MAP && previous.kind == ScreenKind.MAP))
+
+    /**
      * Lays the screen out in [area] (the dashboard's map), keeping clear of
      * rustauto's own cards in [obstacles].
      */
     fun place(area: PixelRect, density: Float, scale: Float, obstacles: List<PixelRect>, endInCard: Boolean = false) {
         val next = Placement(area, density, scale, obstacles, endInCard)
-        if (next != placement) touch.cancel()
+        if (next != placement) cancelTouch()
         placement = next
+        mover.density = density
         relayout()
     }
 
@@ -117,6 +145,13 @@ class TemplateController(
         val current = layout ?: return false
         val target = current.hitTest(x, y) ?: return false
         touch.press(y, timeMs, target.takeIf { it != TemplateTarget.Surface }, scrolls = current.scrollsAt(x, y))
+        if (target is TemplateTarget.Pan) {
+            Log.i(TAG, "car screen: move the map ${target.direction.name.lowercase()}")
+            mover.press(target.direction, frames.now())
+            frames.cancel(moveStep)
+            frames.next(moveStep)
+        }
+        keepPad()
         render()
         return true
     }
@@ -125,8 +160,13 @@ class TemplateController(
     override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val current = layout ?: return
         when (action) {
-            TouchMapping.ACTION_DRAG -> if (touch.drag(y, timeMs, current.px(1f), current.hitTest(x, y))) relayout() else render()
+            TouchMapping.ACTION_DRAG -> {
+                if (touch.drag(y, timeMs, current.px(1f), current.hitTest(x, y))) relayout() else render()
+                if (touch.pressed == null) mover.release()
+            }
             TouchMapping.ACTION_RELEASE -> {
+                mover.release()
+                keepPad()
                 val tapped = touch.release(timeMs, current.px(1f), current.hitTest(x, y))
                 render()
                 tapped?.let { tap(it) }
@@ -136,13 +176,33 @@ class TemplateController(
 
     /** Forgets the finger (a second one landed, or the layout changed). */
     override fun cancel() {
-        touch.cancel()
+        cancelTouch()
         render()
     }
 
     override fun stop() {
-        touch.cancel()
+        cancelTouch()
         main.removeCallbacks(hideToast)
+        main.removeCallbacks(hidePad)
+    }
+
+    private fun cancelTouch() {
+        touch.cancel()
+        frames.cancel(moveStep)
+        mover.cancel()
+    }
+
+    /** Brings the arrows that move the map out, or puts them away. */
+    private fun showPad(show: Boolean) {
+        state = state.copy(panPad = show)
+        keepPad()
+        relayout()
+    }
+
+    /** The arrows go away by themselves once they haven't been touched for a while. */
+    private fun keepPad() {
+        main.removeCallbacks(hidePad)
+        if (state.panPad) main.postDelayed(hidePad, PAD_MS)
     }
 
     /** Hands the painter what to draw now. */
@@ -162,6 +222,8 @@ class TemplateController(
             TemplateLayout.compute(s, p.area, p.density, p.scale, p.obstacles, state, painter.measure, toast, appName, p.endInCard, rules)
         }
         layout = next
+        // Something took the arrows' place.
+        if (next?.panPad == null) mover.release()
         // The layout keeps the scroll inside the list.
         if (next != null) {
             touch.clamp(next.maxScroll)
@@ -192,7 +254,8 @@ class TemplateController(
                 relayout()
             }
             is TemplateTarget.KeyTarget -> type(s, target.key)
-            TemplateTarget.Surface -> Unit
+            // The map moved while it was held.
+            is TemplateTarget.Pan, TemplateTarget.Surface -> Unit
         }
     }
 
@@ -207,7 +270,14 @@ class TemplateController(
             } else {
                 perform(TemplateTap.Back)
             }
-            ActionKind.CUSTOM -> if (action.handle != Handle.NONE) perform(TemplateTap.Click(action.handle))
+            ActionKind.CUSTOM -> {
+                // Back to the vehicle: done looking around.
+                if (state.panPad && action == layout?.mapStrip?.lastOrNull()?.action) showPad(false)
+                if (action.handle != Handle.NONE) perform(TemplateTap.Click(action.handle))
+            }
+            ActionKind.ZOOM_IN -> zoomMap(MapGestures.DOUBLE_TAP_FACTOR)
+            ActionKind.ZOOM_OUT -> zoomMap(1f / MapGestures.DOUBLE_TAP_FACTOR)
+            ActionKind.MOVE -> showPad(!state.panPad)
             ActionKind.APP_ICON, ActionKind.PAN -> Unit
         }
     }
@@ -253,5 +323,8 @@ class TemplateController(
         const val TAG = "rustauto"
         const val SHORT_TOAST_MS = 2_000L
         const val LONG_TOAST_MS = 3_500L
+
+        /** How long the arrows stay out after the last touch on the screen's buttons. */
+        const val PAD_MS = 12_000L
     }
 }

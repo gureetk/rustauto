@@ -130,6 +130,7 @@ class TemplatePainter : CanvasLayer.Painter {
         }
         l.mapPill?.let { pill -> cards.draw(canvas, pill.toRectF(), pill.width / 2f, t, l.density * l.scale) }
         for (slot in l.mapStrip) drawPillButton(canvas, l, slot, f.pressed)
+        l.panPad?.let { drawPanPad(canvas, l, it, f.pressed) }
         l.keyboard?.let { drawKeyboard(canvas, f, it) }
         val toast = f.toast
         val toastRect = l.toast
@@ -224,12 +225,43 @@ class TemplatePainter : CanvasLayer.Painter {
     private fun drawPillButton(canvas: Canvas, l: TemplateLayout, slot: ButtonSlot, pressed: TemplateTarget?) {
         val action = slot.action
         val r = slot.rect.toRectF()
+        if (action.kind == ActionKind.MOVE && l.panPad != null) {
+            // Lit while its arrows are out; another tap puts them away.
+            fill.color = t.surfaceTonal
+            canvas.drawCircle(r.centerX(), r.centerY(), min(r.width(), r.height()) / 2f - l.px(2f), fill)
+        }
         if (pressed == TemplateTarget.Button(action)) {
             fill.color = t.pressed
             canvas.drawCircle(r.centerX(), r.centerY(), min(r.width(), r.height()) / 2f, fill)
         }
         val alpha = if (action.enabled) 255 else DISABLED_ALPHA
         drawActionIcon(canvas, action, r.centerX(), r.centerY(), l.px(26f), t.onSurface, alpha)
+    }
+
+    /** The arrows that move the map, on a card like the pill's. */
+    private fun drawPanPad(canvas: Canvas, l: TemplateLayout, pad: PanPad, pressed: TemplateTarget?) {
+        cards.draw(canvas, pad.rect.toRectF(), l.px(CORNER_DP), t, l.density * l.scale)
+        for (arrow in pad.arrows) {
+            val r = arrow.rect.toRectF()
+            if (pressed == TemplateTarget.Pan(arrow.direction)) {
+                fill.color = t.pressed
+                canvas.drawCircle(r.centerX(), r.centerY(), r.width() / 2f, fill)
+            }
+            canvas.save()
+            // The chevron points right.
+            canvas.rotate(
+                when (arrow.direction) {
+                    PanDirection.RIGHT -> 0f
+                    PanDirection.DOWN -> 90f
+                    PanDirection.LEFT -> 180f
+                    PanDirection.UP -> 270f
+                },
+                r.centerX(),
+                r.centerY(),
+            )
+            icons.draw(canvas, Glyph.CHEVRON, r.centerX(), r.centerY(), l.px(36f), t.onSurface)
+            canvas.restore()
+        }
     }
 
     private fun drawHeader(canvas: Canvas, f: TemplateFrame, h: HeaderSlots) {
@@ -660,7 +692,9 @@ class TemplatePainter : CanvasLayer.Painter {
                 drawImage(canvas, icon.drawable, cx, cy, size, tint, alpha, tintIfDark = action.kind != ActionKind.APP_ICON)
             }
             action.kind == ActionKind.BACK -> icons.draw(canvas, Glyph.BACK, cx, cy, size, color, alpha)
-            action.kind == ActionKind.PAN -> icons.draw(canvas, Glyph.PAN, cx, cy, size, color, alpha)
+            action.kind == ActionKind.PAN || action.kind == ActionKind.MOVE -> icons.draw(canvas, Glyph.PAN, cx, cy, size, color, alpha)
+            action.kind == ActionKind.ZOOM_IN -> icons.draw(canvas, Glyph.ADD, cx, cy, size, color, alpha)
+            action.kind == ActionKind.ZOOM_OUT -> icons.draw(canvas, Glyph.REMOVE, cx, cy, size, color, alpha)
             action.kind == ActionKind.APP_ICON -> {
                 fill.color = t.accentChip
                 canvas.drawCircle(cx, cy, size / 2f, fill)

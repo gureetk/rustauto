@@ -86,10 +86,11 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(704, 388, 56, 56), player.next)
         listOfNotNull(player.source, player.art, player.text, player.progress).forEach { assertInside(player.frame, it) }
         assertTrue(player.progress!!.bottom <= player.playPause.top)
-        // The navigation card in the map's corner; the clear map under it.
-        assertEquals(PixelRect(96, 12, 280, 228), l.nav.bounds)
+        // The turn card and its tab at the map's top left, the trip card at its bottom left, and the clear map between them.
+        assertEquals(PixelRect(96, 12, 280, 152), l.nav.guide)
         assertEquals(PixelRect(96, 12, 280, 112), l.nav.turnCard)
-        assertEquals(PixelRect(84, 252, 440, 228), l.clear)
+        assertEquals(PixelRect(96, 400, 280, 68), l.nav.eta)
+        assertEquals(PixelRect(84, 176, 440, 212), l.clear)
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
     }
 
@@ -144,8 +145,9 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(84, 0, 716, 480), l.map)
         // The rail keeps every button, so split screen is one tap away.
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
-        // A wide map gets the wider card, and the clear area beside it.
-        assertEquals(PixelRect(96, 12, 300, 228), l.nav.bounds)
+        // A wide map gets the wider cards, and the clear area beside them, as tall as the map.
+        assertEquals(PixelRect(96, 12, 300, 152), l.nav.guide)
+        assertEquals(PixelRect(96, 400, 300, 68), l.nav.eta)
         assertEquals(PixelRect(408, 0, 392, 480), l.clear)
     }
 
@@ -163,7 +165,19 @@ class DashboardLayoutTest {
         assertTrue(mini.text.right < mini.previous.left)
         assertTrue("title room ${mini.text.width}", mini.text.width >= 140)
         assertFalse(overlaps(l.clear, mini.frame))
-        assertFalse(overlaps(l.clear, l.nav.bounds!!))
+        l.nav.cards.forEach { assertFalse(overlaps(l.clear, it)) }
+        // The trip card keeps its corner, a little narrower to stay 12 dp clear of the player.
+        assertEquals(PixelRect(96, 400, 280, 68), l.nav.eta)
+    }
+
+    @Test
+    fun theTripCardStandsOnAMiniPlayerThatLeavesNoRoomBesideIt() {
+        // The player takes all but 160 dp of this map.
+        val l = layout(width = 660, height = 480, mode = DashboardMode.FULL)
+        val mini = l.player!!.frame
+        val trip = l.nav.eta!!
+        assertEquals(mini.top - 12, trip.bottom)
+        assertEquals(l.nav.turnCard!!.width, trip.width)
     }
 
     @Test
@@ -173,18 +187,18 @@ class DashboardLayoutTest {
     }
 
     @Test
-    fun miniPlayerOnTheLeftStaysClearOfTheNavCard() {
+    fun miniPlayerOnTheLeftHasTheTripCardOnTopOfIt() {
         val l = layout(mode = DashboardMode.FULL, player = PlayerPosition.LEFT)
         val mini = l.player!!.frame
         assertEquals(96, mini.left)
-        val card = l.nav.bounds!!
-        assertTrue("card $card above mini player $mini", card.bottom <= mini.top - 12)
+        assertEquals(mini.top - 12, l.nav.eta!!.bottom)
+        assertTrue(l.nav.guide!!.bottom < l.nav.eta!!.top)
     }
 
     @Test
     fun noNavigationLeavesTheWholeMapClear() {
         val l = layout(parts = idle)
-        assertNull(l.nav.bounds)
+        assertTrue(l.nav.cards.isEmpty())
         assertEquals(l.map, l.clear)
     }
 
@@ -207,9 +221,9 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(18, 18, 108, 684), l.rail) // the rail doesn't grow
         assertEquals(569, l.player!!.frame.width) // the 300 dp cap, times 1.26
         assertEquals(PixelRect(126, 0, 1207, 720), l.map)
-        assertEquals(569, l.nav.bounds!!.width) // 300 dp, times 1.26
-        // The clear area is beside the card on a map this wide.
-        assertEquals(l.nav.bounds!!.right + 18, l.clear.left)
+        l.nav.cards.forEach { assertEquals(569, it.width) } // 300 dp, times 1.26
+        // The clear area is beside the cards on a map this wide.
+        assertEquals(l.nav.guide!!.right + 18, l.clear.left)
         assertEquals(720, l.clear.height)
 
         val full = layout(width = 1920, height = 720, dpi = 240, mode = DashboardMode.FULL)
@@ -243,10 +257,12 @@ class DashboardLayoutTest {
         assertEquals(PixelRect(720, 582, 52, 52), strip.next)
         assertStripFits(strip)
         // The map is wide enough for the wider card.
-        assertEquals(377, l.nav.bounds!!.width)
-        assertInside(l.map, l.nav.bounds!!)
+        l.nav.cards.forEach {
+            assertEquals(377, it.width)
+            assertInside(l.map, it)
+            assertFalse(overlaps(l.clear, it))
+        }
         assertInside(l.map, l.clear)
-        assertFalse(overlaps(l.clear, l.nav.bounds!!))
         assertEquals(listOf(Control.MAPS, Control.MUSIC, Control.MESSAGES, Control.TOGGLE, Control.APPS), controls(l))
         // The clock on the left, the apps centred, toggle and exit on the right.
         assertEquals(PixelRect(20, 676, 64, 72), l.clock)
@@ -453,6 +469,19 @@ class DashboardLayoutTest {
 }
 
 class ClearAreaTest {
+    @Test
+    fun stopsShortOfTheMapButtonsSoTheVehicleIsCentredInWhatIsLeft() {
+        val clear = PixelRect(408, 0, 392, 480)
+        val pill = PixelRect(732, 132, 56, 336)
+        assertEquals(PixelRect(408, 0, 312, 480), ClearArea.besidePill(clear, pill, 12))
+        assertEquals(clear, ClearArea.besidePill(clear, null, 12))
+        // A clear area that ends before the pill, or that the pill would take all of, stays.
+        val left = PixelRect(84, 0, 400, 480)
+        assertEquals(left, ClearArea.besidePill(left, pill, 12))
+        val narrow = PixelRect(725, 0, 75, 480)
+        assertEquals(narrow, ClearArea.besidePill(narrow, pill, 12))
+    }
+
     @Test
     fun picksTheBiggerOfBesideAndBelow() {
         val map = PixelRect(0, 0, 800, 480)

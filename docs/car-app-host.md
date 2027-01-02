@@ -155,12 +155,12 @@ blurred album art. Code:
   in pixels of the visible area. A screen narrower than 1.2 times its height
   counts as portrait, so a near-square area such as 800x760 does too.
   Widgets sit 12 dp from the screen's edges and from each other.
-  - Landscape: a 72 dp pill rail down the left. Split screen gives the
+  - Landscape: a 72 dp rail down the left, its corners 26 dp. Split screen gives the
     player a card on the right a third of the screen wide, 240 to 300 dp.
     Full screen shows the map with a 400x72 dp mini player pill in a bottom
     corner. On the DHU's 800x480: rail (12, 12, 72x456), turn card
     (96, 12, 280x228), player (524, 12, 264x456).
-  - Portrait: a 72 dp pill rail along the bottom and the map above it. Split
+  - Portrait: the same rail along the bottom and the map above it. Split
     screen puts a music strip 12 dp above the rail: 208, 112 or 80 dp tall
     (the Large, Standard and Compact setting; Standard by default), drawn at
     that size rather than the UI scale. Compact puts "Title · Artist" on one
@@ -200,13 +200,16 @@ blurred album art. Code:
     cascade, presses, the phone's tab pill and its ringing pulse repaint,
     and only while they move. With the phone's animations off everything is
     a 100 ms fade.
-  - The navigation cards go in the map's top-left corner and follow Vela's
-    phone screen (`NavOverlays.kt` there). The turn card has a 72 dp arrow,
+  - The navigation cards go down the map's left side and follow Vela's
+    phone screen (`NavOverlays.kt` there). The turn card, at the top, has a 72 dp arrow,
     the distance, and the road in bigger type, in Vela's green by day and
     teal at night, with the lanes on a darker strip along its foot. The
     "Then" tab hangs off its lower left, a shade darker and as wide as its
-    text. 8 dp under them, the trip card has End, the time left in the
-    traffic's colour, and the distance and arrival. They're 280 dp wide
+    text. The trip card is at the map's bottom left, with End, the time left
+    in the traffic's colour, and the distance and arrival. Beside a mini
+    player on the right it gets narrower, down to 220 dp; with less room
+    than that, or a mini player on the left, it stands on top of the
+    player. They're 280 dp wide
     (300 over a map 600 dp or wider) and shrink to 85% when the map is
     narrower than 400 dp. Every map app gets the same colours; the
     template's own background colour isn't used.
@@ -235,11 +238,14 @@ blurred album art. Code:
   status card, so the rail stays usable while the app starts or if it fails.
   Switching between split and full screen only repaints it; the app's surface
   never resizes.
-- The biggest rectangle of map that nothing covers (`ClearArea`) goes to the
-  app as its visible and stable area, whenever it changes. On the DHU at
-  800x480 in split screen, with a turn card showing, that's
-  `Rect(84, 252, 524, 480)`; full screen with the player hidden and the card
-  showing, `Rect(408, 0, 800, 480)`.
+- The biggest rectangle of map that nothing covers (`ClearArea`), short of
+  the map buttons' pill, goes to the app as its visible and stable area,
+  whenever it changes. The two are the same because Vela centres the
+  vehicle in the visible area and the street name under it in the part of
+  the stable area that's visible: with only the stable area cut short, the
+  name sat to the vehicle's left. On the DHU at 800x480 in split screen,
+  navigating, that's `Rect(84, 176, 444, 388)`; full screen with the player
+  hidden, `Rect(408, 0, 720, 480)`.
 - Media: `MediaWatcher` follows the phone's active media session through
   `MediaSessionManager.getActiveSessions()`, which needs notification access
   for rustauto's (empty) `MediaListenerService`. It prefers a playing session
@@ -445,17 +451,32 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     is the Search action), and its other actions as tonal chips under it,
     titled when they all fit. The card is left out of the app's visible area
     like a place list. While navigating, the strip's icon buttons (Vela's
-    volume) join the top of the map buttons' pill, its End button (a primary
-    icon on a coloured background, Vela's red X) is drawn as a ringed X at
+    volume) join the top of the map buttons' pill, its End button (Vela's
+    `ic_car_close`, or in versions before December 2026 a primary icon on a
+    red background) is drawn as a ringed X at
     the start of the trip card and tapped there, and titled actions
     (Vela's faster-route offer, Done) stay as pills in the top-right corner.
     The map action strip is one vertical pill of 56 dp buttons in the
     bottom-right corner, above any of rustauto's cards there: the app's
     first button (re-centre) nearest the corner and the rest above it in
-    order (zoom in, zoom out), dropping from the top when they don't fit.
-    The stable area sent to the app stops short of that pill, so Vela's
-    speed limit sign (drawn in the stable area's bottom right) sits beside
-    it rather than under it.
+    order (zoom in, zoom out).
+    The areas sent to the app stop short of that pill, so Vela's speed
+    limit sign (drawn in the stable area's bottom right) sits beside it
+    rather than under it.
+  - rustauto's own map buttons, for car screens that can't pinch, in the
+    same pill and only for an app with `ButtonRules`. Zoom in and out show
+    where the app has no zoom buttons, as on Vela's drive (told by the
+    icons' names, so not when one has none); they send `onScale` by 2
+    or a half about the middle of the visible area. The button above
+    re-centre brings out four arrows on a card beside the pill (`PanPad`).
+    Holding one scrolls the map at 320 dp a second, a tap by about 110 dp
+    (`MapMover`, `onScroll`). The arrows go away with a second tap on their
+    button, on re-centre, or after 12 seconds without a touch. Vela turns
+    the map north up while it's moved, and goes back to the vehicle and its
+    own zoom 6 seconds after the last scroll or zoom.
+  - When the pill's buttons don't all fit, they shrink to 48 dp, and then
+    the arrows' button goes, then the app's from the top, then rustauto's
+    zoom, then re-centre. End, when there's no trip card for it, goes last.
   - Map with a card (place lists, route previews, `MapWithContentTemplate`):
     a card in the top-left corner, 42% of the map's width (250 to 400 dp),
     only as tall as its header, rows and buttons, and at most down to the
@@ -538,7 +559,7 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     came.
   Coordinates are surface pixels, which are the visible area's. Touches are
   timed when they arrive from the head unit, before the hop to the main
-  thread. The app doesn't need a pan button for this: Vela pans and zooms on
+  thread. A finger doesn't need a pan button for this: Vela pans and zooms on
   `onScroll` and `onScale` directly, as on Android Auto's touch screens.
   Logs (`rustauto`): `map: drag (14 moves), fling -1200,0 px/s`,
   `map: zoom x1.62`, `map: double tap`, `map: tap at 412,230`.
