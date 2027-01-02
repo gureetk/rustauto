@@ -391,11 +391,15 @@ message VideoResolution
 
 message VideoFPS
 {
+    // Android Auto's VideoFrameRateType numbers 60 fps as 1 and 30 fps as 2
+    // (recovered in opencardev/aasdk and aa-proxy-rs). The old aasdk proto
+    // this file started from had them the other way round, which sent a
+    // 30 fps car twice the frames it asked for.
     enum Enum
     {
         NONE = 0;
-        _30 = 1;
-        _60 = 2;
+        _60 = 1;
+        _30 = 2;
     }
 }
 
@@ -407,6 +411,31 @@ message VideoConfig
     required uint32 margin_height = 4;
     required uint32 dpi = 5;
     optional uint32 additional_depth = 6;
+    // MediaCodecType: 3 or left out is H.264, 7 is H.265. Newer head units
+    // send it (field 10 in aa-proxy-rs and open-android-auto).
+    optional uint32 video_codec_type = 10;
+    optional UiConfig ui_config = 11;
+}
+
+// Pixels on each side (Insets in open-android-auto and AARE).
+message Insets
+{
+    optional uint32 top = 1;
+    optional uint32 bottom = 2;
+    optional uint32 left = 3;
+    optional uint32 right = 4;
+}
+
+// How newer head units describe the layout: the margins, which they don't show,
+// and inside those the edges they draw over themselves, such as the gauges
+// beside a driver display's map.
+message UiConfig
+{
+    optional Insets margins = 1;
+    optional Insets content_insets = 2;
+    // What the car draws itself (UIElement in open-android-auto): 1 clock,
+    // 2 battery, 3 phone signal, 4 its own screen's button, 5 the next turn.
+    repeated uint32 car_elements = 5;
 }
 
 message AVChannel
@@ -416,6 +445,8 @@ message AVChannel
     repeated AudioConfig audio_configs = 3;
     repeated VideoConfig video_configs = 4;
     optional bool available_while_in_call = 5;
+    // DisplayType: 0 main, 1 instrument cluster, 2 auxiliary.
+    optional uint32 display_type = 7;
 }
 
 message TouchConfig
@@ -424,11 +455,25 @@ message TouchConfig
     required uint32 height = 2;
 }
 
+// One touch screen in Android Auto's InputSourceService (recovered in
+// aa-proxy-rs). type is TouchScreenType: 1 capacitive, 2 resistive,
+// 3 infrared.
+message TouchScreenConfig
+{
+    required uint32 width = 1;
+    required uint32 height = 2;
+    optional int32 type = 3;
+    optional bool is_secondary = 4;
+}
+
 message InputChannel
 {
     repeated uint32 supported_keycodes = 1;
-    optional TouchConfig touch_screen_config = 2;
-    optional TouchConfig touch_pad_config = 3;
+    // Both lists are repeated in Android Auto: a car can list more than one
+    // touch screen. Read as single fields, protobuf merged them and kept the
+    // last one's size.
+    repeated TouchScreenConfig touch_screen_config = 2;
+    repeated TouchConfig touch_pad_config = 3;
 }
 
 message AVInputChannel

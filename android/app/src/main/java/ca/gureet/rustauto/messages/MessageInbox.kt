@@ -60,9 +60,29 @@ class MessageInbox {
 
     /** Conversations with unread messages, the most recent first. */
     val unread: List<Conversation>
-        get() = conversations.values
-            .filter { c -> c.newestUnreadMs?.let { it > (readUpTo[c.key] ?: Long.MIN_VALUE) } == true }
-            .sortedByDescending { it.newestUnreadMs }
+        get() = conversations.values.filter { isUnread(it) }.sortedByDescending { it.newestUnreadMs }
+
+    /** Whether [key] has messages the driver hasn't read. */
+    fun isUnread(key: String): Boolean = conversations[key]?.let { isUnread(it) } == true
+
+    private fun isUnread(c: Conversation): Boolean =
+        c.newestUnreadMs?.let { it > (readUpTo[c.key] ?: Long.MIN_VALUE) } == true
+
+    /**
+     * [packageName]'s conversations still on the phone, as its launcher tile
+     * lists them: the unread ones first, most recent first, then the rest by
+     * their newest message.
+     */
+    fun from(packageName: String): List<Conversation> {
+        val mine = conversations.values.filter { it.packageName == packageName }
+        val (unread, read) = mine.partition { isUnread(it) }
+        return unread.sortedByDescending { it.newestUnreadMs } +
+            read.sortedByDescending { c -> c.messages.maxOfOrNull { it.timeMs } ?: Long.MIN_VALUE }
+    }
+
+    /** How many unread conversations each app has, for the launcher's badges. */
+    val unreadByApp: Map<String, Int>
+        get() = conversations.values.filter { isUnread(it) }.groupingBy { it.packageName }.eachCount()
 
     /** The conversation with the newest message, read or not. */
     val latest: Conversation?

@@ -8,10 +8,13 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.text.format.DateFormat
 import android.util.Log
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.dashboard.DashboardLayout
 import ca.gureet.rustauto.dashboard.PlayerPosition
 import ca.gureet.rustauto.dashboard.TouchMapping
+import ca.gureet.rustauto.projection.SceneScreen
+import ca.gureet.rustauto.theme.AppDetails
 import ca.gureet.rustauto.theme.CarTheme
 import kotlin.math.roundToInt
 
@@ -25,7 +28,8 @@ import kotlin.math.roundToInt
  * panel beside the map and reads it aloud ([MessageSpeaker]). From there the
  * driver can reply with a suggested or saved quick reply (sent through the
  * app's own reply action after a few seconds to undo) or mark it read. The
- * rail's messages button lists the unread conversations.
+ * rail's messages button lists the unread conversations, and a messaging
+ * app's tile in the launcher lists that app's ([openApp]).
  *
  * The scene lays the dashboard out through [place], which shares the
  * player's spot with the banner, and gives this screen the first go at
@@ -35,15 +39,18 @@ import kotlin.math.roundToInt
  */
 class MessageScreen(
     private val context: Context,
+    private val apps: AppDetails,
     /** Hands what to draw to the banner's and the panel's painters ([MessagePainter.show]). */
     private val paint: (MessageFrame?) -> Unit,
     /** Something changed; [relayout] is true when the banner or the panel came or went. */
     private val onChanged: (relayout: Boolean) -> Unit,
     /** The panel is opening: close whatever it replaces (the media screen). */
     private val onOpening: () -> Unit,
-) : NotificationFeed.Watcher {
+    /** The panel fills the screen instead of standing beside the map (a setting). */
+    private val fullScreen: Boolean = false,
+) : NotificationFeed.Watcher, SceneScreen {
     private val main = Handler(Looper.getMainLooper())
-    private val reader = MessagingReader(context)
+    private val reader = MessagingReader(context, apps)
     private val inbox = MessageInbox()
     private val reads = HashMap<String, ReadConversation>()
     private var speaker: MessageSpeaker? = null
@@ -61,6 +68,8 @@ class MessageScreen(
     // The panel.
     private var view: MessageView? = null
     private var fromInbox = false
+    /** The list a conversation was opened from, which Back returns to. */
+    private var lastInbox: MessageView.Inbox = MessageView.Inbox()
     /** What the panel shows, kept even if the app takes the notification down meanwhile. */
     private var open: ReadConversation? = null
     private var panelLayout: MessageLayout? = null
@@ -69,7 +78,7 @@ class MessageScreen(
     private var sendFailed = false
 
     // The finger.
-    private var pressed: MessageTarget? = null
+    private var pressed: MessagePress? = null
     private var pressedBanner = false
 
     private val bannerTick = object : Runnable {
@@ -122,11 +131,11 @@ class MessageScreen(
     /** A banner is showing in the music player's place (the player shrinks beside it). */
     val bannerShowing: Boolean get() = view == null && bannerKey != null && bannerLayout != null
 
-    /** The banner or the panel is showing. */
-    val showing: Boolean get() = view != null || (bannerKey != null && bannerLayout != null)
-
     /** Unread conversations, for the rail's badge. */
     val unreadCount: Int get() = inbox.unread.size
+
+    /** Unread conversations per messaging app, for the launcher's badges. */
+    val unreadByApp: Map<String, Int> get() = inbox.unreadByApp
 
     /**
      * The messaging app for the rail's messages button: the one with the
@@ -139,7 +148,7 @@ class MessageScreen(
             ?: MessageSettings.seenApps(context).singleOrNull()
 
     /** Day or night colours, set by the scene before it renders. */
-    var theme: CarTheme = CarTheme.NIGHT
+    override var theme: CarTheme = CarTheme.NIGHT
 
     /** What the panel takes from the map (for the car app's visible area), or null while it's closed. */
     val covered: PixelRect? get() = panelLayout?.covered
@@ -162,7 +171,7 @@ class MessageScreen(
         }
     }
 
-    fun stop() {
+    override fun stop() {
         (view as? MessageView.Sending)?.let { if (!sent && !sendFailed) send(it) }
         started = false
         NotificationFeed.unwatch(this)
@@ -206,7 +215,7 @@ class MessageScreen(
     override fun onPosted(sbn: StatusBarNotification, ranking: NotificationListenerService.RankingMap?) {
         if (!started) return
         if (sbn.packageName in MessageSettings.mutedApps(context)) {
-            Log.i(TAG, "messages: ${sbn.packageName} is turned off in the settings")
+            Log.i(TAG, "messages: ${LogNames.app(sbn.packageName)} is turned off in the settings")
             if (reads.remove(sbn.key) != null) onRemoved(sbn.key)
             return
         }
@@ -215,7 +224,7 @@ class MessageScreen(
         reads[c.key] = read
         val fresh = inbox.update(c)
         if (open?.conversation?.key == c.key && view !is MessageView.Sending) open = read
-        Log.i(TAG, "messages: ${if (fresh) "new message" else "update"} from ${c.appLabel}, ${c.unread.size} unread")
+        Log.i(TAG, "messages: ${if (fresh) "new message" else "update"} from ${LogNames.app(c.packageName)}, ${c.unread.size} unread")
         if (!fresh) {
             relayoutPanel()
             onChanged(false)
@@ -287,15 +296,20 @@ class MessageScreen(
             v,
             suggestions = if (v is MessageView.Replies) c?.suggestions?.size ?: 0 else 0,
             replies = if (v is MessageView.Replies) quickReplies().size else 0,
-            rows = if (v == MessageView.Inbox) inbox.unread.size else 0,
-            canMarkRead = if (v == MessageView.Inbox) true else c?.canMarkRead == true,
+            rows = if (v is MessageView.Inbox) rows(v).size else 0,
+            canMarkRead = if (v is MessageView.Inbox) rows(v).any { inbox.isUnread(it.key) } else c?.canMarkRead == true,
             canReply = c?.canReply ?: true,
+            fullScreen = fullScreen,
         )
         if (next != panelLayout && !pressedBanner) pressed = null
         panelLayout = next
     }
 
     private fun quickReplies(): List<String> = MessageSettings.quickReplies(context)
+
+    /** The conversations [list] shows: all the unread ones, or one app's. */
+    private fun rows(list: MessageView.Inbox): List<Conversation> =
+        list.app?.let { inbox.from(it) } ?: inbox.unread
 
     // ------------------------------------------------------------------ the banner
 
@@ -342,14 +356,27 @@ class MessageScreen(
 
     private fun openInbox() {
         Log.i(TAG, "messages: inbox, ${inbox.unread.size} unread")
-        show(MessageView.Inbox, null)
+        fromInbox = false
+        show(MessageView.Inbox(), null)
+    }
+
+    /**
+     * A messaging app's tile in the launcher: [packageName]'s conversations
+     * still on the phone (unread first), titled [label].
+     */
+    fun openApp(packageName: String, label: String) {
+        val list = MessageView.Inbox(packageName, label)
+        val rows = rows(list)
+        Log.i(TAG, "messages: ${LogNames.app(packageName)} from the launcher, ${rows.size} conversations, ${rows.count { inbox.isUnread(it.key) }} unread")
+        fromInbox = false
+        show(list, null)
     }
 
     private fun openThread(key: String, readNow: Boolean) {
         val read = reads[key] ?: open?.takeIf { it.conversation.key == key } ?: return
         if (bannerKey != null) hideBannerQuietly()
         show(MessageView.Thread(key), read)
-        Log.i(TAG, "messages: opened a conversation from ${read.conversation.appLabel}")
+        Log.i(TAG, "messages: opened a conversation from ${LogNames.app(read.conversation.packageName)}")
         if (readNow) readAloud(key)
     }
 
@@ -362,6 +389,7 @@ class MessageScreen(
 
     private fun show(next: MessageView, conversation: ReadConversation?) {
         val wasOpen = view != null
+        if (next is MessageView.Inbox) lastInbox = next
         if (!wasOpen) onOpening()
         if (bannerKey != null) hideBannerQuietly()
         view = next
@@ -382,8 +410,10 @@ class MessageScreen(
         val speaking = speaker?.speaking
         if (speaking != null && speaking == open?.conversation?.key) speaker?.stop()
         fromInbox = false
-        if (toInbox && inbox.unread.isNotEmpty()) {
-            show(MessageView.Inbox, null)
+        // An app's list stays open even when it's empty: it's where the driver went.
+        val back = lastInbox
+        if (toInbox && (back.app != null || rows(back).isNotEmpty())) {
+            show(back, null)
             return
         }
         view = null
@@ -413,7 +443,7 @@ class MessageScreen(
     private fun markRead(key: String) {
         val read = reads[key] ?: open?.takeIf { it.conversation.key == key }
         if (read != null && read.conversation.canMarkRead && !read.actions.markRead(context)) {
-            Log.w(TAG, "messages: ${read.conversation.appLabel} refused mark as read")
+            Log.w(TAG, "messages: ${LogNames.app(read.conversation.packageName)} refused mark as read")
         }
         inbox.markRead(key)
         onChanged(false)
@@ -439,11 +469,11 @@ class MessageScreen(
         val actions = reads[sending.key]?.actions ?: read.actions
         if (actions.sendReply(context, sending.text)) {
             sent = true
-            Log.i(TAG, "messages: reply sent to ${read.conversation.appLabel}")
+            Log.i(TAG, "messages: reply sent to ${LogNames.app(read.conversation.packageName)}")
             markRead(sending.key)
         } else {
             sendFailed = true
-            Log.w(TAG, "messages: ${read.conversation.appLabel} didn't take the reply")
+            Log.w(TAG, "messages: ${LogNames.app(read.conversation.packageName)} didn't take the reply")
         }
         render()
     }
@@ -458,15 +488,16 @@ class MessageScreen(
         render()
     }
 
-    private fun tap(target: MessageTarget) {
+    private fun tap(press: MessagePress) {
+        val target = press.target
         Log.i(TAG, "messages: tap ${describe(target)}")
-        val key = view?.key
+        val key = press.key
         when (target) {
-            MessageTarget.BannerOpen -> bannerKey?.let { openThread(it, readNow = true) }
-            MessageTarget.BannerRead -> bannerKey?.let { k ->
+            MessageTarget.BannerOpen -> key?.let { openThread(it, readNow = true) }
+            MessageTarget.BannerRead -> key?.let { k ->
                 if (speaker?.speaking == k) speaker?.stop() else readAloud(k)
             }
-            MessageTarget.BannerReply -> bannerKey?.let { k ->
+            MessageTarget.BannerReply -> key?.let { k ->
                 val read = reads[k]?.takeIf { it.conversation.canReply } ?: return
                 show(MessageView.Replies(k), read)
             }
@@ -487,24 +518,27 @@ class MessageScreen(
                 markRead(key)
                 close(toInbox = fromInbox)
             }
-            is MessageTarget.Suggestion -> {
-                val words = open?.conversation?.suggestions?.getOrNull(target.index)
-                if (key != null && words != null) startSending(key, words)
-            }
-            is MessageTarget.QuickReply -> {
-                val words = quickReplies().getOrNull(target.index)
-                if (key != null && words != null) startSending(key, words)
-            }
+            is MessageTarget.Suggestion, is MessageTarget.QuickReply ->
+                if (key != null && key == view?.key && press.words != null) startSending(key, press.words)
             MessageTarget.Undo -> undo()
             is MessageTarget.Row -> {
-                val c = inbox.unread.getOrNull(target.index) ?: return
+                // Gone if the app took the conversation down under the finger.
+                if (view !is MessageView.Inbox || key == null || key !in reads) return
                 fromInbox = true
-                openThread(c.key, readNow = true)
+                // An unread conversation is read out as it opens, as from the banner.
+                openThread(key, readNow = inbox.isUnread(key))
             }
             MessageTarget.MarkAllRead -> {
+                val list = view as? MessageView.Inbox ?: return
                 speaker?.stop()
-                inbox.unread.forEach { markRead(it.key) }
-                close(toInbox = false)
+                rows(list).filter { inbox.isUnread(it.key) }.forEach { markRead(it.key) }
+                if (list.app == null) {
+                    close(toInbox = false)
+                } else {
+                    // An app's list stays, its conversations now read.
+                    relayoutPanel()
+                    onChanged(false)
+                }
             }
             MessageTarget.Panel -> Unit
         }
@@ -520,29 +554,36 @@ class MessageScreen(
     // ------------------------------------------------------------------ touch
 
     /** A finger went down at ([x], [y]). Returns false if it's not on the banner or the panel. */
-    fun press(x: Int, y: Int): Boolean {
+    override fun press(x: Int, y: Int, timeMs: Long): Boolean {
         val slop = slop()
-        val banner = bannerLayout?.takeIf { bannerKey != null && view == null }
-        val onBanner = banner?.hitTest(x, y, slop)
-        if (onBanner != null) {
-            pressed = onBanner
+        val shown = bannerKey?.takeIf { view == null }
+        val onBanner = bannerLayout?.takeIf { shown != null }?.hitTest(x, y, slop)
+        if (shown != null && onBanner != null) {
+            pressed = MessagePress.onBanner(onBanner, shown)
             pressedBanner = true
             render()
             return true
         }
         val onPanel = panelLayout?.hitTest(x, y, slop) ?: return false
-        pressed = onPanel
+        val v = view
+        pressed = MessagePress.onPanel(
+            onPanel,
+            v,
+            rows = if (v is MessageView.Inbox) rows(v) else emptyList(),
+            suggestions = open?.conversation?.suggestions.orEmpty(),
+            replies = quickReplies(),
+        )
         pressedBanner = false
         render()
         return true
     }
 
     /** The finger that [press] took moved or came up. */
-    fun onTouch(action: Int, x: Int, y: Int) {
+    override fun onTouch(action: Int, x: Int, y: Int, timeMs: Long) {
         val down = pressed ?: return
         val here = if (pressedBanner) bannerLayout?.hitTest(x, y, slop()) else panelLayout?.hitTest(x, y, slop())
         when (action) {
-            TouchMapping.ACTION_DRAG -> if (here != down) {
+            TouchMapping.ACTION_DRAG -> if (here != down.target) {
                 // Slid off: nothing happens on release, as on a phone.
                 pressed = null
                 render()
@@ -550,12 +591,12 @@ class MessageScreen(
             TouchMapping.ACTION_RELEASE -> {
                 pressed = null
                 render()
-                if (here == down) tap(down)
+                if (here == down.target) tap(down)
             }
         }
     }
 
-    fun cancel() {
+    override fun cancel() {
         if (pressed == null) return
         pressed = null
         render()
@@ -569,7 +610,7 @@ class MessageScreen(
     // ------------------------------------------------------------------ drawing
 
     /** Hands the painter what to draw now. */
-    fun render() {
+    override fun render() {
         if (!started) return
         val speaking = speaker?.speaking
         val now = SystemClock.uptimeMillis()
@@ -587,7 +628,7 @@ class MessageScreen(
             )
         }
         val panel = panelFrame(speaking)
-        paint(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed, theme))
+        paint(if (banner == null && panel == null) null else MessageFrame(banner, panel, pressed?.target, theme))
     }
 
     private fun panelFrame(speaking: String?): PanelFrame? {
@@ -598,7 +639,7 @@ class MessageScreen(
             layout = layout,
             view = v,
             conversation = read?.let { shown(it) },
-            inbox = if (v == MessageView.Inbox) inbox.unread.map { inboxItem(it) } else emptyList(),
+            inbox = if (v is MessageView.Inbox) rows(v).map { inboxItem(it) } else emptyList(),
             suggestions = if (v is MessageView.Replies) read?.conversation?.suggestions.orEmpty() else emptyList(),
             replies = if (v is MessageView.Replies) quickReplies() else emptyList(),
             speaking = read != null && speaking == read.conversation.key,
@@ -622,20 +663,22 @@ class MessageScreen(
             group = c.group,
             bubbles = unread.takeLast(MAX_BUBBLES).map { BubbleItem(it.sender, it.text, timeLabel(it.timeMs)) },
             avatar = read.avatar,
-            appIcon = reader.appIcon(c.packageName),
+            appIcon = apps.badge(c.packageName),
             read = inbox.unread.none { it.key == c.key },
         )
     }
 
     private fun inboxItem(c: Conversation): InboxItem {
         val read = reads[c.key]
+        val last = c.messages.lastOrNull()
         return InboxItem(
             title = c.title,
-            preview = c.preview,
-            time = c.newestUnreadMs?.let { timeLabel(it) }.orEmpty(),
-            count = c.unread.size,
+            // A conversation the owner answered last shows their own words.
+            preview = c.preview.ifEmpty { last?.let { if (it.fromMe) "You: ${it.text}" else it.text }.orEmpty() },
+            time = (c.newestUnreadMs ?: last?.timeMs)?.let { timeLabel(it) }.orEmpty(),
+            count = if (inbox.isUnread(c.key)) c.unread.size else 0,
             avatar = read?.avatar,
-            appIcon = reader.appIcon(c.packageName),
+            appIcon = apps.badge(c.packageName),
         )
     }
 

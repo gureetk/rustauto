@@ -1,5 +1,7 @@
 package ca.gureet.rustauto.overlay
 
+import androidx.car.app.model.Distance
+import ca.gureet.rustauto.carhost.CarDistance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -21,6 +23,31 @@ class NavFormatTest {
         assertEquals("1,2 km", NavFormat.distance(1.24, DistanceUnit.KILOMETERS_P1, Locale.GERMANY))
         assertEquals("0.5 mi", NavFormat.distance(0.5, DistanceUnit.MILES_P1, Locale.US))
         assertEquals("3.0 km", NavFormat.distance(3.0, DistanceUnit.KILOMETERS_P1, Locale.US))
+    }
+
+    @Test
+    fun theCarGetsMetresAndANumberWithoutItsUnit() {
+        assertEquals(CarDistance(250, "250", DistanceUnit.METERS), CarDistance.of(250.0, DistanceUnit.METERS, Locale.US))
+        assertEquals(CarDistance(1200, "1.2", DistanceUnit.KILOMETERS_P1), CarDistance.of(1.2, DistanceUnit.KILOMETERS_P1, Locale.US))
+        assertEquals(CarDistance(805, "0.5", DistanceUnit.MILES_P1), CarDistance.of(0.5, DistanceUnit.MILES_P1, Locale.US))
+        assertEquals(CarDistance(152, "500", DistanceUnit.FEET), CarDistance.of(500.0, DistanceUnit.FEET, Locale.US))
+        assertNull(CarDistance.of(Double.NaN, DistanceUnit.METERS))
+    }
+
+    @Test
+    fun unitsHaveTheCarAppLibrarysNumbers() {
+        val library = mapOf(
+            Distance.UNIT_METERS to DistanceUnit.METERS,
+            Distance.UNIT_KILOMETERS to DistanceUnit.KILOMETERS,
+            Distance.UNIT_KILOMETERS_P1 to DistanceUnit.KILOMETERS_P1,
+            Distance.UNIT_MILES to DistanceUnit.MILES,
+            Distance.UNIT_MILES_P1 to DistanceUnit.MILES_P1,
+            Distance.UNIT_FEET to DistanceUnit.FEET,
+            Distance.UNIT_YARDS to DistanceUnit.YARDS,
+        )
+        assertEquals(DistanceUnit.entries.toSet(), library.values.toSet())
+        library.forEach { (code, unit) -> assertEquals(unit, DistanceUnit.of(code)) }
+        assertEquals(DistanceUnit.METERS, DistanceUnit.of(99))
     }
 
     @Test

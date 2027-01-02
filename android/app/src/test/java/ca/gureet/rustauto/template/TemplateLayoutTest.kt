@@ -1,6 +1,7 @@
 package ca.gureet.rustauto.template
 
 import android.graphics.drawable.ColorDrawable
+import ca.gureet.rustauto.carhost.CarApps
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.overlay.AppImage
 import org.junit.Assert.assertEquals
@@ -80,7 +81,8 @@ class TemplateLayoutTest {
         toast: String? = null,
         appName: String? = null,
         endInCard: Boolean = false,
-    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast, appName, endInCard)
+        rules: ButtonRules = ButtonRules.of(CarApps.VELA_PACKAGE),
+    ) = TemplateLayout.compute(screen, area, density = 1f, scale = 1f, obstacles, state, measure, toast, appName, endInCard, rules)
 
     /** Vela while navigating: volume and a red End on the strip; re-centre and overview on the map. */
     private fun navigating(vararg extra: ScreenAction) = CarScreen(
@@ -158,6 +160,26 @@ class TemplateLayoutTest {
         assertEquals(TemplateTarget.Surface, l.hitTest(card.right - 10, card.bottom - 10))
         assertNull(l.card)
         assertNull(l.panel)
+    }
+
+    @Test
+    fun anAppWithoutRulesGetsOrdinaryButtons() {
+        val none = ButtonRules.of("com.example.maps")
+        // Search is a chip like the others.
+        val idle = layout(landing, appName = "Example", rules = none)
+        assertNull(idle.searchAction)
+        assertNull(idle.searchHint)
+        assertEquals(listOf(0, 1, 2, 3), idle.strip.map { it.action.handle })
+        // On a home list the title stays, and Search is in the strip.
+        val home = placeList(3).copy(header = ScreenHeader("Example", start = ScreenAction(ActionKind.APP_ICON)))
+        val list = layout(home, rules = none)
+        assertNull(list.searchAction)
+        assertNotNull(list.header)
+        assertTrue(list.strip.any { it.action.handle == 0 })
+        // A coloured main button stays on the map: nothing says it ends the drive.
+        val driving = layout(navigating(), obstacles = listOf(turnCard), endInCard = true, rules = none)
+        assertEquals(listOf(11), driving.strip.map { it.action.handle })
+        assertFalse(none.isEnd(driving.strip.single().action))
     }
 
     @Test

@@ -46,10 +46,19 @@ enum class Control {
     /** Rail: the unread conversations (Milestone 6), or back from them. */
     MESSAGES,
 
+    /** Rail: the phone's voice assistant (an opt-in setting). */
+    VOICE,
+
+    /** Rail: stop the video and start it again, for a car screen that's stuck (a debugging setting). */
+    RESTART_PICTURE,
+
     /** Rail: switch between split and full screen. */
     TOGGLE,
 
-    /** Rail: show the car's own screen. */
+    /** Rail: open the app launcher (a grid of the maps and music apps), or close it. */
+    APPS,
+
+    /** Show the car's own screen (a tile in the app launcher). */
     EXIT,
     PREVIOUS,
     PLAY_PAUSE,
@@ -58,7 +67,7 @@ enum class Control {
     /** The player's art and title (not its buttons): the media app full screen. */
     OPEN_PLAYER,
 
-    /** The turn card's X: the navigation app's End navigation button. */
+    /** The trip card's X: the navigation app's End navigation button. */
     END_NAVIGATION,
 }
 
@@ -205,6 +214,46 @@ data class DashboardLayout(
     /** [value] dp in pixels. */
     fun px(value: Float): Float = value * density
 
+    /**
+     * The same screen with the rail [t] of the way (0 to 1) from floating to
+     * docked for a full-screen app: along the screen's whole edge, flush with
+     * it. The clock and buttons only move with it, across the rail, so they
+     * stay under the driver's finger. Nothing else changes, the map's areas
+     * included.
+     */
+    fun docked(t: Float = 1f): DashboardLayout {
+        val margin = px(MARGIN_DP).roundToInt()
+        fun part(value: Int) = (value * t).roundToInt()
+        val shift = part(margin)
+        fun moved(r: PixelRect) = if (portrait) r.copy(top = r.top + shift) else r.copy(left = r.left - shift)
+        val across = moved(rail)
+        return copy(
+            rail = if (portrait) {
+                across.copy(left = rail.left - part(rail.left), width = rail.width + part(width - rail.width))
+            } else {
+                across.copy(top = rail.top - part(rail.top), height = rail.height + part(height - rail.height))
+            },
+            clock = moved(clock),
+            railButtons = railButtons.map { it.copy(rect = moved(it.rect)) },
+        )
+    }
+
+    /**
+     * Where the media, phone and launcher screens go, on a floating layout: a
+     * card over everything beside the rail (above it on a portrait screen),
+     * [MARGIN_DP] from the edges, or with [fullScreen] all of the screen the
+     * [docked] rail leaves.
+     */
+    fun appArea(fullScreen: Boolean): PixelRect {
+        val bar = if (fullScreen) docked().rail else rail
+        val m = if (fullScreen) 0 else px(MARGIN_DP).roundToInt()
+        return if (portrait) {
+            PixelRect(m, m, (width - 2 * m).coerceAtLeast(1), (bar.top - 2 * m).coerceAtLeast(1))
+        } else {
+            PixelRect(bar.right + m, m, (width - bar.right - 2 * m).coerceAtLeast(1), (height - 2 * m).coerceAtLeast(1))
+        }
+    }
+
     /** The buttons that take taps right now. */
     fun hits(withPlayer: Boolean): List<Hit> {
         val end = nav.end?.let { listOf(Hit(Control.END_NAVIGATION, it)) }.orEmpty()
@@ -225,14 +274,12 @@ data class DashboardLayout(
      */
     fun hitTest(x: Int, y: Int, withPlayer: Boolean, railOnly: Boolean = false): Control? {
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        val button = hits(withPlayer && !railOnly)
-            .filter { contains(it.rect, x, y, slop) && !(railOnly && it.control == Control.END_NAVIGATION) }
-            .minByOrNull { distanceToCentre(it.rect, x, y) }
-            ?.control
+        val hits = hits(withPlayer && !railOnly).filter { !(railOnly && it.control == Control.END_NAVIGATION) }
+        val button = PixelRect.nearest(hits, x, y, slop) { it.rect }?.control
         if (button != null || railOnly) return button
         val slots = player ?: return null
         val shown = !slots.mini || withPlayer
-        return if (shown && contains(slots.frame, x, y, 0)) Control.OPEN_PLAYER else null
+        return if (shown && slots.frame.contains(x, y)) Control.OPEN_PLAYER else null
     }
 
     companion object {
@@ -241,6 +288,8 @@ data class DashboardLayout(
         const val RAIL_BUTTON_DP = 56f
         /** The same gap between every pair of rail buttons. */
         const val RAIL_GAP_DP = 8f
+        /** The least it shrinks to on a rail that's a little short for all its buttons. */
+        const val RAIL_MIN_GAP_DP = 6f
         /** From the pill's ends to the clock and the last button; (72 - 56) / 2, as on its sides. */
         const val RAIL_PADDING_DP = 8f
         /** The clock with the phone's signal and battery under it. */
@@ -310,6 +359,8 @@ data class DashboardLayout(
             parts: OverlayParts,
             hasMedia: Boolean,
             portraitPlayer: PortraitPlayerSize = PortraitPlayerSize.STANDARD,
+            voiceButton: Boolean = false,
+            restartButton: Boolean = false,
         ): DashboardLayout {
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
@@ -359,7 +410,7 @@ data class DashboardLayout(
                 }
             }
 
-            val (clock, buttons) = railButtons(rail, portrait, ::px)
+            val (clock, buttons) = railButtons(rail, portrait, voiceButton, restartButton, ::px)
 
             val mini = slots?.takeIf { it.mini }?.frame
             // The card mustn't run into a mini player below it on the same side.
@@ -618,29 +669,40 @@ data class DashboardLayout(
 
         /**
          * The clock and buttons: the navigation app, music and messages after
-         * the clock, the split/full toggle and exit at the far end, with the
-         * same gap between every pair. On a rail too short for everything,
-         * the start buttons go first, last one first. The start buttons are
+         * the clock, the Restart picture button (with the setting on), the
+         * split/full toggle and the apps button at the far end, with the same
+         * gap between every pair. The gap shrinks a little (to
+         * [RAIL_MIN_GAP_DP]) if that makes room for everything. On a rail
+         * still too short, the voice button goes first, then Restart picture,
+         * then the start buttons, last one first. The start buttons are
          * centred: along a portrait rail, and between the clock and the end
          * buttons on a landscape one.
          */
         private fun railButtons(
             rail: PixelRect,
             portrait: Boolean,
+            voiceButton: Boolean,
+            restartButton: Boolean,
             px: (Float) -> Int,
         ): Pair<PixelRect, List<Hit>> {
             val size = px(RAIL_BUTTON_DP)
-            val gap = px(RAIL_GAP_DP)
             val pad = px(RAIL_PADDING_DP)
             val start = mutableListOf(Control.MAPS, Control.MUSIC, Control.MESSAGES)
-            val end = listOf(Control.TOGGLE, Control.EXIT)
+            if (voiceButton) start += Control.VOICE
+            val end = mutableListOf(Control.TOGGLE, Control.APPS)
+            if (restartButton) end.add(0, Control.RESTART_PICTURE)
 
             val length = if (portrait) rail.width else rail.height
             val clockLength = if (portrait) px(CLOCK_WIDTH_PORTRAIT_DP) else px(CLOCK_DP)
+            // One gap before each button.
+            fun roomForGap(): Int = (length - 2 * pad - clockLength) / (start.size + end.size) - size
+            while (start.isNotEmpty() && roomForGap() < px(RAIL_MIN_GAP_DP)) {
+                if (!start.remove(Control.VOICE) && !end.remove(Control.RESTART_PICTURE)) start.removeAt(start.lastIndex)
+            }
+            val gap = roomForGap().coerceIn(px(RAIL_MIN_GAP_DP), px(RAIL_GAP_DP))
             val minStart = pad + clockLength + gap
             fun groupLength(count: Int) = count * size + (count - 1).coerceAtLeast(0) * gap
             val startOfEnd = length - pad - groupLength(end.size)
-            while (start.isNotEmpty() && minStart + groupLength(start.size) + gap > startOfEnd) start.removeAt(start.lastIndex)
             // Centred along the rail (portrait), or between the clock and the end buttons (landscape).
             val startOffset = if (portrait) {
                 ((length - groupLength(start.size)) / 2)
@@ -664,15 +726,6 @@ data class DashboardLayout(
                 PixelRect(rail.left, rail.top + pad, rail.width, clockLength)
             }
             return clock to hits
-        }
-
-        private fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-            x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop
-
-        private fun distanceToCentre(r: PixelRect, x: Int, y: Int): Long {
-            val dx = (x - (r.left + r.width / 2)).toLong()
-            val dy = (y - (r.top + r.height / 2)).toLong()
-            return dx * dx + dy * dy
         }
     }
 }

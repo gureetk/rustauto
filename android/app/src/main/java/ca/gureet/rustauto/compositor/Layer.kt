@@ -2,8 +2,8 @@ package ca.gureet.rustauto.compositor
 
 /**
  * One thing the compositor draws into each video frame. Layers are stacked by
- * z order in a [LayerStack]; the compositor attaches, draws and detaches them
- * on its GL thread.
+ * z order in a [LayerStack]; the compositor attaches, updates, draws and
+ * detaches them on its GL thread.
  *
  * A car app's map (or the test pattern) is at the bottom, the turn cards
  * above it, and a status card on top.
@@ -12,7 +12,15 @@ interface Layer {
     /** GL thread: create GL objects. A context is current. */
     fun attach()
 
-    /** GL thread: draw into the frame the compositor is building. */
+    /**
+     * GL thread, whenever a frame is due: take in whatever is new, and say
+     * whether [draw] would now put something different in the frame than it
+     * last did. Called for hidden layers and skipped frames too, so whoever
+     * draws into the layer never waits for the car.
+     */
+    fun update(): Boolean
+
+    /** GL thread: draw what the last [update] found into the frame the compositor is building. */
     fun draw(renderer: GlRenderer)
 
     /** GL thread: free GL objects. The layer may be attached again later. */
@@ -30,11 +38,28 @@ class LayerStack {
     private var entries: List<Entry> = emptyList()
     private var nextOrder = 0L
 
+    /** The car app's map among the layers, while the app draws one; for [mirror]. */
+    @Volatile
+    var map: MapSource? = null
+
+    /** Where the compositor also draws a copy of [map], if anywhere. */
+    @Volatile
+    var mirror: MapMirror? = null
+
     /** Adds [layer] at [z]; higher z draws on top. Equal z keeps insertion order. */
     fun add(layer: Layer, z: Int) {
         synchronized(lock) {
             if (entries.any { it.layer === layer }) return
             entries = (entries + Entry(layer, z, nextOrder++))
+                .sortedWith(compareBy<Entry> { it.z }.thenBy { it.order })
+        }
+    }
+
+    /** Puts [layer] on top of the others at its z. */
+    fun raise(layer: Layer) {
+        synchronized(lock) {
+            val entry = entries.firstOrNull { it.layer === layer } ?: return
+            entries = (entries - entry + Entry(layer, entry.z, nextOrder++))
                 .sortedWith(compareBy<Entry> { it.z }.thenBy { it.order })
         }
     }
@@ -76,8 +101,12 @@ class LayerStack {
         /**
          * Messages (Milestone 6): the new-message banner and the conversation
          * panel, over the dashboard and the media screen but never over the
-         * rail, which they're laid out beside.
+         * rail, which they're laid out beside. With full screen apps the
+         * panel is one of them, at [Z_MEDIA].
          */
         const val Z_MESSAGES = 320
+
+        /** Debugging aids over everything, such as where a touch landed. */
+        const val Z_DEBUG = 400
     }
 }

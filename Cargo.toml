@@ -34,6 +34,8 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 jni = "0.22"
+# Safe wrappers for the few system calls std doesn't cover.
+rustix = { version = "1", default-features = false, features = ["std", "net"] }
 proptest = "1"
 
 [workspace.lints.rust]

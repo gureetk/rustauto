@@ -22,8 +22,14 @@ import androidx.core.graphics.PathParser
 import ca.gureet.rustauto.compositor.CanvasLayer
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.theme.Appearance
+import ca.gureet.rustauto.theme.CarIcon
 import ca.gureet.rustauto.theme.CarTheme
+import ca.gureet.rustauto.theme.CardMotion
+import ca.gureet.rustauto.theme.IconPainter
+import ca.gureet.rustauto.theme.Motion
 import ca.gureet.rustauto.theme.WidgetCards
+import ca.gureet.rustauto.theme.drawTextLine
+import ca.gureet.rustauto.theme.toRectF
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.max
@@ -132,7 +138,7 @@ data class MessageFrame(
  * Painted on the compositor's GL thread, only when the frame changes (every
  * frame while a countdown runs; then only the banner's countdown line).
  */
-class MessagePainter(private val part: Part) : CanvasLayer.Painter {
+class MessagePainter(private val part: Part, fullScreen: Boolean = false) : CanvasLayer.Painter {
     /** Which of the two this painter draws. */
     enum class Part { BANNER, PANEL }
 
@@ -143,12 +149,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val text = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val iconStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-    private val iconFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val icons = IconPainter()
     private val picture = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val matrix = Matrix()
     private val rect = RectF()
@@ -175,6 +176,15 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     /** In (1) or out (0), with the design's motion. */
     private val appearance = Appearance()
 
+    /** The panel's motion as a full-screen app, instead of [appearance]; null beside the map. */
+    val cardMotion: CardMotion? = if (fullScreen && part == Part.PANEL) CardMotion(CardMotion.Style.SLIDE, fullScreen = true) else null
+
+    /** The launcher tile the panel opens from next, set on the main thread ([openFrom]). */
+    private val nextOrigin = AtomicReference<PixelRect?>(null)
+
+    /** The tile the panel is growing out of, while it comes in. */
+    private var origin: PixelRect? = null
+
     /** The last frame shown, kept on screen while it goes out. */
     private var last: MessageFrame? = null
 
@@ -184,13 +194,25 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     /** The frame [dirty] clipped the next paint for; that paint draws it, not a newer one. */
     private var clipFor: MessageFrame? = null
 
-    private var paints = 0
-    private var paintNanos = 0L
-    private var slowestNanos = 0L
+    /**
+     * The next time the panel opens, it grows out of [tile] (a messaging
+     * app's launcher icon) instead of sliding in. Main thread, before [show].
+     */
+    fun openFrom(tile: PixelRect?) {
+        if (cardMotion != null) cardMotion.openFrom(tile) else nextOrigin.set(tile)
+    }
 
     private fun sync(next: MessageFrame?, nowMs: Long) {
         if (next != null) last = next
-        appearance.set(next != null, nowMs)
+        val wanted = next != null
+        if (cardMotion != null) return cardMotion.sync(wanted, nowMs)
+        if (wanted == appearance.shown) return
+        if (wanted) {
+            origin = nextOrigin.getAndSet(null)
+            appearance.show(nowMs, if (origin != null) Motion.ZOOM_MS else Motion.ENTER_MS)
+        } else {
+            appearance.hide(nowMs)
+        }
     }
 
     override fun needsPaint(): Boolean {
@@ -204,11 +226,15 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     override fun lingering(nowMs: Long): Boolean {
         val next = frame.get()
         sync(next, nowMs)
-        return next != null || appearance.value(nowMs) > 0f
+        return next != null || cardMotion?.visible(nowMs) ?: (appearance.value(nowMs) > 0f)
     }
 
     override fun motion(nowMs: Long): CanvasLayer.LayerMotion {
         sync(frame.get(), nowMs)
+        if (cardMotion != null) {
+            val l = last?.panel?.layout
+            return cardMotion.motion(nowMs, l?.frame, l?.unit ?: 1f)
+        }
         val value = appearance.value(nowMs)
         val f = last ?: return CanvasLayer.LayerMotion(value)
         if (!appearance.running(nowMs)) return CanvasLayer.LayerMotion(value)
@@ -221,6 +247,14 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             }
             Part.PANEL -> {
                 val l = f.panel?.layout ?: return CanvasLayer.LayerMotion(value)
+                val from = origin
+                if (from != null && appearance.shown && !Motion.reduced) {
+                    // Opened from a launcher tile: it grows out of the app's icon.
+                    val z = Motion.zoom(from, l.frame, value)
+                    val cx = l.frame.left + l.frame.width / 2
+                    val cy = l.frame.top + l.frame.height / 2
+                    return CanvasLayer.LayerMotion(value, z.dx.roundToInt(), z.dy.roundToInt(), z.scale, cx, cy)
+                }
                 val slide = (l.unit * appearance.slideDp(nowMs)).roundToInt()
                 // From the side it stands on: the right of a landscape screen, the bottom of a portrait one.
                 if (l.column != null && l.column.left == 0) {
@@ -255,7 +289,6 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val current = clipFor ?: frame.get()
         clipFor = null
         val now = SystemClock.uptimeMillis()
-        val start = SystemClock.elapsedRealtimeNanos()
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
         height = canvas.height
         if (current != null) {
@@ -269,32 +302,14 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             }
         }
         painted.set(current)
-        recordPaint(SystemClock.elapsedRealtimeNanos() - start, canvas)
     }
-
-    /** Logs the first paint, then a summary every [PAINTS_PER_LOG] paints, like the dashboard. */
-    private fun recordPaint(nanos: Long, canvas: Canvas) {
-        paints++
-        paintNanos += nanos
-        slowestNanos = max(slowestNanos, nanos)
-        val name = part.name.lowercase()
-        if (paints == 1) {
-            Log.i(TAG, "messages $name: first paint ${ms(nanos)} ms at ${canvas.width}x${canvas.height}")
-        } else if (paints % PAINTS_PER_LOG == 0) {
-            Log.i(TAG, "messages $name: $PAINTS_PER_LOG paints, average ${ms(paintNanos / PAINTS_PER_LOG)} ms, slowest ${ms(slowestNanos)} ms")
-            paintNanos = 0L
-            slowestNanos = 0L
-        }
-    }
-
-    private fun ms(nanos: Long): String = "%.1f".format(nanos / 1_000_000f)
 
     // ------------------------------------------------------------------ banner
 
     private fun drawBanner(canvas: Canvas, b: BannerFrame, pressed: MessageTarget?, now: Long) {
         val l = b.layout
         val u = l.unit
-        val frameRect = rectOf(l.frame)
+        val frameRect = l.frame.toRectF()
         // A row as tall as the mini player or the thin strip is a pill, like them.
         val corner = if (l.shape == BannerShape.ROW && l.frame.height < 96f * u) l.frame.height / 2f else 28f * u
         cards.draw(canvas, frameRect, corner, t, u)
@@ -313,25 +328,25 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                 text.typeface = medium
                 text.textSize = 20f * u
                 text.color = t.onSurface
-                drawLine(canvas, c.title, left, l.text.right.toFloat(), nameTop, 24f * u, false)
+                canvas.drawTextLine(text, c.title, left, l.text.right.toFloat(), nameTop, 24f * u, false)
                 text.typeface = Typeface.DEFAULT
                 text.textSize = 14f * u
                 text.color = t.onSurfaceVariant
-                drawLine(canvas, "${c.appLabel} · now", left, l.text.right.toFloat(), nameTop + 24f * u, 17f * u, false)
+                canvas.drawTextLine(text, "${c.appLabel} · now", left, l.text.right.toFloat(), nameTop + 24f * u, 17f * u, false)
                 val top = l.avatar.bottom + 8f * u
                 drawWords(canvas, words, b.showText, l.text.left.toFloat(), top, l.text.width, l.lines, 17f * u, 22f * u, center = false, color = t.onSurface)
             }
             BannerShape.PANEL -> {
                 val pad = 16f * u
-                drawIcon(canvas, Icon.CHAT, l.frame.left + pad + 8f * u, l.frame.top + 27f * u, 16f * u, t.onSurfaceVariant)
+                icons.draw(canvas, Icon.CHAT, l.frame.left + pad + 8f * u, l.frame.top + 27f * u, 16f * u, t.onSurfaceVariant)
                 text.typeface = Typeface.DEFAULT
                 text.textSize = 14f * u
                 text.color = t.onSurfaceVariant
-                drawLine(canvas, "${c.appLabel} · now", l.frame.left + pad + 24f * u, l.frame.right - pad, l.frame.top + 18f * u, 18f * u, false)
+                canvas.drawTextLine(text, "${c.appLabel} · now", l.frame.left + pad + 24f * u, l.frame.right - pad, l.frame.top + 18f * u, 18f * u, false)
                 text.typeface = medium
                 text.textSize = 20f * u
                 text.color = t.onSurface
-                drawLine(canvas, c.title, l.text.left.toFloat(), l.text.right.toFloat(), l.text.top.toFloat(), 26f * u, true)
+                canvas.drawTextLine(text, c.title, l.text.left.toFloat(), l.text.right.toFloat(), l.text.top.toFloat(), 26f * u, true)
                 drawWords(canvas, words, b.showText, l.text.left.toFloat(), l.text.top + 32f * u, l.text.width, l.lines, 17f * u, 22f * u, center = true, color = t.onSurface)
             }
             BannerShape.ROW -> {
@@ -344,12 +359,12 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                 text.color = t.onSurface
                 val right = l.text.right.toFloat()
                 val name = TextUtils.ellipsize(c.title, text, l.text.width * 0.7f, TextUtils.TruncateAt.END).toString()
-                drawLine(canvas, name, l.text.left.toFloat(), right, top, nameHeight, false)
+                canvas.drawTextLine(text, name, l.text.left.toFloat(), right, top, nameHeight, false)
                 val nameWidth = text.measureText(name)
                 text.typeface = Typeface.DEFAULT
                 text.textSize = 14f * u
                 text.color = t.onSurfaceVariant
-                drawLine(canvas, "${c.appLabel} · now", l.text.left + nameWidth + 8f * u, right, top + 1f * u, nameHeight, false)
+                canvas.drawTextLine(text, "${c.appLabel} · now", l.text.left + nameWidth + 8f * u, right, top + 1f * u, nameHeight, false)
                 drawWords(canvas, words, b.showText, l.text.left.toFloat(), top + nameHeight, l.text.width, l.lines, 16f * u, lineHeight, center = false, color = t.onSurfaceVariant)
             }
         }
@@ -408,7 +423,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         text.textSize = size
         text.color = if (showText) color else t.onSurfaceVariant
         if (lines <= 1) {
-            drawLine(canvas, words, left, left + width, top, lineHeight, center)
+            canvas.drawTextLine(text, words, left, left + width, top, lineHeight, center)
             return
         }
         val layout = wrap(words, width, lines, lineHeight, if (center) Layout.Alignment.ALIGN_CENTER else Layout.Alignment.ALIGN_NORMAL)
@@ -424,7 +439,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val l = p.layout
         val u = l.unit
         // A widget card like the others; it covers the music player under it.
-        cards.draw(canvas, rectOf(l.frame), 28f * u, t, u)
+        cards.draw(canvas, l.frame.toRectF(), if (l.fullScreen) 0f else 28f * u, t, u)
 
         val view = p.view
         val backTarget = if (view is MessageView.Sending) MessageTarget.Undo else MessageTarget.Back
@@ -436,7 +451,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             is MessageView.Thread -> if (c != null) drawThread(canvas, p, c, pressed)
             is MessageView.Replies -> if (c != null) drawReplies(canvas, p, c, pressed)
             is MessageView.Sending -> if (c != null) drawSending(canvas, p, c, view.text, pressed, now)
-            MessageView.Inbox -> drawInbox(canvas, p, pressed)
+            is MessageView.Inbox -> drawInbox(canvas, p, pressed)
         }
     }
 
@@ -447,7 +462,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         text.typeface = medium
         text.textSize = 20f * u
         text.color = t.onSurface
-        drawLine(canvas, title, area.left.toFloat(), area.right.toFloat(), top, 26f * u, false)
+        canvas.drawTextLine(text, title, area.left.toFloat(), area.right.toFloat(), top, 26f * u, false)
         var left = area.left.toFloat()
         if (bars) {
             drawBars(canvas, left, top + 26f * u + 2f * u, u)
@@ -456,7 +471,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         text.typeface = Typeface.DEFAULT
         text.textSize = 14f * u
         text.color = subtitleColor
-        drawLine(canvas, subtitle, left, area.right.toFloat(), top + 26f * u, 18f * u, false)
+        canvas.drawTextLine(text, subtitle, left, area.right.toFloat(), top + 26f * u, 18f * u, false)
     }
 
     /** A small sound-level mark: the voice is reading. */
@@ -507,7 +522,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             drawPill(canvas, r, word, icon, bg, fg, down, u, 16f)
             return
         }
-        val area = rectOf(r)
+        val area = r.toRectF()
         val radius = 24f * u
         fill.color = bg
         canvas.drawRoundRect(area, radius, radius, fill)
@@ -517,11 +532,11 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         }
         val block = 24f * u + 4f * u + 18f * u
         val top = area.top + (area.height() - block) / 2f
-        drawIcon(canvas, icon, area.centerX(), top + 12f * u, 24f * u, fg)
+        icons.draw(canvas, icon, area.centerX(), top + 12f * u, 24f * u, fg)
         text.typeface = medium
         text.textSize = 14f * u
         text.color = fg
-        drawLine(canvas, word, area.left + 4f * u, area.right - 4f * u, top + 28f * u, 18f * u, true)
+        canvas.drawTextLine(text, word, area.left + 4f * u, area.right - 4f * u, top + 28f * u, 18f * u, true)
     }
 
     /**
@@ -540,7 +555,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         outgoing: Pair<String, String>?,
     ) {
         canvas.save()
-        canvas.clipRect(rectOf(area))
+        canvas.clipRect(area.toRectF())
         val padX = 14f * u
         val padY = 10f * u
         val maxWidth = (area.width - 18f * u).toInt().coerceAtLeast(1)
@@ -568,7 +583,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             text.textSize = 13f * u
             text.color = t.onSurfaceVariant
             val statusWidth = text.measureText(status)
-            drawLine(canvas, status, area.right - statusWidth, area.right.toFloat(), rect.bottom + 4f * u, statusHeight, false)
+            canvas.drawTextLine(text, status, area.right - statusWidth, area.right.toFloat(), rect.bottom + 4f * u, statusHeight, false)
             bottom = top - 12f * u
         }
 
@@ -608,7 +623,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                 text.typeface = semibold
                 text.textSize = 13f * u
                 text.color = t.onSurfaceVariant
-                drawLine(canvas, sender, rect.left + padX, rect.right - padX, rect.top + padY, senderHeight, false)
+                canvas.drawTextLine(text, sender, rect.left + padX, rect.right - padX, rect.top + padY, senderHeight, false)
             }
             text.typeface = Typeface.DEFAULT
             text.textSize = 17f * u
@@ -620,7 +635,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             text.typeface = Typeface.DEFAULT
             text.textSize = 13f * u
             text.color = t.onSurfaceVariant
-            drawLine(canvas, bubble.time, area.left.toFloat(), area.right.toFloat(), rect.bottom + 4f * u, timeHeight, false)
+            canvas.drawTextLine(text, bubble.time, area.left.toFloat(), area.right.toFloat(), rect.bottom + 4f * u, timeHeight, false)
             bottom = top - 12f * u
             if (bottom <= area.top) break
         }
@@ -640,14 +655,14 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             text.typeface = Typeface.DEFAULT
             text.textSize = 14f * u
             text.color = t.onSurfaceVariant
-            drawLine(canvas, name, r.left.toFloat(), r.right.toFloat(), r.top.toFloat(), r.height.toFloat(), false)
+            canvas.drawTextLine(text, name, r.left.toFloat(), r.right.toFloat(), r.top.toFloat(), r.height.toFloat(), false)
         }
         for ((target, r) in l.targets) {
             val down = pressed == target
             when (target) {
                 is MessageTarget.Suggestion -> {
                     val words = p.suggestions.getOrNull(target.index) ?: continue
-                    val area = rectOf(r)
+                    val area = r.toRectF()
                     val radius = area.height() / 2f
                     if (down) {
                         fill.color = t.pressed
@@ -660,11 +675,11 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                     text.typeface = Typeface.DEFAULT
                     text.textSize = 16f * u
                     text.color = t.onSurface
-                    drawLine(canvas, words, area.left + 14f * u, area.right - 14f * u, area.top, area.height(), true)
+                    canvas.drawTextLine(text, words, area.left + 14f * u, area.right - 14f * u, area.top, area.height(), true)
                 }
                 is MessageTarget.QuickReply -> {
                     val words = p.replies.getOrNull(target.index) ?: continue
-                    val area = rectOf(r)
+                    val area = r.toRectF()
                     val radius = 16f * u
                     fill.color = t.surfaceTonal
                     canvas.drawRoundRect(area, radius, radius, fill)
@@ -672,11 +687,11 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                         fill.color = t.pressed
                         canvas.drawRoundRect(area, radius, radius, fill)
                     }
-                    drawIcon(canvas, Icon.SEND, area.right - 12f * u - 11f * u, area.centerY(), 22f * u, t.accent)
+                    icons.draw(canvas, Icon.SEND, area.right - 12f * u - 11f * u, area.centerY(), 22f * u, t.accent)
                     text.typeface = Typeface.DEFAULT
                     text.textSize = 17f * u
                     text.color = t.onSurface
-                    drawLine(canvas, words, area.left + 16f * u, area.right - 46f * u, area.top, area.height(), false)
+                    canvas.drawTextLine(text, words, area.left + 16f * u, area.right - 46f * u, area.top, area.height(), false)
                 }
                 else -> Unit
             }
@@ -699,7 +714,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             drawBubbles(canvas, area, c.copy(bubbles = last), u, outlineNewest = false, maxLines = 2, outgoing = reply to status)
         }
         val bar = l.sendingBar ?: return
-        val area = rectOf(bar)
+        val area = bar.toRectF()
         fill.color = t.surfaceTonal
         canvas.drawRoundRect(area, 22f * u, 22f * u, fill)
         // The back button undoes too; the pill is the other Undo target.
@@ -707,19 +722,19 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val textRight = (undo?.left?.toFloat() ?: area.right) - 12f * u
         if (p.sent || p.sendFailed) {
             val icon = if (p.sendFailed) Icon.CLOSE else Icon.CHECK
-            drawIcon(canvas, icon, area.left + 16f * u + 12f * u, area.centerY(), 24f * u, if (p.sendFailed) t.error else t.onSurface)
+            icons.draw(canvas, icon, area.left + 16f * u + 12f * u, area.centerY(), 24f * u, if (p.sendFailed) t.error else t.onSurface)
             text.typeface = Typeface.DEFAULT
             text.textSize = 16f * u
             text.color = t.onSurface
             val words = if (p.sendFailed) "${c.appLabel} didn't take the reply" else "Sent to ${c.title}"
-            drawLine(canvas, words, area.left + 52f * u, area.right - 16f * u, area.top, area.height(), false)
+            canvas.drawTextLine(text, words, area.left + 52f * u, area.right - 16f * u, area.top, area.height(), false)
             return
         }
         text.typeface = Typeface.DEFAULT
         text.textSize = 16f * u
         text.color = t.onSurface
         val top = area.centerY() - 16f * u
-        drawLine(canvas, "Sending to ${c.title}", area.left + 16f * u, textRight, top, 20f * u, false)
+        canvas.drawTextLine(text, "Sending to ${c.title}", area.left + 16f * u, textRight, top, 20f * u, false)
         rect.set(area.left + 16f * u, top + 26f * u, textRight, top + 30f * u)
         fill.color = track()
         canvas.drawRoundRect(rect, 2f * u, 2f * u, fill)
@@ -733,8 +748,9 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
     private fun drawInbox(canvas: Canvas, p: PanelFrame, pressed: MessageTarget?) {
         val l = p.layout
         val u = l.unit
-        val count = p.inbox.size
-        drawTitle(canvas, l, "Messages", if (count == 0) "No new messages" else "$count unread", t.onSurfaceVariant)
+        val view = p.view as? MessageView.Inbox
+        val unread = p.inbox.count { it.count > 0 }
+        drawTitle(canvas, l, view?.label ?: "Messages", if (unread == 0) "No new messages" else "$unread unread", t.onSurfaceVariant)
         for ((target, r) in l.targets) {
             val down = pressed == target
             when (target) {
@@ -746,16 +762,25 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
                 else -> Unit
             }
         }
-        if (count == 0) {
+        if (p.inbox.isEmpty()) {
+            val left = l.frame.left.toFloat()
+            val right = l.frame.right.toFloat()
+            val middle = l.frame.top + l.frame.height / 2f
+            val label = view?.label
             text.typeface = Typeface.DEFAULT
             text.textSize = 18f * u
             text.color = t.onSurfaceVariant
-            drawLine(canvas, "You're all caught up", l.frame.left.toFloat(), l.frame.right.toFloat(), l.frame.top + l.frame.height / 2f - 12f * u, 24f * u, true)
+            canvas.drawTextLine(text, "You're all caught up", left, right, middle - if (label == null) 12f * u else 24f * u, 24f * u, true)
+            if (label != null) {
+                // An app's own list only has what its notifications hold.
+                text.textSize = 14f * u
+                canvas.drawTextLine(text, "New messages from $label show up here", left, right, middle + 4f * u, 20f * u, true)
+            }
         }
     }
 
     private fun drawInboxRow(canvas: Canvas, r: PixelRect, item: InboxItem, down: Boolean, u: Float) {
-        val area = rectOf(r)
+        val area = r.toRectF()
         val radius = 22f * u
         fill.color = t.surfaceTonal
         canvas.drawRoundRect(area, radius, radius, fill)
@@ -773,7 +798,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         text.textSize = 13f * u
         val timeWidth = text.measureText(item.time)
         text.color = t.onSurfaceVariant
-        drawLine(canvas, item.time, right - timeWidth, right, top, 22f * u, false)
+        canvas.drawTextLine(text, item.time, right - timeWidth, right, top, 22f * u, false)
         // The count pill goes right after the name.
         val countLabel = if (item.count > 9) "9+" else item.count.toString()
         text.typeface = BOLD
@@ -784,7 +809,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val nameRoom = right - timeWidth - 8f * u - pillWidth - 8f * u - left
         val name = TextUtils.ellipsize(item.title, text, max(nameRoom, 0f), TextUtils.TruncateAt.END).toString()
         text.color = t.onSurface
-        drawLine(canvas, name, left, left + max(nameRoom, 0f), top, 22f * u, false)
+        canvas.drawTextLine(text, name, left, left + max(nameRoom, 0f), top, 22f * u, false)
         if (item.count > 0) {
             // The same unread badge as on the rail.
             val pillLeft = left + text.measureText(name) + 8f * u
@@ -794,12 +819,12 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             text.typeface = BOLD
             text.textSize = 13f * u
             text.color = t.onError
-            drawLine(canvas, countLabel, rect.left, rect.right, rect.top, rect.height(), true)
+            canvas.drawTextLine(text, countLabel, rect.left, rect.right, rect.top, rect.height(), true)
         }
         text.typeface = Typeface.DEFAULT
         text.textSize = 15f * u
         text.color = t.onSurfaceVariant
-        drawLine(canvas, item.preview, left, right, top + 24f * u, 20f * u, false)
+        canvas.drawTextLine(text, item.preview, left, right, top + 24f * u, 20f * u, false)
     }
 
     // ------------------------------------------------------------------ shared pieces
@@ -828,7 +853,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             text.typeface = medium
             text.textSize = size * 0.36f
             text.color = t.onSurface
-            drawLine(canvas, initials(name), cx - radius, cx + radius, cy - radius, size, true)
+            canvas.drawTextLine(text, initials(name), cx - radius, cx + radius, cy - radius, size, true)
         }
         // The design's badge: 20 dp on a 44 dp avatar, poking past its corner, ringed 2 dp.
         val badge = size * 0.45f
@@ -840,7 +865,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         if (!drawCircleBitmap(canvas, appIcon, bx, by, inner)) {
             fill.color = t.onSurfaceVariant
             canvas.drawCircle(bx, by, inner, fill)
-            drawIcon(canvas, Icon.CHAT_FILLED, bx, by, inner * 1.2f, opaque(t.surface))
+            icons.draw(canvas, Icon.CHAT_FILLED, bx, by, inner * 1.2f, opaque(t.surface))
         }
     }
 
@@ -860,7 +885,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
 
     /** A pill button with [icon] and [word] side by side, or the icon alone without a word. */
     private fun drawPill(canvas: Canvas, r: PixelRect, word: String?, icon: Icon, bg: Int, fg: Int, down: Boolean, u: Float, size: Float) {
-        val area = rectOf(r)
+        val area = r.toRectF()
         val radius = area.height() / 2f
         fill.color = bg
         canvas.drawRoundRect(area, radius, radius, fill)
@@ -869,7 +894,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             canvas.drawRoundRect(area, radius, radius, fill)
         }
         if (word == null) {
-            drawIcon(canvas, icon, area.centerX(), area.centerY(), 24f * u, fg)
+            icons.draw(canvas, icon, area.centerX(), area.centerY(), 24f * u, fg)
             return
         }
         text.typeface = medium
@@ -881,8 +906,8 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         val shown = TextUtils.ellipsize(word, text, max(room, 0f), TextUtils.TruncateAt.END).toString()
         val width = iconSize + gap + text.measureText(shown)
         val left = area.centerX() - width / 2f
-        drawIcon(canvas, icon, left + iconSize / 2f, area.centerY(), iconSize, fg)
-        drawLine(canvas, shown, left + iconSize + gap, area.right, area.top, area.height(), false)
+        icons.draw(canvas, icon, left + iconSize / 2f, area.centerY(), iconSize, fg)
+        canvas.drawTextLine(text, shown, left + iconSize + gap, area.right, area.top, area.height(), false)
     }
 
     private fun drawRound(canvas: Canvas, r: PixelRect, icon: Icon, bg: Int, fg: Int, down: Boolean, iconSize: Float) {
@@ -895,7 +920,7 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
             fill.color = pressedOn(fg)
             canvas.drawCircle(cx, cy, radius, fill)
         }
-        drawIcon(canvas, icon, cx, cy, iconSize, fg)
+        icons.draw(canvas, icon, cx, cy, iconSize, fg)
     }
 
     /** The pressed overlay on a button whose icon and words are [fg]: 12% of it (8% on cards). */
@@ -936,33 +961,8 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         return widest
     }
 
-    /** One line of text, ellipsized to fit between [left] and [right], centred vertically in [height]. */
-    private fun drawLine(canvas: Canvas, value: String, left: Float, right: Float, top: Float, height: Float, center: Boolean) {
-        val width = right - left
-        if (width <= 0f || value.isEmpty()) return
-        val shown = TextUtils.ellipsize(value, text, width, TextUtils.TruncateAt.END).toString()
-        val metrics = text.fontMetrics
-        val baseline = top + (height - (metrics.descent - metrics.ascent)) / 2f - metrics.ascent
-        val x = if (center) left + (width - text.measureText(shown)) / 2f else left
-        canvas.drawText(shown, x, baseline, text)
-    }
-
-    private fun drawIcon(canvas: Canvas, icon: Icon, cx: Float, cy: Float, size: Float, color: Int) {
-        val scale = size / ICON_UNITS
-        canvas.save()
-        canvas.translate(cx - size / 2f, cy - size / 2f)
-        canvas.scale(scale, scale)
-        val paint = if (icon.filled) iconFill else iconStroke
-        paint.color = color
-        if (!icon.filled) paint.strokeWidth = ICON_STROKE
-        canvas.drawPath(icon.path, paint)
-        canvas.restore()
-    }
-
-    private fun rectOf(r: PixelRect) = RectF(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
-
     /** The message icons, as 24x24 vector paths (the same shapes as the design mockups). */
-    private enum class Icon(data: String, val filled: Boolean) {
+    private enum class Icon(data: String, override val filled: Boolean) : CarIcon {
         SPEAKER("M4 9v6h4l5 4V5L8 9zM16.5 8.5a5 5 0 0 1 0 7M19 6a9 9 0 0 1 0 12", filled = false),
         REPLY("M10 8L4 13l6 5M4 13h10a6 6 0 0 1 6 6", filled = false),
         CHECK("M5 12.5l4.5 4.5L19 7.5", filled = false),
@@ -981,14 +981,11 @@ class MessagePainter(private val part: Part) : CanvasLayer.Painter {
         ),
         ;
 
-        val path: Path = PathParser.createPathFromPathData(data)
+        override val path: Path = PathParser.createPathFromPathData(data)
     }
 
     private companion object {
         const val TAG = "rustauto"
-        const val PAINTS_PER_LOG = 60
-        const val ICON_UNITS = 24f
-        const val ICON_STROKE = 2f
 
         val BOLD: Typeface = Typeface.create(Typeface.DEFAULT, 700, false)
 

@@ -89,6 +89,16 @@ pub enum FramingError {
         max: usize,
     },
 
+    /// Too much was announced in messages on several channels that aren't
+    /// complete yet.
+    #[error("unfinished messages add up to {len} bytes, more than {max}")]
+    TooMuchUnfinished {
+        /// Declared length of all unfinished messages in bytes.
+        len: usize,
+        /// Maximum allowed in bytes.
+        max: usize,
+    },
+
     /// A fragment arrived out of order for a channel's current reassembly state.
     #[error("out-of-order fragment on channel {channel}: {kind}")]
     OutOfOrderFragment {
@@ -268,15 +278,6 @@ pub enum SessionError {
         channel: u8,
         /// Big-endian 16-bit AAP message id.
         id: u16,
-    },
-
-    /// Head unit requested an unsupported AAP protocol version.
-    #[error("unsupported AAP protocol version {major}.{minor}")]
-    VersionMismatch {
-        /// Major version requested by the head unit.
-        major: u16,
-        /// Minor version requested by the head unit.
-        minor: u16,
     },
 
     /// Failed to decode a message id, raw integer fields, or protobuf payload.

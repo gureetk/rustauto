@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ra_background">#FFF5F4F1</color>
+    <color name="ra_card">#FFFFFFFF</color>
+    <color name="ra_hero">#FFB9EBF8</color>
+    <color name="ra_on_hero">#FF001F27</color>
+    <color name="ra_on_surface">#FF1A1A1C</color>
+    <color name="ra_on_surface_variant">#FF58585E</color>
+    <color name="ra_primary">#FF00677A</color>
+    <color name="ra_on_primary">#FFFFFFFF</color>
+    <color name="ra_tonal">#FFD7EEF4</color>
+    <color name="ra_on_tonal">#FF00363F</color>
+    <color name="ra_outline">#FF8A8A90</color>
+    <color name="ra_track_off">#FFE9E6E1</color>
+    <color name="ra_error">#FFB3261E</color>
+</resources>

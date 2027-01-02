@@ -247,6 +247,28 @@ impl RustlsBackend {
     }
 }
 
+/// Returns the index of the identity to offer after a head unit rejected
+/// `failed_index`: the next one, starting over after the last.
+#[must_use]
+pub fn next_identity(identities: &[PhoneIdentity], failed_index: usize) -> usize {
+    let next = failed_index
+        .saturating_add(1)
+        .checked_rem(identities.len())
+        .unwrap_or(0);
+    if next != failed_index {
+        let next_label = identities
+            .get(next)
+            .map_or("<unknown>", PhoneIdentity::label);
+        tracing::warn!(
+            previous_identity = failed_index,
+            next_identity = next,
+            next_label = %next_label,
+            "certificate rejected by head unit; next session will try identity #{next} ('{next_label}')"
+        );
+    }
+    next
+}
+
 impl TlsBackend for RustlsBackend {
     fn new_session(&self, identity_index: usize) -> Result<Box<dyn TlsSession>, TlsError> {
         let Some(identity) = self.identities.get(identity_index) else {

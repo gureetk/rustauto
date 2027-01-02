@@ -4,7 +4,6 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -19,11 +18,12 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
+import ca.gureet.rustauto.LogNames
 import ca.gureet.rustauto.messages.MessageSettings
 import ca.gureet.rustauto.messages.MessagingReader
 import ca.gureet.rustauto.messages.NotificationFeed
-import kotlin.math.max
-import kotlin.math.roundToInt
+import ca.gureet.rustauto.theme.AppDetails
+import ca.gureet.rustauto.theme.fitWithin
 
 /** What's playing on the phone, for the car screen's player. */
 data class NowPlaying(
@@ -61,11 +61,15 @@ class MediaListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         if (sbn == null || sbn.packageName == packageName) return
-        if (NotificationFeed.watching && sbn.notification.flags and Notification.FLAG_ONGOING_EVENT == 0) {
-            // What each app posts during a session, to see why a message didn't show. No message text.
-            Log.i("rustauto", "messages: notification from ${sbn.packageName}: ${MessagingReader.describe(sbn)}")
+        val messaging = MessagingReader.isMessaging(sbn, packageName)
+        // An app can post messages without MessagingStyle, which rustauto can't show.
+        val message = messaging || sbn.notification.category == Notification.CATEGORY_MESSAGE
+        if (message && NotificationFeed.watching && sbn.notification.flags and Notification.FLAG_ONGOING_EVENT == 0) {
+            // What messaging apps post during a session, to see why a message didn't show. No message text, and
+            // nothing about other apps' notifications.
+            Log.i("rustauto", "messages: notification from ${LogNames.app(sbn.packageName)}: ${MessagingReader.describe(sbn)}")
         }
-        if (!MessagingReader.isMessaging(sbn, packageName)) return
+        if (!messaging) return
         MessageSettings.rememberApp(this, sbn.packageName)
         NotificationFeed.posted(sbn, rankingMap)
     }
@@ -102,11 +106,19 @@ object MediaAccess {
  */
 class MediaWatcher(
     private val context: Context,
+    private val apps: AppDetails,
     private val onChange: (NowPlaying?) -> Unit,
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val sessions = context.getSystemService(MediaSessionManager::class.java)
     private var controller: MediaController? = null
+
+    /**
+     * [controller]'s track details, as last reported. Reading them from the
+     * session copies the album art across each time, as a new bitmap, so
+     * that's only done once per session.
+     */
+    private var metadata: MediaMetadata? = null
     private var started = false
     private var artSource: Bitmap? = null
     private var artScaled: Bitmap? = null
@@ -116,7 +128,10 @@ class MediaWatcher(
     }
 
     private val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            this@MediaWatcher.metadata = metadata
+            publish()
+        }
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             // Another app may have started playing; prefer it.
@@ -152,6 +167,7 @@ class MediaWatcher(
         sessions?.removeOnActiveSessionsChangedListener(sessionsListener)
         controller?.unregisterCallback(callback)
         controller = null
+        metadata = null
     }
 
     /** Pauses if playing, plays otherwise. */
@@ -161,6 +177,14 @@ class MediaWatcher(
             PlaybackState.STATE_PLAYING, PlaybackState.STATE_BUFFERING -> c.transportControls.pause()
             else -> c.transportControls.play()
         }
+    }
+
+    fun play() {
+        controller?.transportControls?.play()
+    }
+
+    fun pause() {
+        controller?.transportControls?.pause()
     }
 
     fun next() {
@@ -192,7 +216,8 @@ class MediaWatcher(
             current?.unregisterCallback(callback)
             controller = chosen
             chosen?.registerCallback(callback, main)
-            Log.i(TAG, "media session: ${chosen?.packageName ?: "none"}")
+            metadata = chosen?.metadata
+            Log.i(TAG, "media session: ${chosen?.let { LogNames.app(it.packageName) } ?: "none"}")
         }
         publish()
     }
@@ -202,7 +227,7 @@ class MediaWatcher(
     }
 
     private fun snapshot(c: MediaController): NowPlaying {
-        val meta = c.metadata
+        val meta = metadata
         val state = c.playbackState
         fun text(vararg keys: String): String =
             keys.firstNotNullOfOrNull { key -> meta?.getString(key)?.takeIf { it.isNotBlank() } }.orEmpty()
@@ -215,7 +240,7 @@ class MediaWatcher(
             durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0) ?: 0L,
         )
         return NowPlaying(
-            appLabel = appLabel(c.packageName),
+            appLabel = apps.label(c.packageName),
             packageName = c.packageName,
             title = text(MediaMetadata.METADATA_KEY_TITLE, MediaMetadata.METADATA_KEY_DISPLAY_TITLE),
             artist = text(
@@ -243,28 +268,10 @@ class MediaWatcher(
     }
 
     private fun scaled(bitmap: Bitmap): Bitmap? = try {
-        val longest = max(bitmap.width, bitmap.height)
-        if (longest <= ART_MAX_PX) {
-            bitmap
-        } else {
-            val ratio = ART_MAX_PX.toFloat() / longest
-            Bitmap.createScaledBitmap(
-                bitmap,
-                (bitmap.width * ratio).roundToInt().coerceAtLeast(1),
-                (bitmap.height * ratio).roundToInt().coerceAtLeast(1),
-                true,
-            )
-        }
+        bitmap.fitWithin(ART_MAX_PX)
     } catch (e: RuntimeException) {
         Log.w(TAG, "album art unusable", e)
         null
-    }
-
-    private fun appLabel(packageName: String): String = try {
-        val pm = context.packageManager
-        pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString()
-    } catch (e: PackageManager.NameNotFoundException) {
-        packageName
     }
 
     companion object {

@@ -38,6 +38,7 @@ dependencies = [
  "bytes",
  "jni",
  "prost",
+ "rustix",
  "rustls",
  "thiserror",
  "tracing",

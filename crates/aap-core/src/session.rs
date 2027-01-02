@@ -19,20 +19,37 @@ use std::time::{Duration, Instant};
 use aap_proto::wifi;
 use bytes::Bytes;
 
+use crate::av::{self, AvMessage};
 use crate::control::{self, CONTROL_CHANNEL_ID, ControlMessage, VersionStatus, msg_id};
+use crate::driver_display::{self, DriverDisplay, DriverDisplayEvent};
 use crate::error::{SessionError, TlsError, TransportError};
 use crate::framing::{self, MessageFlags};
-use crate::input::{self, InputMessage, TouchInput};
+use crate::input::{self, InputMessage, KeyInput, TouchInput};
+use crate::navigation::{self, Arrival, NavigationClaim, NavigationFocus, Turn, TurnDistance};
 use crate::sensor::{self, SensorKind, SensorMessage};
 use crate::tls::{ClientHelloInfo, TlsBackend};
 use crate::transport::{CloseReason, SharedTls};
-use crate::video::{VideoChannel, VideoRejectReason};
+use crate::video::{VideoChannel, VideoRejectReason, VideoState};
+use crate::video_stats::{Report, VideoStats};
+use crate::wire_fields::{channel_descriptor_bytes, channel_descriptor_field_numbers, hex};
 use crate::writer::{OutgoingMessage, Priority};
 
-// Accept major 1 and echo the HU's minor version (answering 1.0 with status
-// 0xFFFF on mismatch). Confirmed with DHU 2.0: it requests 1.7 and accepts 1.7.
-const SUPPORTED_MAJOR_VERSION: u16 = 1;
-const FALLBACK_MINOR_VERSION: u16 = 0;
+// No version is refused, because Google's phone app doesn't refuse any either.
+// A 1.x request is echoed (confirmed with DHU 2.0, which requests 1.7 and
+// accepts 1.7). A newer one gets 6.1, which is what the phone app's 2026
+// releases answer to 6.1; an older one gets 1.7.
+// See https://github.com/andreknieriem/open-headunit/pull/1220.
+const LEGACY_MAJOR_VERSION: u16 = 1;
+const NEWEST_LEGACY_VERSION: (u16, u16) = (1, 7);
+const NEWEST_VERSION: (u16, u16) = (6, 1);
+/// The first version whose head units take turns as [`navigation::turn`] and
+/// [`navigation::turn_distance`]. Older ones have other messages for them.
+const FIRST_TURN_VERSION: (u16, u16) = (1, 6);
+/// How often the next turn is sent, unless the head unit asks for less.
+const TURN_INTERVAL: Duration = Duration::from_secs(1);
+
+// Head units that ask for this major version or newer don't acknowledge media.
+const ACKLESS_MAJOR_VERSION: u16 = 6;
 
 // Confirmed with DHU 2.0: priority 0 is accepted for sensor, input, audio,
 // mic and video channels.
@@ -44,6 +61,31 @@ const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_PING_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
+// What head units (including Google's DHU) send in AUTH_COMPLETE when they
+// reject the phone's certificate.
+const AUTH_STATUS_CERT_REJECTED: i32 = -3;
+
+// How long to wait for every CHANNEL_OPEN_RESPONSE before carrying on without
+// the channels that stayed silent. Not yet measured against a real head unit;
+// the DHU answers all of them within milliseconds.
+const CHANNEL_OPEN_TIMEOUT: Duration = Duration::from_secs(3);
+
+// How long the whole setup may take, from the head unit's version request to
+// its answer to the video setup. More than the 10 s under which the app counts
+// a session as short and, after three in a row, stops waiting for the car
+// (`WaitForCar.kt`).
+const SETUP_TIMEOUT: Duration = Duration::from_secs(15);
+
+// How long the head unit may leave the request for its screen unanswered
+// before that is logged.
+const VIDEO_FOCUS_WARNING: Duration = Duration::from_secs(5);
+
+// How long the video window may stay full before it is reported as stalled.
+const VIDEO_STALL_WARNING: Duration = Duration::from_secs(2);
+
+// `display_type` of the screen behind the steering wheel.
+const DISPLAY_TYPE_CLUSTER: u32 = 1;
+
 /// Configuration for a [`Session`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionConfig {
@@ -54,7 +96,8 @@ pub struct SessionConfig {
     /// Zero-based index into the [`TlsBackend`]'s imported phone identities.
     pub identity_index: usize,
     /// Zero-based index into the video channel's advertised `video_configs`
-    /// sent in `START_INDICATION`.
+    /// sent in `START_INDICATION`. If rustauto doesn't know that one's size or
+    /// frame rate, it takes the first one it does know.
     pub video_config_index: usize,
     /// Interval between phone-initiated `PING_REQUEST` messages while `Ready`.
     pub ping_interval: Duration,
@@ -62,6 +105,43 @@ pub struct SessionConfig {
     pub ping_timeout: Duration,
     /// Maximum time to wait for a `SHUTDOWN_RESPONSE` after phone-initiated shutdown.
     pub shutdown_timeout: Duration,
+    /// Hardware keys (Android key codes) to ask the head unit for, such as
+    /// [`input::WHEEL_KEYCODES`]. Only the ones its input channel lists are
+    /// bound ([`input::keys_to_bind`]); empty binds none, leaving every key
+    /// with the car.
+    pub keycodes: Vec<u32>,
+    /// Whether the video source can send H.265 to a head unit that asks for
+    /// it. If not, a config for H.264 is used, if there is one.
+    pub h265: bool,
+    /// Whether to use the driver display too, if the head unit offers one
+    /// ([`HeadUnitInfo::driver_display_channel`]). Otherwise it's left to the
+    /// car.
+    pub driver_display: bool,
+    /// Cars whose own [`Self::keycodes`] and [`Self::driver_display`] replace
+    /// the two above, picked once the head unit has said which car it is.
+    pub car_options: Vec<CarOptions>,
+}
+
+/// What one car ([`HeadUnitInfo::identity`]) is asked for.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CarOptions {
+    /// The car's [`HeadUnitInfo::identity`].
+    pub identity: String,
+    /// Its [`SessionConfig::keycodes`].
+    pub keycodes: Vec<u32>,
+    /// Its [`SessionConfig::driver_display`].
+    pub driver_display: bool,
+}
+
+/// Leaves out the identity, which holds the car's serial number, so that a
+/// logged configuration doesn't.
+impl std::fmt::Debug for CarOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CarOptions")
+            .field("keycodes", &self.keycodes)
+            .field("driver_display", &self.driver_display)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for SessionConfig {
@@ -74,6 +154,10 @@ impl Default for SessionConfig {
             ping_interval: DEFAULT_PING_INTERVAL,
             ping_timeout: DEFAULT_PING_TIMEOUT,
             shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
+            keycodes: Vec::new(),
+            h265: false,
+            driver_display: false,
+            car_options: Vec::new(),
         }
     }
 }
@@ -124,7 +208,7 @@ pub enum SessionInput {
     Tick,
     /// Request a graceful phone-initiated shutdown.
     Shutdown,
-    /// Submit an encoded H.264 Annex B access unit or codec config (SPS/PPS)
+    /// Submit an encoded H.264 or H.265 Annex B access unit or codec config
     /// to the active video channel.
     VideoFrame {
         /// Raw Annex B payload (SPS/PPS when `codec_config` is `true`, otherwise one access unit).
@@ -135,22 +219,61 @@ pub enum SessionInput {
         /// `false` to send as `AV_MEDIA_WITH_TIMESTAMP_INDICATION` consuming one credit.
         codec_config: bool,
     },
+    /// [`Self::VideoFrame`] for the driver display
+    /// ([`SessionConfig::driver_display`]).
+    DriverDisplayFrame {
+        /// Raw Annex B payload, as for [`Self::VideoFrame`].
+        data: Bytes,
+        /// Monotonic presentation timestamp in microseconds.
+        timestamp_us: u64,
+        /// Whether it's codec config rather than a frame.
+        codec_config: bool,
+    },
+    /// The transport finished writing a [`Self::VideoFrame`] or
+    /// [`Self::DriverDisplayFrame`]. It says so for every one, in order; the
+    /// session only needs it when the head unit doesn't acknowledge frames.
+    VideoWritten {
+        /// The video channel it went to.
+        channel: u8,
+    },
+    /// Tell the head unit whether the phone navigates. Can come at any time:
+    /// before `Ready` it's kept until then.
+    Navigation(NavigationClaim),
+    /// The phone's next turn and how far it is, or `None` without one. The
+    /// head unit gets it again and again while [`NavigationClaim::Route`]
+    /// holds, as Android Auto does, but no more often than it asked for.
+    Turn(Option<Box<(Turn, TurnDistance)>>),
+    /// The end of the phone's route, or `None` if it isn't known. Goes with
+    /// [`Self::Turn`].
+    Arrival(Option<Arrival>),
     /// Ask the head unit to show its own screen instead of rustauto's (the
     /// rail's exit button). The head unit answers with video focus loss, and
     /// gives focus back when the driver picks Android Auto again.
     ExitToNative,
+    /// Ask the head unit to show rustauto again instead of its own screen:
+    /// the way back from [`Self::ExitToNative`], or from a head unit that
+    /// switched by itself. It answers with video focus, or keeps its screen.
+    /// Ignored unless video is waiting for focus.
+    ReturnFromNative,
+    /// Get the picture back on a car screen that's stuck (the Restart picture
+    /// button). While video is streaming, stop it and start it again with a
+    /// new session id and a fresh keyframe; while the head unit is showing
+    /// its own screen, ask for it back like [`Self::ReturnFromNative`]. The
+    /// connection and everything else carry on. Ignored before the video
+    /// channel is set up.
+    RestartVideo,
+    /// The phone's encoder for the main screen failed: restart the stream as
+    /// [`Self::RestartVideo`] does, so a new encoder starts. Unlike that one
+    /// it never asks for the screen, so it can't interrupt what the head unit
+    /// shows of its own. Ignored unless video is streaming.
+    RecoverVideo,
+    /// [`Self::RecoverVideo`] for the driver display.
+    RecoverDriverDisplay,
 }
 
 /// Reason a session ended.
 #[derive(Debug, Clone)]
 pub enum CloseCause {
-    /// Head unit requested an unsupported protocol major version.
-    VersionMismatch {
-        /// Major version requested by the head unit.
-        major: u16,
-        /// Minor version requested by the head unit.
-        minor: u16,
-    },
     /// Head unit sent a fatal TLS alert during the handshake.
     ///
     /// Includes `identity_index` so the app can reconnect and retry with the
@@ -180,12 +303,23 @@ pub enum CloseCause {
         /// Number of video configs advertised by the head unit.
         available: usize,
     },
+    /// Every video config the head unit advertised has a size rustauto doesn't
+    /// know.
+    VideoSizesUnknown {
+        /// Raw `video_resolution` of each config, in order.
+        resolutions: Vec<i32>,
+    },
     /// Head unit rejected video channel setup (`AVChannelSetupResponse`).
     VideoSetupFailed {
         /// Video channel id.
         channel: u8,
         /// Raw `media_status` from `AVChannelSetupResponse`.
         status: i32,
+    },
+    /// Head unit asked for a session but didn't get through the setup in time.
+    SetupTimeout {
+        /// What the head unit still had to do.
+        waiting_for: &'static str,
     },
     /// No `PING_RESPONSE` arrived within `ping_timeout`.
     PingTimeout,
@@ -204,12 +338,64 @@ pub enum CloseCause {
     ProtocolError(Arc<SessionError>),
 }
 
+/// What kind of ending a [`CloseCause`] is, for the app to act on. The text of
+/// the cause is only for display and logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SessionEnd {
+    /// Something went wrong.
+    Failed,
+    /// The phone ended it, whether or not the head unit answered the goodbye.
+    PhoneStopped,
+    /// The head unit said goodbye.
+    CarStopped,
+    /// The cable came out, or the car was switched off.
+    Disconnected,
+    /// The head unit started over on the same connection.
+    StartedOver,
+}
+
+impl SessionEnd {
+    /// The number the app gets, the same as in `SessionEnd.kt`.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Failed => 0,
+            Self::PhoneStopped => 1,
+            Self::CarStopped => 2,
+            Self::Disconnected => 3,
+            Self::StartedOver => 4,
+        }
+    }
+}
+
+impl CloseCause {
+    /// What kind of ending this is.
+    #[must_use]
+    pub const fn end(&self) -> SessionEnd {
+        match self {
+            Self::LocalShutdown | Self::ShutdownTimeout => SessionEnd::PhoneStopped,
+            Self::PeerShutdown { .. } => SessionEnd::CarStopped,
+            Self::Transport(CloseReason::Disconnected | CloseReason::Eof) => {
+                SessionEnd::Disconnected
+            }
+            Self::Transport(CloseReason::StartedOver) => SessionEnd::StartedOver,
+            _ => SessionEnd::Failed,
+        }
+    }
+
+    /// Whether the head unit turned down the phone's certificate, so the next
+    /// session should offer another one ([`next_identity`]).
+    ///
+    /// [`next_identity`]: crate::tls::rustls_backend::next_identity
+    #[must_use]
+    pub const fn certificate_rejected(&self) -> bool {
+        matches!(self, Self::TlsAlert { .. } | Self::AuthFailed { .. })
+    }
+}
+
 impl fmt::Display for CloseCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::VersionMismatch { major, minor } => {
-                write!(f, "version mismatch (head unit requested {major}.{minor})")
-            }
             Self::TlsAlert {
                 identity_index,
                 description,
@@ -231,9 +417,18 @@ impl fmt::Display for CloseCause {
                 f,
                 "video channel {channel} has no config at index {requested_index} (advertised {available})"
             ),
+            Self::VideoSizesUnknown { resolutions } => write!(
+                f,
+                "head unit only offers video sizes rustauto doesn't know (resolution numbers {resolutions:?})"
+            ),
             Self::VideoSetupFailed { channel, status } => {
                 write!(f, "video channel {channel} setup failed (status={status})")
             }
+            Self::SetupTimeout { waiting_for } => write!(
+                f,
+                "head unit stopped answering while connecting (no {waiting_for} within {} s)",
+                SETUP_TIMEOUT.as_secs()
+            ),
             Self::PingTimeout => f.write_str("keepalive ping timed out"),
             Self::PeerShutdown { reason } => {
                 write!(f, "head unit requested shutdown (reason={reason})")
@@ -276,6 +471,13 @@ pub enum SessionEvent {
     KeyframeNeeded,
     /// Video focus was lost; producer must pause sending frames.
     VideoPaused,
+    /// The head unit switched from rustauto to its own screen, by itself or
+    /// because of [`SessionInput::ExitToNative`]. [`Self::VideoStarted`]
+    /// follows when it gives the screen back.
+    NativeScreen {
+        /// The head unit says it's only for a moment ([`av::NATIVE_TRANSIENT`]).
+        transient: bool,
+    },
     /// Available video credit window (`max_unacked - in_flight`) changed.
     VideoWindow {
         /// Number of free credits currently available.
@@ -287,9 +489,13 @@ pub enum SessionEvent {
         /// Why the frame was rejected.
         reason: VideoRejectReason,
     },
+    /// News about the driver display ([`SessionConfig::driver_display`]).
+    DriverDisplay(DriverDisplayEvent),
     /// A touch on the head unit's screen, in its touch screen's coordinates
     /// ([`HeadUnitInfo::touch_screen`]).
     Touch(TouchInput),
+    /// Presses of the hardware keys bound with [`SessionConfig::keycodes`].
+    Keys(KeyInput),
     /// The car switched between day and night (its light sensor or
     /// headlights), or reported it for the first time. Sent only when the
     /// value changes.
@@ -394,11 +600,14 @@ impl VideoResolution {
 }
 
 /// Frame rate advertised in a head unit's `VideoConfig`.
+///
+/// Android Auto's `VideoFrameRateType` numbers 60 fps as 1 and 30 fps as 2,
+/// the reverse of the old aasdk proto this crate started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VideoFps {
-    /// 30 fps (wire value 1).
+    /// 30 fps (wire value 2).
     Fps30,
-    /// 60 fps (wire value 2).
+    /// 60 fps (wire value 1).
     Fps60,
     /// Unrecognized or `NONE` wire frame rate value.
     Unknown(i32),
@@ -409,9 +618,19 @@ impl VideoFps {
     #[must_use]
     pub const fn from_wire(raw: i32) -> Self {
         match raw {
-            1 => Self::Fps30,
-            2 => Self::Fps60,
+            1 => Self::Fps60,
+            2 => Self::Fps30,
             other => Self::Unknown(other),
+        }
+    }
+
+    /// The raw protobuf `VideoFPS.Enum` wire integer.
+    #[must_use]
+    pub const fn to_wire(self) -> i32 {
+        match self {
+            Self::Fps60 => 1,
+            Self::Fps30 => 2,
+            Self::Unknown(raw) => raw,
         }
     }
 
@@ -426,6 +645,69 @@ impl VideoFps {
     }
 }
 
+/// Video codec a head unit's `VideoConfig` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoCodec {
+    /// H.264, also when the head unit doesn't say (wire value 3).
+    H264,
+    /// H.265 (wire value 7).
+    H265,
+    /// A codec rustauto can't send.
+    Unknown(u32),
+}
+
+impl VideoCodec {
+    /// Parses a raw `MediaCodecType` wire integer; `None` if it was left out.
+    #[must_use]
+    pub const fn from_wire(raw: Option<u32>) -> Self {
+        match raw {
+            None | Some(av::media_codec::VIDEO_H264_BP) => Self::H264,
+            Some(av::media_codec::VIDEO_H265) => Self::H265,
+            Some(other) => Self::Unknown(other),
+        }
+    }
+
+    /// The raw `MediaCodecType` wire integer.
+    #[must_use]
+    pub const fn to_wire(self) -> u32 {
+        match self {
+            Self::H264 => av::media_codec::VIDEO_H264_BP,
+            Self::H265 => av::media_codec::VIDEO_H265,
+            Self::Unknown(raw) => raw,
+        }
+    }
+}
+
+/// How many pixels in from each side of the shown picture (the stream without
+/// its margins) a head unit may cover with something of its own, such as the
+/// gauges on a driver display. Zero if it doesn't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CoveredEdges {
+    /// From the left.
+    pub left: u32,
+    /// From the top.
+    pub top: u32,
+    /// From the right.
+    pub right: u32,
+    /// From the bottom.
+    pub bottom: u32,
+}
+
+impl CoveredEdges {
+    fn from_config(config: &wifi::VideoConfig) -> Self {
+        config
+            .ui_config
+            .as_ref()
+            .and_then(|ui| ui.content_insets.as_ref())
+            .map_or_else(Self::default, |insets| Self {
+                left: insets.left(),
+                top: insets.top(),
+                right: insets.right(),
+                bottom: insets.bottom(),
+            })
+    }
+}
+
 /// Plain Rust representation of one advertised video configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoConfigInfo {
@@ -437,10 +719,18 @@ pub struct VideoConfigInfo {
     pub margin_width: u32,
     /// Vertical margin in pixels.
     pub margin_height: u32,
+    /// How much of `margin_width` is left of the picture.
+    pub margin_left: u32,
+    /// How much of `margin_height` is above the picture.
+    pub margin_top: u32,
+    /// The edges of the shown picture the head unit draws over itself.
+    pub covered: CoveredEdges,
     /// Display density in DPI.
     pub dpi: u32,
     /// Optional additional color/pixel depth value.
     pub additional_depth: Option<u32>,
+    /// Codec the stream must be in.
+    pub codec: VideoCodec,
 }
 
 /// Audio stream usage advertised on an audio [`ChannelType`].
@@ -491,7 +781,10 @@ pub enum ChannelType {
     /// Bluetooth pairing channel.
     Bluetooth,
     /// Instrument cluster navigation turn-by-turn channel.
-    Navigation,
+    Navigation {
+        /// How long the head unit wants between two updates.
+        min_interval: Duration,
+    },
     /// Media playback metadata channel.
     MediaInfo,
     /// OEM vendor extension channel (not opened by default).
@@ -515,9 +808,14 @@ impl ChannelType {
     /// this channel type during startup.
     #[must_use]
     pub const fn should_open(&self) -> bool {
-        // Opens every advertised channel except vendor extensions and unknown
-        // descriptors. DHU 2.0 accepted all of them.
-        !matches!(self, Self::VendorExtension { .. } | Self::Unknown { .. })
+        // Opens every advertised channel except vendor extensions, unknown
+        // descriptors, and the Bluetooth and Wi-Fi setup channels. We never
+        // drive pairing or wireless setup, and opening those channels on a
+        // car can start flows on its side that then wait on us forever.
+        !matches!(
+            self,
+            Self::VendorExtension { .. } | Self::Unknown { .. } | Self::Bluetooth | Self::Wifi
+        )
     }
 }
 
@@ -530,8 +828,18 @@ pub struct ChannelInfo {
     pub kind: ChannelType,
     /// Video configurations advertised on this channel (populated for video channels).
     pub video_configs: Vec<VideoConfigInfo>,
-    /// Touch screen size advertised on an input channel, if it has one.
+    /// Which display a video channel is for (0 main, 1 instrument cluster,
+    /// 2 auxiliary), if the head unit says.
+    pub display_type: Option<u32>,
+    /// The codec an audio channel takes (one of [`av::media_codec`]).
+    pub audio_codec: Option<u32>,
+    /// The touch screen touches are read against: the first one not marked
+    /// secondary, or the first one if all are ([`ChannelInfo::touch_screens`]).
     pub touch_screen: Option<TouchScreenSize>,
+    /// Every touch screen listed on an input channel, in the head unit's order.
+    pub touch_screens: Vec<TouchScreenInfo>,
+    /// Hardware keys (Android key codes) advertised on an input channel.
+    pub keycodes: Vec<u32>,
     /// Sensors advertised on a sensor channel (empty for other channels).
     pub sensors: Vec<SensorKind>,
 }
@@ -545,6 +853,30 @@ pub struct TouchScreenSize {
     pub width: u32,
     /// Height in touch coordinates.
     pub height: u32,
+}
+
+/// One touch screen listed on a head unit's input channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TouchScreenInfo {
+    /// Its coordinate space.
+    pub size: TouchScreenSize,
+    /// `TouchScreenType` wire value (1 capacitive, 2 resistive, 3 infrared), if sent.
+    pub kind: Option<i32>,
+    /// Whether the head unit marks it as a secondary screen.
+    pub secondary: bool,
+}
+
+impl TouchScreenInfo {
+    /// The screen touches are read against: the first one not marked
+    /// secondary, or the first one if every screen is.
+    #[must_use]
+    pub fn primary(screens: &[Self]) -> Option<Self> {
+        screens
+            .iter()
+            .find(|screen| !screen.secondary)
+            .or_else(|| screens.first())
+            .copied()
+    }
 }
 
 /// Plain Rust summary parsed from the head unit's `SERVICE_DISCOVERY_RESPONSE`.
@@ -577,12 +909,56 @@ pub struct HeadUnitInfo {
 }
 
 impl HeadUnitInfo {
-    /// Returns the first advertised video channel, if any.
+    /// Tells this car apart from others, the same at every connection: what
+    /// it says about its make, model, year, serial number and head unit,
+    /// without control characters. Not for logs.
+    #[must_use]
+    pub fn identity(&self) -> String {
+        [
+            &self.manufacturer,
+            &self.model,
+            &self.car_model,
+            &self.car_year,
+            &self.car_serial,
+        ]
+        .map(|part| part.chars().filter(|c| !c.is_control()).collect::<String>())
+        .join("|")
+    }
+
+    /// Returns the video channel of the main display, or the first one if
+    /// none is marked as that.
     #[must_use]
     pub fn video_channel(&self) -> Option<&ChannelInfo> {
+        let mut screens = self
+            .channels
+            .iter()
+            .filter(|ch| matches!(ch.kind, ChannelType::Video));
+        let first = screens.clone().next();
+        screens
+            .find(|ch| matches!(ch.display_type, None | Some(0)))
+            .or(first)
+    }
+
+    /// Returns the video channel of the driver display (the instrument
+    /// cluster), if the head unit offers one.
+    #[must_use]
+    pub fn driver_display_channel(&self) -> Option<&ChannelInfo> {
+        let main = self.video_channel().map(|ch| ch.id);
+        self.channels.iter().find(|ch| {
+            matches!(ch.kind, ChannelType::Video)
+                && ch.display_type == Some(DISPLAY_TYPE_CLUSTER)
+                && main != Some(ch.id)
+        })
+    }
+
+    /// Returns the hardware keys (Android key codes) of every input channel.
+    #[must_use]
+    pub fn keycodes(&self) -> Vec<u32> {
         self.channels
             .iter()
-            .find(|ch| matches!(ch.kind, ChannelType::Video))
+            .filter(|ch| matches!(ch.kind, ChannelType::Input))
+            .flat_map(|ch| ch.keycodes.iter().copied())
+            .collect()
     }
 
     /// Returns the touch screen size of the first input channel that has one.
@@ -592,6 +968,16 @@ impl HeadUnitInfo {
             .iter()
             .filter(|ch| matches!(ch.kind, ChannelType::Input))
             .find_map(|ch| ch.touch_screen)
+    }
+
+    /// Every touch screen on the head unit's input channels, in order.
+    #[must_use]
+    pub fn touch_screens(&self) -> Vec<TouchScreenInfo> {
+        self.channels
+            .iter()
+            .filter(|ch| matches!(ch.kind, ChannelType::Input))
+            .flat_map(|ch| ch.touch_screens.iter().copied())
+            .collect()
     }
 
     /// Returns the video configs of the first advertised video channel, or an
@@ -620,9 +1006,21 @@ struct TrackedChannel {
     state: ChannelState,
 }
 
+/// The channel for turn-by-turn data and its minimum interval, if it's open.
+fn open_navigation_channel(channels: &BTreeMap<u8, TrackedChannel>) -> Option<(u8, Duration)> {
+    channels.iter().find_map(|(&id, channel)| match channel {
+        TrackedChannel {
+            kind: ChannelType::Navigation { min_interval },
+            state: ChannelState::Open,
+        } => Some((id, *min_interval)),
+        _ => None,
+    })
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PendingPing {
     timestamp: i64,
+    sent_at: Instant,
     deadline: Instant,
 }
 
@@ -634,13 +1032,46 @@ pub struct Session {
     state: SessionState,
     tls_installed: bool,
     negotiated_version: Option<(u16, u16)>,
+    /// Whether the version the head unit asked for has it acknowledge video.
+    video_acks: bool,
+    /// When the head unit last sent anything.
+    last_heard: Option<Instant>,
     head_unit: Option<HeadUnitInfo>,
     channels: BTreeMap<u8, TrackedChannel>,
     video: Option<VideoChannel>,
+    /// The driver display, once its channel was asked for.
+    driver_display: Option<DriverDisplay>,
+    /// What the app wants the head unit to know about navigation, and what
+    /// it has been told.
+    navigation: NavigationClaim,
+    navigation_told: NavigationClaim,
+    /// The next turn and the route's end, the turn it was last told, and when
+    /// to tell it again.
+    turn: Option<Box<(Turn, TurnDistance)>>,
+    arrival: Option<Arrival>,
+    turn_told: Option<Turn>,
+    next_turn_at: Option<Instant>,
     ready_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pending_ping: Option<PendingPing>,
+    /// When the head unit last sent anything other than a `PING_RESPONSE`.
+    last_heard_at: Option<Instant>,
     shutdown_deadline: Option<Instant>,
+    /// When the setup has to be over. `None` before the head unit's version
+    /// request, which may take as long as it likes, and once setup is done.
+    setup_deadline: Option<Instant>,
+    /// When to stop waiting for unanswered `CHANNEL_OPEN_REQUEST`s.
+    channel_open_deadline: Option<Instant>,
+    /// Since when the request for the head unit's screen has been unanswered,
+    /// and whether that was already logged.
+    video_focus_asked_since: Option<Instant>,
+    video_focus_silence_logged: bool,
+    /// Since when the video window has been full, and whether that stall was
+    /// already logged.
+    video_full_since: Option<Instant>,
+    video_stall_logged: bool,
+    /// Frame, ACK and ping numbers for the periodic video log line.
+    video_stats: VideoStats,
     night: Option<bool>,
 }
 
@@ -668,13 +1099,30 @@ impl Session {
             state: SessionState::AwaitingVersion,
             tls_installed: false,
             negotiated_version: None,
+            video_acks: true,
+            last_heard: None,
             head_unit: None,
             channels: BTreeMap::new(),
             video: None,
+            driver_display: None,
+            navigation: NavigationClaim::None,
+            navigation_told: NavigationClaim::None,
+            turn: None,
+            arrival: None,
+            turn_told: None,
+            next_turn_at: None,
             ready_at: None,
             next_ping_at: None,
             pending_ping: None,
+            last_heard_at: None,
             shutdown_deadline: None,
+            setup_deadline: None,
+            channel_open_deadline: None,
+            video_focus_asked_since: None,
+            video_focus_silence_logged: false,
+            video_full_since: None,
+            video_stall_logged: false,
+            video_stats: VideoStats::default(),
             night: None,
         }
     }
@@ -728,16 +1176,190 @@ impl Session {
         now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         match input {
-            SessionInput::Message(msg) => self.handle_message(msg, now),
+            SessionInput::Message(msg) => {
+                self.last_heard = Some(now);
+                self.handle_message(msg, now)
+            }
             SessionInput::Tick => Ok(self.handle_tick(now)),
             SessionInput::Shutdown => Ok(self.handle_local_shutdown(now)),
             SessionInput::VideoFrame {
                 data,
                 timestamp_us,
                 codec_config,
-            } => self.handle_video_frame(data, timestamp_us, codec_config),
+            } => self.handle_video_frame(data, timestamp_us, codec_config, now),
+            SessionInput::DriverDisplayFrame {
+                data,
+                timestamp_us,
+                codec_config,
+            } => Ok(self
+                .driver_display
+                .as_mut()
+                .map(|display| display.submit_frame(data, timestamp_us, codec_config))
+                .unwrap_or_default()),
+            SessionInput::VideoWritten { channel } => Ok(self.handle_video_written(channel, now)),
+            SessionInput::Navigation(claim) => {
+                self.navigation = claim;
+                if claim != NavigationClaim::Route {
+                    self.turn = None;
+                    self.arrival = None;
+                }
+                let mut outputs = Vec::new();
+                self.tell_navigation(&mut outputs);
+                Ok(outputs)
+            }
+            SessionInput::Turn(turn) => {
+                self.turn = turn;
+                let mut outputs = Vec::new();
+                self.tell_turn(now, &mut outputs);
+                Ok(outputs)
+            }
+            SessionInput::Arrival(arrival) => {
+                self.arrival = arrival;
+                Ok(Vec::new())
+            }
             SessionInput::ExitToNative => Ok(self.handle_exit_to_native()),
+            SessionInput::ReturnFromNative => Ok(self.handle_return_from_native()),
+            SessionInput::RestartVideo => Ok(self.handle_restart_video(now)),
+            SessionInput::RecoverVideo => Ok(self.handle_recover_video(now)),
+            SessionInput::RecoverDriverDisplay => Ok(self
+                .driver_display
+                .as_mut()
+                .map(|display| display.recover(now))
+                .unwrap_or_default()),
         }
+    }
+
+    /// Logs when the head unit last sent something, for when the connection
+    /// is lost: whether it went quiet first, or was talking until the end.
+    pub(crate) fn log_last_heard(&self, now: Instant) {
+        let ago = |since: Instant| now.saturating_duration_since(since);
+        let text = last_heard_text(
+            self.last_heard.map(ago),
+            self.pending_ping.map(|ping| ago(ping.sent_at)),
+            self.video_stats.last_ping(),
+        );
+        tracing::info!(state = %self.state, "connection ended: {text}");
+    }
+
+    /// Most video frames that can be on their way at once, for both screens.
+    #[must_use]
+    pub fn max_video_in_flight(&self) -> u32 {
+        let main = self.video.as_ref().and_then(VideoChannel::max_unacked);
+        let driver = self
+            .driver_display
+            .as_ref()
+            .map_or(0, DriverDisplay::max_unacked);
+        main.unwrap_or(0).saturating_add(driver)
+    }
+
+    /// Whether `channel` is the driver display's.
+    fn is_driver_display(&self, channel: u8) -> bool {
+        self.driver_display
+            .as_ref()
+            .is_some_and(|display| display.channel() == channel)
+    }
+
+    fn handle_driver_display_message(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<Vec<SessionOutput>, SessionError> {
+        let state = self.state;
+        self.driver_display
+            .as_mut()
+            .map_or_else(|| Ok(Vec::new()), |d| d.handle_message(payload, state))
+    }
+
+    /// The head unit answered the request to open the driver display.
+    fn on_driver_display_opened(&mut self, opened: bool) -> Vec<SessionOutput> {
+        let configs = self
+            .head_unit
+            .as_ref()
+            .and_then(HeadUnitInfo::driver_display_channel)
+            .map_or(&[][..], |ch| ch.video_configs.as_slice());
+        let config = choose_video_config(configs, 0, self.config.h265);
+        let Some(display) = self.driver_display.as_mut() else {
+            return Vec::new();
+        };
+        match config {
+            _ if !opened => vec![display.unavailable("the head unit refused to open it")],
+            None => vec![display.unavailable("it has no video size rustauto knows")],
+            Some((index, config)) => display.open(index, config, self.video_acks),
+        }
+    }
+
+    /// Tells the head unit what changed about navigation since it was last
+    /// told, once the channels are open.
+    fn tell_navigation(&mut self, outputs: &mut Vec<SessionOutput>) {
+        if self.state != SessionState::Ready || self.navigation == self.navigation_told {
+            return;
+        }
+        let before = self.navigation_told;
+        let now = self.navigation;
+        self.navigation_told = now;
+        tracing::info!(before = ?before, now = ?now, "telling the head unit about navigation: {now:?}");
+        let mut send = |channel, payload| {
+            outputs.push(SessionOutput::Send(OutgoingMessage {
+                channel,
+                flags: MessageFlags::new(false, true),
+                priority: Priority::Control,
+                payload,
+            }));
+        };
+        if before == NavigationClaim::None {
+            let request = navigation::focus_request(NavigationFocus::Phone);
+            send(CONTROL_CHANNEL_ID, request);
+        }
+        let route = now == NavigationClaim::Route;
+        if route != (before == NavigationClaim::Route) {
+            self.turn_told = None;
+            self.next_turn_at = None;
+            if let Some((channel, _)) = open_navigation_channel(&self.channels) {
+                send(channel, navigation::status(route));
+            }
+        }
+        if now == NavigationClaim::None {
+            let request = navigation::focus_request(NavigationFocus::Car);
+            send(CONTROL_CHANNEL_ID, request);
+        }
+    }
+
+    /// Tells the head unit the next turn each time its interval has passed,
+    /// changed or not: its driver display may have started since the last time.
+    fn tell_turn(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        if self.navigation_told != NavigationClaim::Route
+            || (self.turn.is_none() && self.turn_told.is_none())
+            || self.next_turn_at.is_some_and(|next| now < next)
+            || self.negotiated_version < Some(FIRST_TURN_VERSION)
+        {
+            return;
+        }
+        let Some((channel, min_interval)) = open_navigation_channel(&self.channels) else {
+            return;
+        };
+        let mut send = |payload| {
+            outputs.push(SessionOutput::Send(OutgoingMessage {
+                channel,
+                flags: MessageFlags::new(false, true),
+                priority: Priority::Control,
+                payload,
+            }));
+        };
+        let turn = self.turn.as_ref().map(|told| &told.0);
+        let arrival = self.arrival.as_ref();
+        if turn != self.turn_told.as_ref() {
+            let arrival = arrival.is_some();
+            tracing::info!(
+                ?turn,
+                arrival,
+                "telling the head unit about the next turn: {turn:?}, arrival known: {arrival}"
+            );
+        }
+        send(navigation::turn(turn, arrival));
+        if let Some((turn, distance)) = self.turn.as_deref() {
+            send(navigation::turn_distance(turn, distance, arrival));
+        }
+        self.turn_told = turn.cloned();
+        self.next_turn_at = now.checked_add(min_interval.max(TURN_INTERVAL));
     }
 
     fn handle_exit_to_native(&mut self) -> Vec<SessionOutput> {
@@ -761,6 +1383,57 @@ impl Session {
         }
     }
 
+    fn handle_return_from_native(&self) -> Vec<SessionOutput> {
+        let request = self
+            .video
+            .as_ref()
+            .and_then(VideoChannel::projected_focus_request);
+        match request {
+            Some(msg) => {
+                tracing::info!("asking the head unit to show rustauto again");
+                vec![SessionOutput::Send(msg)]
+            }
+            None => {
+                tracing::info!("not asking for the screen: video isn't waiting for it");
+                Vec::new()
+            }
+        }
+    }
+
+    fn handle_restart_video(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let outputs = self
+            .video
+            .as_mut()
+            .map(|video| video.restart(now))
+            .unwrap_or_default();
+        if outputs.is_empty() {
+            // Nothing to restart: perhaps the head unit is showing its own screen.
+            return self.handle_return_from_native();
+        }
+        self.on_video_restarting();
+        outputs
+    }
+
+    fn handle_recover_video(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let outputs = self
+            .video
+            .as_mut()
+            .map(|video| video.recover(now))
+            .unwrap_or_default();
+        if !outputs.is_empty() {
+            self.on_video_restarting();
+        }
+        outputs
+    }
+
+    fn on_video_restarting(&mut self) {
+        self.video_stats.stopped();
+        // A full window, perhaps what the driver wants to clear, goes with
+        // the old stream: no frame was acknowledged.
+        self.video_full_since = None;
+        self.video_stall_logged = false;
+    }
+
     /// Whether `channel` is an open input channel.
     fn is_open_input(&self, channel: u8) -> bool {
         self.channels.get(&channel).is_some_and(|ch| {
@@ -773,6 +1446,16 @@ impl Session {
         self.channels.get(&channel).is_some_and(|ch| {
             ch.state == ChannelState::Open && matches!(ch.kind, ChannelType::Sensor)
         })
+    }
+
+    /// The configured keys that input channel `channel` lists.
+    fn keys_to_bind(&self, channel: u8) -> Vec<u32> {
+        let supported = self
+            .head_unit
+            .as_ref()
+            .and_then(|hu| hu.channels.iter().find(|ch| ch.id == channel))
+            .map_or(&[][..], |ch| ch.keycodes.as_slice());
+        input::keys_to_bind(supported, &self.config.keycodes)
     }
 
     /// Whether the head unit advertised `kind` on sensor channel `channel`.
@@ -836,9 +1519,14 @@ impl Session {
             Ok(InputMessage::Touch(touch)) => {
                 vec![SessionOutput::Event(SessionEvent::Touch(touch))]
             }
-            Ok(InputMessage::Buttons { keys }) => {
-                tracing::debug!(channel, keys, "ignoring button events (no keys bound)");
-                Vec::new()
+            Ok(InputMessage::Keys(keys)) => {
+                if keys.other > 0 {
+                    tracing::debug!(channel, events = keys.other, "ignoring knob events");
+                }
+                if keys.keys.is_empty() {
+                    return Vec::new();
+                }
+                vec![SessionOutput::Event(SessionEvent::Keys(keys))]
             }
             Ok(InputMessage::BindingResponse { status }) => {
                 if status == wifi::status::Enum::Ok as i32 {
@@ -869,12 +1557,54 @@ impl Session {
         now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         match self.state {
-            SessionState::AwaitingVersion => self.on_message_awaiting_version(msg),
-            SessionState::TlsHandshake => self.on_message_tls_handshake(msg),
+            SessionState::AwaitingVersion => self.on_message_awaiting_version(msg, now),
+            SessionState::TlsHandshake => self.on_message_tls_handshake(msg, now),
             SessionState::AwaitingAuthComplete => self.on_message_awaiting_auth_complete(msg),
             SessionState::ServiceDiscovery => self.on_message_service_discovery(msg, now),
-            SessionState::OpeningChannels => self.on_message_opening_channels(msg, now),
-            SessionState::Ready => self.on_message_ready(msg, now),
+            SessionState::OpeningChannels | SessionState::Ready => {
+                let state = self.state;
+                let channel = msg.channel;
+                let is_pong = channel == CONTROL_CHANNEL_ID
+                    && peek_msg_id(&msg.payload).ok() == Some(msg_id::PING_RESPONSE);
+                if !is_pong {
+                    self.last_heard_at = Some(now);
+                }
+                if channel == CONTROL_CHANNEL_ID
+                    && msg.flags.encrypted
+                    && let Ok(Some(focus)) = navigation::decode_focus_response(&msg.payload)
+                {
+                    tracing::info!(focus = ?focus, "the head unit says who navigates: {focus:?}");
+                    return Ok(Vec::new());
+                }
+                let result = if state == SessionState::Ready {
+                    self.on_message_ready(msg, now)
+                } else {
+                    self.on_message_opening_channels(msg, now)
+                };
+                match result {
+                    // Once the channels are being opened the car may already
+                    // be projecting, so one odd message from the head unit
+                    // must not end the session: the car keeps showing the last
+                    // frame, gives up on the phone and restarts its projection
+                    // stack. Log it and carry on, as a phone would. A message
+                    // that should have been encrypted is dropped the same way;
+                    // it is never acted on.
+                    Err(
+                        err @ (SessionError::UnexpectedMessage { .. }
+                        | SessionError::Decode { .. }
+                        | SessionError::UnencryptedMessage { .. }),
+                    ) => {
+                        tracing::warn!(
+                            state = %state,
+                            channel,
+                            error = %err,
+                            "ignoring a head unit message we can't handle"
+                        );
+                        Ok(Vec::new())
+                    }
+                    other => other,
+                }
+            }
             SessionState::ShuttingDown => self.on_message_shutting_down(msg),
             SessionState::Closed => {
                 let id = peek_msg_id(&msg.payload)?;
@@ -889,6 +1619,7 @@ impl Session {
     fn on_message_awaiting_version(
         &mut self,
         msg: framing::Message,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if msg.channel != CONTROL_CHANNEL_ID {
             let id = peek_msg_id(&msg.payload)?;
@@ -908,32 +1639,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         match decoded {
             ControlMessage::VersionRequest { major, minor } => {
-                let mut outputs = Vec::new();
-                // Accept HU major 1 and echo HU's minor with status 0x0000 (confirmed
-                // with DHU 2.0); otherwise answer 1.0 with status 0xFFFF and close.
-                if major == SUPPORTED_MAJOR_VERSION {
-                    self.negotiated_version = Some((SUPPORTED_MAJOR_VERSION, minor));
-                    outputs.push(SessionOutput::Send(control_outgoing(
-                        ControlMessage::VersionResponse {
-                            major: SUPPORTED_MAJOR_VERSION,
-                            minor,
-                            status: VersionStatus::Match,
-                        },
-                        false,
-                    )));
-                    self.transition_to(SessionState::TlsHandshake, &mut outputs);
-                } else {
-                    outputs.push(SessionOutput::Send(control_outgoing(
-                        ControlMessage::VersionResponse {
-                            major: SUPPORTED_MAJOR_VERSION,
-                            minor: FALLBACK_MINOR_VERSION,
-                            status: VersionStatus::Mismatch,
-                        },
-                        false,
-                    )));
-                    self.close_with(CloseCause::VersionMismatch { major, minor }, &mut outputs);
-                }
-                Ok(outputs)
+                Ok(self.answer_version_request(major, minor, now))
             }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -946,9 +1652,48 @@ impl Session {
         }
     }
 
+    fn answer_version_request(
+        &mut self,
+        major: u16,
+        minor: u16,
+        now: Instant,
+    ) -> Vec<SessionOutput> {
+        tracing::info!(major, minor, "head unit VERSION_REQUEST {major}.{minor}");
+        // A head unit that asks again is starting over, and gets the full time.
+        self.setup_deadline = now.checked_add(SETUP_TIMEOUT);
+        let mut outputs = Vec::new();
+        let answer = match major {
+            0 => NEWEST_LEGACY_VERSION,
+            LEGACY_MAJOR_VERSION => (major, minor),
+            _ => NEWEST_VERSION,
+        };
+        if answer != (major, minor) {
+            tracing::warn!(
+                "unfamiliar protocol version {major}.{minor}; answering {}.{} and carrying on",
+                answer.0,
+                answer.1
+            );
+        }
+        self.negotiated_version = Some(answer);
+        self.video_acks = major < ACKLESS_MAJOR_VERSION;
+        outputs.push(SessionOutput::Send(control_outgoing(
+            ControlMessage::VersionResponse {
+                major: answer.0,
+                minor: answer.1,
+                status: VersionStatus::Match,
+            },
+            false,
+        )));
+        if self.state != SessionState::TlsHandshake {
+            self.transition_to(SessionState::TlsHandshake, &mut outputs);
+        }
+        outputs
+    }
+
     fn on_message_tls_handshake(
         &mut self,
         msg: framing::Message,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if msg.channel != CONTROL_CHANNEL_ID || msg.flags.encrypted {
             let id = peek_msg_id(&msg.payload)?;
@@ -961,6 +1706,13 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         let tls_bytes = match decoded {
             ControlMessage::SslHandshake(bytes) => bytes,
+            // A head unit that asks again before it starts TLS missed the
+            // answer, or gave up waiting for it: the phone may have answered
+            // a request that had been waiting for a while.
+            ControlMessage::VersionRequest { major, minor } if !self.tls_installed => {
+                tracing::info!("the head unit asks for the version again; answering again");
+                return Ok(self.answer_version_request(major, minor, now));
+            }
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
                 return Ok(Vec::new());
@@ -1082,6 +1834,7 @@ impl Session {
         }
 
         if indication.status == wifi::AuthCompleteIndicationStatus::Ok as i32 {
+            tracing::info!("AUTH_COMPLETE: OK");
             outputs.push(SessionOutput::Send(control_outgoing(
                 ControlMessage::ServiceDiscoveryRequest(wifi::ServiceDiscoveryRequest {
                     device_name: self.config.device_name.clone(),
@@ -1091,6 +1844,16 @@ impl Session {
             )));
             self.transition_to(SessionState::ServiceDiscovery, &mut outputs);
         } else {
+            tracing::warn!(
+                status = indication.status,
+                "AUTH_COMPLETE failed (status {}{})",
+                indication.status,
+                if indication.status == AUTH_STATUS_CERT_REJECTED {
+                    ": head unit rejected the phone certificate"
+                } else {
+                    ""
+                }
+            );
             self.close_with(
                 CloseCause::AuthFailed {
                     status: indication.status,
@@ -1124,11 +1887,47 @@ impl Session {
                 let mut outputs = Vec::new();
                 outputs.push(SessionOutput::Event(SessionEvent::HeadUnit(info.clone())));
 
+                let identity = info.identity();
+                if let Some(car) = self
+                    .config
+                    .car_options
+                    .iter()
+                    .find(|car| car.identity == identity)
+                {
+                    self.config.keycodes.clone_from(&car.keycodes);
+                    self.config.driver_display = car.driver_display;
+                }
+
                 let mut to_open = Vec::new();
                 self.channels.clear();
                 self.video = None;
+                self.driver_display = None;
+                let main_screen = info.video_channel().map(|ch| ch.id);
+                let driver_display = if self.config.driver_display {
+                    let id = info.driver_display_channel().map(|ch| ch.id);
+                    if id.is_none() {
+                        outputs.push(driver_display::unavailable("the head unit offers none"));
+                    }
+                    id
+                } else {
+                    None
+                };
                 for ch in &info.channels {
                     if !ch.kind.should_open() {
+                        continue;
+                    }
+                    if matches!(ch.kind, ChannelType::Video)
+                        && main_screen != Some(ch.id)
+                        && driver_display != Some(ch.id)
+                    {
+                        // Opening it without ever setting it up would leave
+                        // the head unit with a half-open screen.
+                        tracing::info!(
+                            channel = ch.id,
+                            display_type = ch.display_type,
+                            "leaving the car's other screen (channel {}) to the car",
+                            ch.id
+                        );
                         continue;
                     }
                     if self.channels.contains_key(&ch.id) {
@@ -1149,10 +1948,12 @@ impl Session {
                 }
 
                 self.head_unit = Some(info);
+                self.driver_display = driver_display.map(DriverDisplay::new);
 
                 if to_open.is_empty() {
                     self.enter_ready(now, &mut outputs);
                 } else {
+                    self.channel_open_deadline = now.checked_add(CHANNEL_OPEN_TIMEOUT);
                     self.transition_to(SessionState::OpeningChannels, &mut outputs);
                     for channel_id in to_open {
                         outputs.push(SessionOutput::Send(OutgoingMessage {
@@ -1171,12 +1972,7 @@ impl Session {
 
                 Ok(outputs)
             }
-            ControlMessage::PingRequest(req) => Ok(vec![SessionOutput::Send(control_outgoing(
-                ControlMessage::PingResponse(wifi::PingResponse {
-                    timestamp: req.timestamp,
-                }),
-                true,
-            ))]),
+            ControlMessage::PingRequest(req) => Ok(vec![ping_reply(&req)]),
             ControlMessage::ShutdownRequest(req) => Ok(self.handle_peer_shutdown(req.reason)),
             ControlMessage::Unknown { id, .. } => {
                 log_unknown_message(self.state, msg.channel, id);
@@ -1208,7 +2004,10 @@ impl Session {
                 .as_ref()
                 .is_some_and(|v| v.channel() == msg.channel)
             {
-                return self.handle_video_message(&msg.payload);
+                return self.handle_video_message(&msg.payload, now);
+            }
+            if self.is_driver_display(msg.channel) {
+                return self.handle_driver_display_message(&msg.payload);
             }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
@@ -1229,14 +2028,7 @@ impl Session {
         let decoded = control::decode(&msg.payload)?;
         if msg.channel == CONTROL_CHANNEL_ID {
             return match decoded {
-                ControlMessage::PingRequest(req) => {
-                    Ok(vec![SessionOutput::Send(control_outgoing(
-                        ControlMessage::PingResponse(wifi::PingResponse {
-                            timestamp: req.timestamp,
-                        }),
-                        true,
-                    ))])
-                }
+                ControlMessage::PingRequest(req) => Ok(vec![ping_reply(&req)]),
                 ControlMessage::ShutdownRequest(req) => Ok(self.handle_peer_shutdown(req.reason)),
                 ControlMessage::Unknown { id, .. } => {
                     log_unknown_message(self.state, msg.channel, id);
@@ -1265,20 +2057,29 @@ impl Session {
                 }
 
                 let mut outputs = Vec::new();
-                let is_video = matches!(tracked.kind, ChannelType::Video);
+                let is_driver_display = self
+                    .driver_display
+                    .as_ref()
+                    .is_some_and(|display| display.channel() == msg.channel);
+                let is_video = matches!(tracked.kind, ChannelType::Video) && !is_driver_display;
                 let is_input = matches!(tracked.kind, ChannelType::Input);
                 let is_sensor = matches!(tracked.kind, ChannelType::Sensor);
+                let is_audio = matches!(tracked.kind, ChannelType::Audio { .. });
                 if resp.status == wifi::status::Enum::Ok as i32 {
                     tracked.state = ChannelState::Open;
                     outputs.push(SessionOutput::Event(SessionEvent::ChannelOpened {
                         channel: msg.channel,
                     }));
                     if is_input {
+                        let keys = self.keys_to_bind(msg.channel);
+                        if !keys.is_empty() {
+                            tracing::info!(channel = msg.channel, ?keys, "binding the car's keys");
+                        }
                         outputs.push(SessionOutput::Send(OutgoingMessage {
                             channel: msg.channel,
                             flags: MessageFlags::new(false, true),
                             priority: Priority::Input,
-                            payload: input::binding_request(),
+                            payload: input::binding_request(&keys),
                         }));
                     }
                     if is_sensor && self.advertises_sensor(msg.channel, SensorKind::Night) {
@@ -1290,6 +2091,29 @@ impl Session {
                             payload: sensor::start_request(SensorKind::Night),
                         }));
                     }
+                    if is_audio {
+                        // A phone sets up every audio channel it opens, even
+                        // if it never plays through it, so the head unit is
+                        // not left with a half-open audio sink. rustauto sends
+                        // no audio; the SETUP_RESPONSE is logged and ignored.
+                        // The codec has to be the one the channel takes.
+                        let codec = self
+                            .head_unit
+                            .as_ref()
+                            .and_then(|hu| hu.channels.iter().find(|c| c.id == msg.channel))
+                            .and_then(|c| c.audio_codec)
+                            .unwrap_or(av::media_codec::AUDIO_PCM);
+                        outputs.push(SessionOutput::Send(OutgoingMessage {
+                            channel: msg.channel,
+                            flags: MessageFlags::new(false, true),
+                            priority: Priority::Control,
+                            payload: av::encode(&AvMessage::SetupRequest(
+                                wifi::AvChannelSetupRequest {
+                                    config_index: codec,
+                                },
+                            )),
+                        }));
+                    }
                     if is_video && self.video.is_none() {
                         let configs = self
                             .head_unit
@@ -1297,23 +2121,34 @@ impl Session {
                             .and_then(|hu| hu.channels.iter().find(|c| c.id == msg.channel))
                             .map_or(&[][..], |c| c.video_configs.as_slice());
                         let requested_index = self.config.video_config_index;
-                        let chosen = configs
-                            .get(requested_index)
-                            .cloned()
-                            .zip(u32::try_from(requested_index).ok());
-                        let Some((chosen_config, config_index_u32)) = chosen else {
-                            self.close_with(
+                        let Some((config_index_u32, chosen_config)) =
+                            choose_video_config(configs, requested_index, self.config.h265)
+                        else {
+                            let cause = if requested_index < configs.len() {
+                                CloseCause::VideoSizesUnknown {
+                                    resolutions: configs
+                                        .iter()
+                                        .map(|config| config.resolution.to_wire())
+                                        .collect(),
+                                }
+                            } else {
                                 CloseCause::VideoConfigUnavailable {
                                     channel: msg.channel,
                                     requested_index,
                                     available: configs.len(),
-                                },
-                                &mut outputs,
-                            );
+                                }
+                            };
+                            self.close_with_goodbye(cause, &mut outputs);
                             return Ok(outputs);
                         };
-                        let (video, setup_outputs) =
+                        let (mut video, setup_outputs) =
                             VideoChannel::open(msg.channel, config_index_u32, chosen_config);
+                        if !self.video_acks {
+                            tracing::info!(
+                                "this protocol version has no video acknowledgements; pacing by what is written"
+                            );
+                            video.expect_no_acks();
+                        }
                         self.video = Some(video);
                         outputs.extend(setup_outputs);
                     }
@@ -1323,7 +2158,7 @@ impl Session {
                         channel: msg.channel,
                     }));
                     if is_video {
-                        self.close_with(
+                        self.close_with_goodbye(
                             CloseCause::VideoChannelFailed {
                                 channel: msg.channel,
                             },
@@ -1331,6 +2166,11 @@ impl Session {
                         );
                         return Ok(outputs);
                     }
+                }
+
+                if is_driver_display {
+                    let opened = resp.status == wifi::status::Enum::Ok as i32;
+                    outputs.extend(self.on_driver_display_opened(opened));
                 }
 
                 let all_answered = self
@@ -1370,7 +2210,10 @@ impl Session {
                 .as_ref()
                 .is_some_and(|v| v.channel() == msg.channel)
             {
-                return self.handle_video_message(&msg.payload);
+                return self.handle_video_message(&msg.payload, now);
+            }
+            if self.is_driver_display(msg.channel) {
+                return self.handle_driver_display_message(&msg.payload);
             }
             if self.is_open_input(msg.channel) {
                 return Ok(Self::handle_input_message(msg.channel, &msg.payload));
@@ -1379,6 +2222,10 @@ impl Session {
                 return Ok(self.handle_sensor_message(msg.channel, &msg.payload));
             }
             let id = peek_msg_id(&msg.payload)?;
+            if open_navigation_channel(&self.channels).is_some_and(|(ch, _)| ch == msg.channel) {
+                tracing::info!("the head unit says 0x{id:04x} on the navigation channel");
+                return Ok(Vec::new());
+            }
             tracing::debug!(
                 channel = msg.channel,
                 id = format_args!("0x{id:04x}"),
@@ -1403,15 +2250,12 @@ impl Session {
         }
 
         match decoded {
-            ControlMessage::PingRequest(req) => Ok(vec![SessionOutput::Send(control_outgoing(
-                ControlMessage::PingResponse(wifi::PingResponse {
-                    timestamp: req.timestamp,
-                }),
-                true,
-            ))]),
+            ControlMessage::PingRequest(req) => Ok(vec![ping_reply(&req)]),
             ControlMessage::PingResponse(resp) => {
                 match self.pending_ping {
                     Some(pending) if pending.timestamp == resp.timestamp => {
+                        self.video_stats
+                            .ping(now.saturating_duration_since(pending.sent_at));
                         self.pending_ping = None;
                         self.next_ping_at = now.checked_add(self.config.ping_interval);
                     }
@@ -1477,15 +2321,37 @@ impl Session {
         }
     }
 
-    fn handle_video_message(&mut self, payload: &[u8]) -> Result<Vec<SessionOutput>, SessionError> {
+    fn handle_video_message(
+        &mut self,
+        payload: &[u8],
+        now: Instant,
+    ) -> Result<Vec<SessionOutput>, SessionError> {
         let state = self.state;
         let Some(video) = self.video.as_mut() else {
             return Ok(Vec::new());
         };
+        let in_flight_before = video.in_flight();
         let step = video.handle_message(payload, state)?;
+        let in_flight_after = video.in_flight();
+        let started = step
+            .outputs
+            .iter()
+            .any(|out| matches!(out, SessionOutput::Event(SessionEvent::VideoStarted { .. })));
+        let paused = step
+            .outputs
+            .iter()
+            .any(|out| matches!(out, SessionOutput::Event(SessionEvent::VideoPaused)));
+        if started {
+            self.video_stats.started(now);
+        } else if paused {
+            self.video_stats.stopped();
+        } else if in_flight_after < in_flight_before {
+            self.video_stats
+                .acked(now, in_flight_before - in_flight_after);
+        }
         let mut outputs = step.outputs;
         if let Some(cause) = step.close {
-            self.close_with(cause, &mut outputs);
+            self.close_with_goodbye(cause, &mut outputs);
         }
         Ok(outputs)
     }
@@ -1495,6 +2361,7 @@ impl Session {
         data: Bytes,
         timestamp_us: u64,
         codec_config: bool,
+        now: Instant,
     ) -> Result<Vec<SessionOutput>, SessionError> {
         if !matches!(
             self.state,
@@ -1505,15 +2372,239 @@ impl Session {
         let Some(video) = self.video.as_mut() else {
             return Err(SessionError::VideoNotReady);
         };
-        video.submit_frame(data, timestamp_us, codec_config)
+        let len = data.len();
+        let outputs = video.submit_frame(data, timestamp_us, codec_config)?;
+        if outputs.is_empty() {
+            // Discarded during a restart.
+            return Ok(outputs);
+        }
+        if let Some(idle_for) = self.video_stats.frame_sent(now, len) {
+            tracing::info!(
+                idle_ms = idle_for.as_millis(),
+                "video is moving again: the phone sent a frame after {} ms",
+                idle_for.as_millis()
+            );
+        }
+        Ok(outputs)
+    }
+
+    fn handle_video_written(&mut self, channel: u8, now: Instant) -> Vec<SessionOutput> {
+        if let Some(display) = self
+            .driver_display
+            .as_mut()
+            .filter(|display| display.channel() == channel)
+        {
+            return display.on_frame_written();
+        }
+        let Some(video) = self.video.as_mut().filter(|video| !video.acks()) else {
+            return Vec::new();
+        };
+        self.video_stats.acked(now, 1);
+        video.on_frame_written()
+    }
+
+    /// Logs the periodic video summary, and warns once when the phone has
+    /// sent no frame for a while although the head unit has room: then the
+    /// freeze is on the phone's side (drawing or encoding), not the car's.
+    fn log_video_stats(&mut self, now: Instant) {
+        let Some(video) = self.video.as_ref() else {
+            return;
+        };
+        let focused = video.state() == VideoState::Focused;
+        if let Some(idle_for) = self.video_stats.idle(now, focused, video.window_is_full()) {
+            tracing::warn!(
+                channel = video.channel(),
+                idle_ms = idle_for.as_millis(),
+                in_flight = video.in_flight(),
+                "video idle: the phone has sent no frame for {} ms although the car has room for {}",
+                idle_for.as_millis(),
+                video.available_credits()
+            );
+        }
+        let max_unacked = video.max_unacked().unwrap_or(0);
+        if let Some(report) = self
+            .video_stats
+            .report(now, focused, video.in_flight(), max_unacked)
+        {
+            let report = Report {
+                acks: video.acks(),
+                ..report
+            };
+            tracing::info!(channel = video.channel(), "{report}");
+        }
+        let native = video.state() == VideoState::Unfocused;
+        if let Some(shown_for) = self.video_stats.native(now, native) {
+            tracing::info!(
+                ping_ms = self.video_stats.last_ping().map(|ping| ping.as_millis()),
+                "the head unit has shown its own screen for {} s; still connected",
+                shown_for.as_secs()
+            );
+        }
+    }
+
+    /// Logs once when the video window has been full for
+    /// [`VIDEO_STALL_WARNING`]: the head unit has stopped acknowledging
+    /// frames, so the picture is frozen although the session is still up.
+    fn check_video_stall(&mut self, now: Instant) {
+        let Some(video) = self.video.as_ref().filter(|v| v.window_is_full()) else {
+            if self.video_stall_logged {
+                tracing::info!("video is moving again; the head unit took a frame");
+            }
+            self.video_full_since = None;
+            self.video_stall_logged = false;
+            return;
+        };
+        let since = *self.video_full_since.get_or_insert(now);
+        let stalled_for = now.saturating_duration_since(since);
+        if !self.video_stall_logged && stalled_for >= VIDEO_STALL_WARNING {
+            self.video_stall_logged = true;
+            tracing::warn!(
+                channel = video.channel(),
+                in_flight = video.in_flight(),
+                max_unacked = video.max_unacked(),
+                stalled_ms = stalled_for.as_millis(),
+                quiet_ms = self
+                    .last_heard
+                    .map(|heard| now.saturating_duration_since(heard).as_millis()),
+                acks = video.acks(),
+                "video stalled: the head unit has not taken a frame, so no new frames can be sent"
+            );
+        }
+    }
+
+    /// Logs once when the head unit has left the request for its screen
+    /// unanswered for [`VIDEO_FOCUS_WARNING`]. The session carries on: the
+    /// driver may have chosen the car's own screen.
+    fn check_video_focus(&mut self, now: Instant) {
+        let Some(video) = self
+            .video
+            .as_ref()
+            .filter(|v| v.state() == VideoState::AwaitingFocus)
+        else {
+            self.video_focus_asked_since = None;
+            self.video_focus_silence_logged = false;
+            return;
+        };
+        let since = *self.video_focus_asked_since.get_or_insert(now);
+        let waited = now.saturating_duration_since(since);
+        if !self.video_focus_silence_logged && waited >= VIDEO_FOCUS_WARNING {
+            self.video_focus_silence_logged = true;
+            tracing::warn!(
+                channel = video.channel(),
+                "the head unit hasn't answered the request for its screen for {} s; still waiting",
+                waited.as_secs()
+            );
+        }
+    }
+
+    /// What the setup is waiting for the head unit to do, or `None` when it
+    /// hasn't started or is done. It's done when the head unit has answered
+    /// the video setup, which can be before or after `Ready`.
+    fn setup_waiting_for(&self) -> Option<&'static str> {
+        match self.state {
+            SessionState::TlsHandshake => Some("secure handshake"),
+            SessionState::AwaitingAuthComplete => Some("sign-in result"),
+            SessionState::ServiceDiscovery => Some("service list"),
+            SessionState::OpeningChannels | SessionState::Ready => match &self.video {
+                Some(video) => (video.state() == VideoState::AwaitingSetupResponse)
+                    .then_some("answer to the video setup"),
+                None => (self.state == SessionState::OpeningChannels)
+                    .then_some("answer to opening the video channel"),
+            },
+            SessionState::AwaitingVersion | SessionState::ShuttingDown | SessionState::Closed => {
+                None
+            }
+        }
+    }
+
+    /// Ends the session when the head unit went quiet during the setup, so
+    /// that the app can wait for it to start again.
+    fn check_setup_deadline(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        let Some(waiting_for) = self.setup_waiting_for() else {
+            self.setup_deadline = None;
+            return;
+        };
+        if self.setup_deadline.is_some_and(|deadline| now >= deadline) {
+            self.close_with_goodbye(CloseCause::SetupTimeout { waiting_for }, outputs);
+        }
+    }
+
+    /// Stops waiting for channels that never answered `CHANNEL_OPEN_REQUEST`.
+    /// Without video there is nothing to show, so that still ends the
+    /// session; any other silent channel is written off and the session
+    /// becomes Ready with the rest.
+    fn give_up_on_silent_channels(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        let mut video_missing = None;
+        let driver_display = self.driver_display.as_ref().map(DriverDisplay::channel);
+        for (&id, tracked) in &mut self.channels {
+            if tracked.state != ChannelState::Opening {
+                continue;
+            }
+            tracing::warn!(
+                channel = id,
+                kind = ?tracked.kind,
+                "head unit never answered CHANNEL_OPEN_REQUEST; carrying on without this channel"
+            );
+            tracked.state = ChannelState::Failed;
+            outputs.push(SessionOutput::Event(SessionEvent::ChannelFailed {
+                channel: id,
+            }));
+            if driver_display == Some(id) {
+                let reason = "the head unit didn't answer the request to open it";
+                outputs.push(driver_display::unavailable(reason));
+            } else if matches!(tracked.kind, ChannelType::Video) {
+                video_missing.get_or_insert(id);
+            }
+        }
+        if let Some(channel) = video_missing {
+            self.close_with_goodbye(CloseCause::VideoChannelFailed { channel }, outputs);
+        } else {
+            self.enter_ready(now, outputs);
+        }
     }
 
     fn handle_tick(&mut self, now: Instant) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
+        if let Some(video) = self.video.as_mut() {
+            let restarted = video.tick(now);
+            if !restarted.is_empty() {
+                self.video_stats.started(now);
+                outputs.extend(restarted);
+            }
+        }
+        if let Some(display) = self.driver_display.as_mut() {
+            outputs.extend(display.tick(now));
+        }
+        self.check_video_focus(now);
+        self.check_video_stall(now);
+        self.log_video_stats(now);
+        self.tell_turn(now, &mut outputs);
         match self.state {
+            SessionState::OpeningChannels => {
+                if self
+                    .channel_open_deadline
+                    .is_some_and(|deadline| now >= deadline)
+                {
+                    self.give_up_on_silent_channels(now, &mut outputs);
+                }
+            }
             SessionState::Ready => {
                 if let Some(pending) = self.pending_ping {
-                    if now >= pending.deadline {
+                    let heard_recently = self.last_heard_at.is_some_and(|heard| {
+                        now.saturating_duration_since(heard) < self.config.ping_timeout
+                    });
+                    if now >= pending.deadline && heard_recently {
+                        // The head unit is still talking (its own pings, video
+                        // ACKs) but didn't answer ours, or answered with a
+                        // timestamp we don't recognise. It's alive, so ping
+                        // again rather than end a working session.
+                        tracing::warn!(
+                            timestamp = pending.timestamp,
+                            "no PING_RESPONSE in time but the head unit is still sending; pinging again"
+                        );
+                        self.pending_ping = None;
+                        self.next_ping_at = Some(now);
+                    } else if now >= pending.deadline {
                         self.close_with(CloseCause::PingTimeout, &mut outputs);
                     }
                 } else if self.next_ping_at.is_some_and(|next| now >= next) {
@@ -1527,6 +2618,7 @@ impl Session {
 
                     self.pending_ping = Some(PendingPing {
                         timestamp,
+                        sent_at: now,
                         deadline,
                     });
                     self.next_ping_at = None;
@@ -1549,9 +2641,9 @@ impl Session {
             | SessionState::TlsHandshake
             | SessionState::AwaitingAuthComplete
             | SessionState::ServiceDiscovery
-            | SessionState::OpeningChannels
             | SessionState::Closed => {}
         }
+        self.check_setup_deadline(now, &mut outputs);
         outputs
     }
 
@@ -1570,16 +2662,14 @@ impl Session {
                 if let Some(video) = self.video.as_mut() {
                     outputs.extend(video.stop());
                 }
+                if let Some(display) = self.driver_display.as_mut() {
+                    outputs.extend(display.stop());
+                }
                 self.pending_ping = None;
                 self.next_ping_at = None;
                 self.shutdown_deadline = now.checked_add(self.config.shutdown_timeout);
 
-                outputs.push(SessionOutput::Send(control_outgoing(
-                    ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
-                        reason: wifi::shutdown_reason::Enum::Quit as i32,
-                    }),
-                    true,
-                )));
+                outputs.push(SessionOutput::Send(shutdown_request()));
                 self.transition_to(SessionState::ShuttingDown, &mut outputs);
             }
         }
@@ -1596,11 +2686,34 @@ impl Session {
         outputs
     }
 
+    /// The `SHUTDOWN_REQUEST` to send before ending the session on an error,
+    /// or `None` when the head unit can't read one yet (before authentication)
+    /// or was already told. Without it the car keeps the last frame on screen
+    /// until it times out and restarts projection.
+    #[must_use]
+    pub fn goodbye(&self) -> Option<OutgoingMessage> {
+        matches!(
+            self.state,
+            SessionState::ServiceDiscovery | SessionState::OpeningChannels | SessionState::Ready
+        )
+        .then(shutdown_request)
+    }
+
+    /// Like [`Self::close_with`], but tells the head unit first.
+    fn close_with_goodbye(&mut self, cause: CloseCause, outputs: &mut Vec<SessionOutput>) {
+        if let Some(msg) = self.goodbye() {
+            outputs.push(SessionOutput::Send(msg));
+        }
+        self.close_with(cause, outputs);
+    }
+
     fn enter_ready(&mut self, now: Instant, outputs: &mut Vec<SessionOutput>) {
+        self.channel_open_deadline = None;
         self.ready_at = Some(now);
         self.pending_ping = None;
         self.next_ping_at = now.checked_add(self.config.ping_interval);
         self.transition_to(SessionState::Ready, outputs);
+        self.tell_navigation(outputs);
     }
 
     fn transition_to(&mut self, next: SessionState, outputs: &mut Vec<SessionOutput>) {
@@ -1612,18 +2725,95 @@ impl Session {
         if let Some(video) = self.video.as_mut() {
             video.mark_closed();
         }
+        if let Some(display) = self.driver_display.as_mut() {
+            display.mark_closed();
+        }
         self.pending_ping = None;
         self.next_ping_at = None;
         self.shutdown_deadline = None;
+        self.setup_deadline = None;
+        self.channel_open_deadline = None;
         self.transition_to(SessionState::Closed, outputs);
         outputs.push(SessionOutput::Event(SessionEvent::Closed(cause.clone())));
         outputs.push(SessionOutput::Close(cause));
     }
 }
 
+/// How long ago the head unit last sent anything, how long a ping has gone
+/// without an answer, and how long the last answer took.
+fn last_heard_text(
+    heard: Option<Duration>,
+    unanswered: Option<Duration>,
+    round_trip: Option<Duration>,
+) -> String {
+    let Some(heard) = heard else {
+        return "the car had sent nothing in this session".to_owned();
+    };
+    let mut text = format!("the car last sent something {} ms ago", heard.as_millis());
+    if let Some(waited) = unanswered {
+        text += &format!(
+            "; no answer yet to a ping from {} ms ago",
+            waited.as_millis()
+        );
+    }
+    if let Some(took) = round_trip {
+        text += &format!("; the last answer took {} ms", took.as_millis());
+    }
+    text
+}
+
 enum HandshakeStepError {
     Alert { description: String },
     Tls(TlsError),
+}
+
+/// The video config to use, with its index: the one at `requested` if rustauto
+/// can send its codec and knows its size and frame rate, otherwise the first
+/// one like that. An unknown frame rate is still better than no picture, an
+/// unknown size isn't: the head unit would get a stream of another size than
+/// it set up for.
+///
+/// If rustauto can send none of the codecs, the config comes back with H.264,
+/// which every head unit is meant to decode.
+fn choose_video_config(
+    configs: &[VideoConfigInfo],
+    requested: usize,
+    h265: bool,
+) -> Option<(u32, VideoConfigInfo)> {
+    configs.get(requested)?;
+    let size_known = |config: &VideoConfigInfo| config.resolution.dimensions().is_some();
+    let all_known = |config: &VideoConfigInfo| size_known(config) && config.fps.as_u32().is_some();
+    let can_send = |config: &VideoConfigInfo| match config.codec {
+        VideoCodec::H264 => true,
+        VideoCodec::H265 => h265,
+        VideoCodec::Unknown(_) => false,
+    };
+    // The requested one first, then the rest in the head unit's order.
+    let find = |suits: &dyn Fn(&VideoConfigInfo) -> bool| {
+        std::iter::once(requested)
+            .chain(0..configs.len())
+            .find_map(|index| Some((index, configs.get(index).filter(|c| suits(c))?)))
+    };
+    let (index, config) = find(&|c| can_send(c) && all_known(c))
+        .or_else(|| find(&|c| can_send(c) && size_known(c)))
+        .or_else(|| find(&all_known))
+        .or_else(|| find(&size_known))?;
+    if index != requested {
+        tracing::warn!(
+            requested,
+            chosen = index,
+            "rustauto can't send video config {requested}, or doesn't know its size or frame rate; using config {index}"
+        );
+    }
+    let mut config = config.clone();
+    if !can_send(&config) {
+        tracing::warn!(
+            codec = ?config.codec,
+            "the head unit asks for a video codec rustauto can't send; sending H.264, which it may not show"
+        );
+        config.codec = VideoCodec::H264;
+    }
+    Some((u32::try_from(index).ok()?, config))
 }
 
 fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
@@ -1636,6 +2826,30 @@ fn control_outgoing(msg: ControlMessage, encrypted: bool) -> OutgoingMessage {
         priority: Priority::Control,
         payload: control::encode(&msg),
     }
+}
+
+/// The goodbye. It goes behind the frames still queued (and the STOP after
+/// them) rather than ahead: the head unit shouldn't get video after it.
+fn shutdown_request() -> OutgoingMessage {
+    OutgoingMessage {
+        priority: Priority::Video,
+        ..control_outgoing(
+            ControlMessage::ShutdownRequest(wifi::ShutdownRequest {
+                reason: wifi::shutdown_reason::Enum::Quit as i32,
+            }),
+            true,
+        )
+    }
+}
+
+/// The answer to the head unit's ping.
+fn ping_reply(request: &wifi::PingRequest) -> SessionOutput {
+    SessionOutput::Send(control_outgoing(
+        ControlMessage::PingResponse(wifi::PingResponse {
+            timestamp: request.timestamp,
+        }),
+        true,
+    ))
 }
 
 fn peek_msg_id(payload: &[u8]) -> Result<u16, SessionError> {
@@ -1676,6 +2890,7 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
     // prost drops fields our .proto doesn't know, so scan the raw bytes for
     // each descriptor's field numbers to describe unrecognized channels.
     let raw_fields = channel_descriptor_field_numbers(raw);
+    let raw_descriptors = channel_descriptor_bytes(raw);
     let mut channels = Vec::with_capacity(resp.channels.len());
     for (index, desc) in resp.channels.iter().enumerate() {
         let Ok(id) = u8::try_from(desc.channel_id) else {
@@ -1691,19 +2906,66 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
         }
         let fields = raw_fields.get(index).map_or(&[][..], Vec::as_slice);
         let (kind, video_configs) = parse_channel_descriptor(desc, fields);
-        let touch_screen = desc
+        if matches!(
+            kind,
+            ChannelType::Input | ChannelType::Video | ChannelType::Navigation { .. }
+        ) {
+            // These descriptors hold only sizes, rates, key codes and what
+            // turn data the car takes. The raw bytes show fields this crate doesn't read yet
+            // (newer video config fields, touch screen extras), which is
+            // what a car whose picture or touches are off needs.
+            if let Some(bytes) = raw_descriptors.get(index) {
+                tracing::info!(
+                    channel = id,
+                    kind = ?kind,
+                    "head unit channel {id} descriptor: {}",
+                    hex(bytes)
+                );
+            }
+        }
+        let touch_screens: Vec<TouchScreenInfo> = desc
             .input_channel
             .as_ref()
-            .and_then(|input| input.touch_screen_config.as_ref())
-            .map(|cfg| TouchScreenSize {
-                width: cfg.width,
-                height: cfg.height,
-            });
+            .map(|input| {
+                input
+                    .touch_screen_config
+                    .iter()
+                    .map(|cfg| TouchScreenInfo {
+                        size: TouchScreenSize {
+                            width: cfg.width,
+                            height: cfg.height,
+                        },
+                        kind: cfg.r#type,
+                        secondary: cfg.is_secondary.unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let touch_screen = TouchScreenInfo::primary(&touch_screens).map(|screen| screen.size);
         channels.push(ChannelInfo {
             id,
             kind,
             video_configs,
+            display_type: desc.av_channel.as_ref().and_then(|av| av.display_type),
+            audio_codec: desc
+                .av_channel
+                .as_ref()
+                .and_then(|av| u32::try_from(av.stream_type).ok())
+                .filter(|codec| {
+                    matches!(
+                        *codec,
+                        av::media_codec::AUDIO_PCM
+                            | av::media_codec::AUDIO_AAC_LC
+                            | av::media_codec::AUDIO_AAC_LC_ADTS
+                    )
+                }),
             touch_screen,
+            touch_screens,
+            keycodes: desc
+                .input_channel
+                .as_ref()
+                .map(|input| input.supported_keycodes.clone())
+                .unwrap_or_default(),
             sensors: desc
                 .sensor_channel
                 .as_ref()
@@ -1733,6 +2995,42 @@ fn parse_head_unit_info(resp: &wifi::ServiceDiscoveryResponse, raw: &[u8]) -> He
     }
 }
 
+/// The pixels of the stream a head unit doesn't show.
+#[derive(Debug, PartialEq, Eq)]
+struct Margins {
+    width: u32,
+    height: u32,
+    left: u32,
+    top: u32,
+}
+
+impl Margins {
+    /// Newer head units give each side its own margin. Older ones only give
+    /// totals, and show the middle of the stream.
+    fn from_config(config: &wifi::VideoConfig) -> Self {
+        let sides = config
+            .ui_config
+            .as_ref()
+            .and_then(|ui| ui.margins.as_ref())
+            .map(|m| (m.left(), m.right(), m.top(), m.bottom()))
+            .filter(|sides| *sides != (0, 0, 0, 0));
+        match sides {
+            Some((left, right, top, bottom)) => Self {
+                width: left.saturating_add(right),
+                height: top.saturating_add(bottom),
+                left,
+                top,
+            },
+            None => Self {
+                width: config.margin_width,
+                height: config.margin_height,
+                left: config.margin_width / 2,
+                top: config.margin_height / 2,
+            },
+        }
+    }
+}
+
 fn parse_channel_descriptor(
     desc: &wifi::ChannelDescriptor,
     raw_fields: &[u32],
@@ -1749,13 +3047,20 @@ fn parse_channel_descriptor(
             let video_configs = av
                 .video_configs
                 .iter()
-                .map(|cfg| VideoConfigInfo {
-                    resolution: VideoResolution::from_wire(cfg.video_resolution),
-                    fps: VideoFps::from_wire(cfg.video_fps),
-                    margin_width: cfg.margin_width,
-                    margin_height: cfg.margin_height,
-                    dpi: cfg.dpi,
-                    additional_depth: cfg.additional_depth,
+                .map(|cfg| {
+                    let margins = Margins::from_config(cfg);
+                    VideoConfigInfo {
+                        resolution: VideoResolution::from_wire(cfg.video_resolution),
+                        fps: VideoFps::from_wire(cfg.video_fps),
+                        margin_width: margins.width,
+                        margin_height: margins.height,
+                        margin_left: margins.left,
+                        margin_top: margins.top,
+                        covered: CoveredEdges::from_config(cfg),
+                        dpi: cfg.dpi,
+                        additional_depth: cfg.additional_depth,
+                        codec: VideoCodec::from_wire(cfg.video_codec_type),
+                    }
                 })
                 .collect();
             return (ChannelType::Video, video_configs);
@@ -1790,8 +3095,9 @@ fn parse_channel_descriptor(
     if desc.bluetooth_channel.is_some() {
         return (ChannelType::Bluetooth, Vec::new());
     }
-    if desc.navigation_channel.is_some() {
-        return (ChannelType::Navigation, Vec::new());
+    if let Some(navigation) = &desc.navigation_channel {
+        let min_interval = Duration::from_millis(navigation.minimum_interval_ms.into());
+        return (ChannelType::Navigation { min_interval }, Vec::new());
     }
     if desc.media_info_channel.is_some() {
         return (ChannelType::MediaInfo, Vec::new());
@@ -1815,107 +3121,230 @@ fn parse_channel_descriptor(
     )
 }
 
-/// Returns, for each `channels` entry (field 1) of a raw
-/// `ServiceDiscoveryResponse`, the top-level field numbers present in that
-/// `ChannelDescriptor`, in order. Malformed input yields what was parsed so far.
-fn channel_descriptor_field_numbers(raw: &[u8]) -> Vec<Vec<u32>> {
-    let mut out = Vec::new();
-    let mut rest = raw;
-    while let Some((field, wire_type, value, next)) = next_wire_field(rest) {
-        rest = next;
-        if field == 1 && wire_type == 2 {
-            let mut fields = Vec::new();
-            let mut inner = value;
-            while let Some((f, _, _, n)) = next_wire_field(inner) {
-                fields.push(f);
-                inner = n;
-            }
-            out.push(fields);
-        }
-    }
-    out
-}
-
-/// Reads one protobuf field: returns (field number, wire type, length-delimited
-/// value or empty, remaining input). `None` at end of input or on bad data.
-fn next_wire_field(buf: &[u8]) -> Option<(u32, u8, &[u8], &[u8])> {
-    let (key, rest) = read_varint(buf)?;
-    let field = u32::try_from(key >> 3).ok()?;
-    let wire_type = u8::try_from(key & 0x7).ok()?;
-    match wire_type {
-        0 => {
-            let (_, rest) = read_varint(rest)?;
-            Some((field, wire_type, &[], rest))
-        }
-        1 => Some((field, wire_type, &[], rest.get(8..)?)),
-        2 => {
-            let (len, rest) = read_varint(rest)?;
-            let len = usize::try_from(len).ok()?;
-            let value = rest.get(..len)?;
-            Some((field, wire_type, value, rest.get(len..)?))
-        }
-        5 => Some((field, wire_type, &[], rest.get(4..)?)),
-        _ => None,
-    }
-}
-
-fn read_varint(buf: &[u8]) -> Option<(u64, &[u8])> {
-    let mut value = 0u64;
-    for (i, byte) in buf.iter().enumerate().take(10) {
-        value |= u64::from(byte & 0x7f) << (7 * i);
-        if byte & 0x80 == 0 {
-            return Some((value, buf.get(i + 1..)?));
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn varint(mut v: u64, out: &mut Vec<u8>) {
-        loop {
-            let byte = (v & 0x7f) as u8;
-            v >>= 7;
-            if v == 0 {
-                out.push(byte);
-                return;
-            }
-            out.push(byte | 0x80);
-        }
-    }
-
-    fn len_field(field: u64, value: &[u8], out: &mut Vec<u8>) {
-        varint(field << 3 | 2, out);
-        varint(value.len() as u64, out);
-        out.extend_from_slice(value);
-    }
-
     #[test]
-    fn field_scanner_lists_descriptor_fields_including_unknown_ones() {
-        // Descriptor: channel_id=2 (field 1, varint), field 3 (av_channel),
-        // and an unknown field 21.
-        let mut desc = Vec::new();
-        varint(1 << 3, &mut desc);
-        varint(2, &mut desc);
-        len_field(3, &[0x08, 0x07], &mut desc);
-        len_field(21, &[0x01], &mut desc);
-
-        let mut resp = Vec::new();
-        len_field(1, &desc, &mut resp);
-        len_field(2, b"Google", &mut resp);
-
+    fn says_when_the_car_was_last_heard() {
+        let ms = |n| Some(Duration::from_millis(n));
         assert_eq!(
-            channel_descriptor_field_numbers(&resp),
-            vec![vec![1, 3, 21]]
+            last_heard_text(None, None, None),
+            "the car had sent nothing in this session"
+        );
+        assert_eq!(
+            last_heard_text(ms(40), None, ms(1)),
+            "the car last sent something 40 ms ago; the last answer took 1 ms"
+        );
+        assert_eq!(
+            last_heard_text(ms(4900), ms(3000), None),
+            "the car last sent something 4900 ms ago; no answer yet to a ping from 3000 ms ago"
         );
     }
 
     #[test]
-    fn field_scanner_survives_garbage() {
-        assert!(channel_descriptor_field_numbers(&[0xff; 12]).is_empty());
-        assert!(channel_descriptor_field_numbers(&[0x0a, 0x50, 0x01]).is_empty());
+    fn only_real_failures_end_as_failed() {
+        let ends = [
+            (CloseCause::LocalShutdown, SessionEnd::PhoneStopped),
+            (CloseCause::ShutdownTimeout, SessionEnd::PhoneStopped),
+            (
+                CloseCause::PeerShutdown { reason: 1 },
+                SessionEnd::CarStopped,
+            ),
+            (
+                CloseCause::Transport(CloseReason::Disconnected),
+                SessionEnd::Disconnected,
+            ),
+            (
+                CloseCause::Transport(CloseReason::Eof),
+                SessionEnd::Disconnected,
+            ),
+            (
+                CloseCause::Transport(CloseReason::StartedOver),
+                SessionEnd::StartedOver,
+            ),
+            (CloseCause::PingTimeout, SessionEnd::Failed),
+            (CloseCause::AuthFailed { status: -3 }, SessionEnd::Failed),
+            (
+                CloseCause::Transport(CloseReason::NoTlsSession),
+                SessionEnd::Failed,
+            ),
+            (
+                CloseCause::ProtocolError(Arc::new(SessionError::VideoNotReady)),
+                SessionEnd::Failed,
+            ),
+        ];
+        for (cause, end) in ends {
+            assert_eq!(cause.end(), end, "{cause}");
+        }
+    }
+
+    #[test]
+    fn margins_are_split_evenly_unless_the_head_unit_gives_each_side() {
+        let config = |sides: Option<[u32; 4]>| wifi::VideoConfig {
+            video_resolution: 3,
+            video_fps: 1,
+            margin_width: 640,
+            margin_height: 280,
+            dpi: 160,
+            additional_depth: None,
+            video_codec_type: None,
+            ui_config: sides.map(|[top, bottom, left, right]| wifi::UiConfig {
+                margins: Some(wifi::Insets {
+                    top: Some(top),
+                    bottom: Some(bottom),
+                    left: Some(left),
+                    right: Some(right),
+                }),
+                content_insets: None,
+                car_elements: Vec::new(),
+            }),
+        };
+        let margins = |width, height, left, top| Margins {
+            width,
+            height,
+            left,
+            top,
+        };
+        let cases = [
+            (None, margins(640, 280, 320, 140)),
+            (Some([0; 4]), margins(640, 280, 320, 140)),
+            // The picture in the top left corner.
+            (Some([0, 280, 0, 640]), margins(640, 280, 0, 0)),
+            (Some([80, 200, 40, 600]), margins(640, 280, 40, 80)),
+            (Some([0, 0, u32::MAX, 1]), margins(u32::MAX, 0, u32::MAX, 0)),
+        ];
+        for (sides, expected) in cases {
+            assert_eq!(Margins::from_config(&config(sides)), expected, "{sides:?}");
+        }
+    }
+
+    #[test]
+    fn ui_config_margins_are_read_from_the_wire() {
+        use prost::Message as _;
+        // ui_config (11) { margins (1) { top 0, bottom 280, left 0, right 640 },
+        // and a field this crate doesn't read }.
+        let wire = [
+            0x5a, 0x0e, 0x0a, 0x0a, 0x08, 0x00, 0x10, 0x98, 0x02, 0x18, 0x00, 0x20, 0x80, 0x05,
+            0x20, 0x00,
+        ];
+        let config = wifi::VideoConfig::decode(&wire[..]).expect("decodes");
+        assert_eq!(
+            Margins::from_config(&config),
+            Margins {
+                width: 640,
+                height: 280,
+                left: 0,
+                top: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn the_edges_a_car_draws_over_are_read_from_the_wire() {
+        use prost::Message as _;
+        // ui_config (11) as a driver display may have it: { margins (1)
+        // { bottom 360 }, content insets (2) { top 120, bottom 120, left 500,
+        // right 500 }, and two fields this crate doesn't read }.
+        let wire = [
+            0x5a, 0x25, 0x0a, 0x09, 0x08, 0x00, 0x10, 0xe8, 0x02, 0x18, 0x00, 0x20, 0x00, 0x12,
+            0x0a, 0x08, 0x78, 0x10, 0x78, 0x18, 0xf4, 0x03, 0x20, 0xf4, 0x03, 0x1a, 0x0a, 0x08,
+            0x78, 0x10, 0x78, 0x18, 0xf4, 0x03, 0x20, 0xf4, 0x03, 0x20, 0x02,
+        ];
+        let config = wifi::VideoConfig::decode(&wire[..]).expect("decodes");
+        assert_eq!(
+            CoveredEdges::from_config(&config),
+            CoveredEdges {
+                left: 500,
+                top: 120,
+                right: 500,
+                bottom: 120,
+            }
+        );
+        assert_eq!(
+            CoveredEdges::from_config(&wifi::VideoConfig::default()),
+            CoveredEdges::default()
+        );
+    }
+
+    #[test]
+    fn a_video_config_in_a_codec_rustauto_can_send_is_preferred() {
+        // MediaCodecType of each config, whether rustauto can send H.265, and
+        // the chosen index and codec.
+        type Case<'a> = (&'a [Option<u32>], bool, u32, VideoCodec);
+        let cases: [Case; 8] = [
+            (&[None, Some(7)], true, 0, VideoCodec::H264),
+            (&[Some(3), Some(7)], true, 0, VideoCodec::H264),
+            (&[Some(7), Some(7)], true, 0, VideoCodec::H265),
+            (&[Some(7), Some(3)], true, 0, VideoCodec::H265),
+            (&[Some(7), Some(3)], false, 1, VideoCodec::H264),
+            (&[Some(6), Some(7)], true, 1, VideoCodec::H265),
+            // Nothing it can send: H.264 all the same.
+            (&[Some(7), Some(7)], false, 0, VideoCodec::H264),
+            (&[Some(5)], true, 0, VideoCodec::H264),
+        ];
+        for (codecs, h265, index, codec) in cases {
+            let configs: Vec<VideoConfigInfo> = codecs
+                .iter()
+                .map(|&raw| VideoConfigInfo {
+                    resolution: VideoResolution::R1080p,
+                    fps: VideoFps::Fps60,
+                    margin_width: 0,
+                    margin_height: 0,
+                    margin_left: 0,
+                    margin_top: 0,
+                    covered: CoveredEdges::default(),
+                    dpi: 160,
+                    additional_depth: None,
+                    codec: VideoCodec::from_wire(raw),
+                })
+                .collect();
+            let chosen = choose_video_config(&configs, 0, h265).expect("a config");
+            assert_eq!((chosen.0, chosen.1.codec), (index, codec), "{codecs:?}");
+        }
+    }
+
+    #[test]
+    fn a_video_config_with_unknown_numbers_is_passed_over() {
+        let configs = |wire: &[(i32, i32)]| -> Vec<VideoConfigInfo> {
+            wire.iter()
+                .map(|&(resolution, fps)| VideoConfigInfo {
+                    resolution: VideoResolution::from_wire(resolution),
+                    fps: VideoFps::from_wire(fps),
+                    margin_width: 0,
+                    margin_height: 0,
+                    margin_left: 0,
+                    margin_top: 0,
+                    covered: CoveredEdges::default(),
+                    dpi: 160,
+                    additional_depth: None,
+                    codec: VideoCodec::H264,
+                })
+                .collect()
+        };
+        // (resolution, fps) of each config, the requested index, the chosen one.
+        type Case<'a> = (&'a [(i32, i32)], usize, Option<u32>);
+        let cases: [Case; 9] = [
+            (&[(1, 2), (2, 2)], 0, Some(0)),
+            (&[(1, 2), (2, 2)], 1, Some(1)),
+            (&[(77, 2), (2, 2)], 0, Some(1)),
+            (&[(1, 9), (77, 2), (2, 1)], 0, Some(2)),
+            (&[(1, 2), (77, 2)], 1, Some(0)),
+            // An unknown frame rate only when there's nothing better.
+            (&[(77, 2), (2, 9)], 0, Some(1)),
+            (&[(77, 2), (0, 1)], 0, None),
+            (&[(1, 2)], 1, None),
+            (&[], 0, None),
+        ];
+        for (wire, requested, expected) in cases {
+            let configs = configs(wire);
+            let chosen = choose_video_config(&configs, requested, true);
+            assert_eq!(chosen.as_ref().map(|c| c.0), expected, "{wire:?}");
+            if let Some((index, config)) = chosen {
+                let index = usize::try_from(index).expect("small");
+                assert_eq!(Some(&config), configs.get(index));
+            }
+        }
     }
 
     #[test]
@@ -1947,6 +3376,106 @@ mod tests {
         }
     }
 
+    fn input_descriptor(screens: Vec<wifi::TouchScreenConfig>) -> wifi::ServiceDiscoveryResponse {
+        wifi::ServiceDiscoveryResponse {
+            channels: vec![wifi::ChannelDescriptor {
+                channel_id: 4,
+                input_channel: Some(wifi::InputChannel {
+                    supported_keycodes: vec![3],
+                    touch_screen_config: screens,
+                    touch_pad_config: Vec::new(),
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn screen(width: u32, height: u32, secondary: Option<bool>) -> wifi::TouchScreenConfig {
+        wifi::TouchScreenConfig {
+            width,
+            height,
+            r#type: Some(1),
+            is_secondary: secondary,
+        }
+    }
+
+    #[test]
+    fn every_touch_screen_is_read_and_the_primary_one_is_used() {
+        use prost::Message as _;
+        // Made-up sizes. Read as a single field, protobuf merged the two
+        // screens and kept the last one; now the first non-secondary wins.
+        let resp = input_descriptor(vec![screen(1600, 600, Some(true)), screen(1024, 400, None)]);
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(
+            info.touch_screen(),
+            Some(TouchScreenSize {
+                width: 1024,
+                height: 400
+            })
+        );
+        let screens = info.touch_screens();
+        assert_eq!(screens.len(), 2);
+        assert!(
+            screens
+                .first()
+                .is_some_and(|s| s.secondary && s.kind == Some(1))
+        );
+
+        // Two screens with no flags: the first one, not the last.
+        let resp = input_descriptor(vec![screen(1024, 400, None), screen(1600, 600, None)]);
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(info.touch_screen().map(|s| s.width), Some(1024));
+
+        // Every screen marked secondary: still the first.
+        let resp = input_descriptor(vec![
+            screen(1600, 600, Some(true)),
+            screen(1024, 400, Some(true)),
+        ]);
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(info.touch_screen().map(|s| s.width), Some(1600));
+
+        // None at all.
+        let resp = input_descriptor(Vec::new());
+        let info = parse_head_unit_info(&resp, &resp.encode_to_vec());
+        assert_eq!(info.touch_screen(), None);
+        assert!(info.touch_screens().is_empty());
+    }
+
+    #[test]
+    fn descriptor_bytes_are_split_per_channel_and_hex_is_lowercase() {
+        use prost::Message as _;
+        let resp = input_descriptor(vec![screen(1024, 400, None)]);
+        let raw = resp.encode_to_vec();
+        let descriptors = channel_descriptor_bytes(&raw);
+        let expected = resp.channels.first().map(prost::Message::encode_to_vec);
+        assert_eq!(descriptors.len(), 1);
+        assert_eq!(descriptors.first().map(|d| d.to_vec()), expected);
+        assert_eq!(hex(&[0x00, 0x0a, 0xff]), "000aff");
+    }
+
+    #[test]
+    fn video_frame_rates_follow_android_autos_numbering() {
+        // VideoFrameRateType: VIDEO_FPS_60 = 1, VIDEO_FPS_30 = 2. A head unit
+        // that sends 2 wants 30 fps, not 60.
+        for (wire, fps, hz) in [(1, VideoFps::Fps60, 60), (2, VideoFps::Fps30, 30)] {
+            assert_eq!(VideoFps::from_wire(wire), fps, "wire {wire}");
+            assert_eq!(fps.to_wire(), wire);
+            assert_eq!(fps.as_u32(), Some(hz));
+        }
+        assert_eq!(
+            wifi::video_fps::Enum::_30 as i32,
+            VideoFps::Fps30.to_wire(),
+            "the proto and VideoFps must agree"
+        );
+        assert_eq!(wifi::video_fps::Enum::_60 as i32, VideoFps::Fps60.to_wire());
+        for wire in [0, 3, -1, i32::MAX] {
+            assert_eq!(VideoFps::from_wire(wire), VideoFps::Unknown(wire));
+            assert_eq!(VideoFps::Unknown(wire).to_wire(), wire);
+            assert_eq!(VideoFps::Unknown(wire).as_u32(), None);
+        }
+    }
+
     #[test]
     fn portrait_video_config_parses_to_a_portrait_size() {
         let desc = wifi::ChannelDescriptor {
@@ -1960,6 +3489,8 @@ mod tests {
                     margin_height: 0,
                     dpi: 160,
                     additional_depth: None,
+                    video_codec_type: None,
+                    ui_config: None,
                 }],
                 ..Default::default()
             }),
@@ -1985,6 +3516,8 @@ mod tests {
                     margin_height: 0,
                     dpi: 160,
                     additional_depth: None,
+                    video_codec_type: None,
+                    ui_config: None,
                 }],
                 ..Default::default()
             }),

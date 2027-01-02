@@ -57,9 +57,9 @@ data class BannerLayout(
     val unit: Float,
 ) {
     fun hitTest(x: Int, y: Int, slop: Int): MessageTarget? = when {
-        contains(read, x, y, slop) -> MessageTarget.BannerRead
-        contains(reply, x, y, slop) -> MessageTarget.BannerReply
-        contains(frame, x, y, 0) -> MessageTarget.BannerOpen
+        read.contains(x, y, slop) -> MessageTarget.BannerRead
+        reply.contains(x, y, slop) -> MessageTarget.BannerReply
+        frame.contains(x, y) -> MessageTarget.BannerOpen
         else -> null
     }
 }
@@ -318,8 +318,11 @@ sealed interface MessageView {
     /** A reply about to go, with a few seconds to undo it, then sent. */
     data class Sending(override val key: String, val text: String) : MessageView
 
-    /** The unread conversations, from the rail's messages button. */
-    data object Inbox : MessageView {
+    /**
+     * A list of conversations: the unread ones, from the rail's messages
+     * button, or one messaging [app]'s (titled [label]), from its launcher tile.
+     */
+    data class Inbox(val app: String? = null, val label: String? = null) : MessageView {
         override val key: String? get() = null
     }
 }
@@ -342,6 +345,8 @@ data class MessageLayout(
      * Null in full screen.
      */
     val column: PixelRect?,
+    /** The panel fills the screen beside the rail, like any full-screen app. */
+    val fullScreen: Boolean,
     /** Pixels per dp. */
     val unit: Float,
     val back: PixelRect,
@@ -364,17 +369,19 @@ data class MessageLayout(
 
     /** What's under ([x], [y]), allowing [slop] pixels around buttons; [MessageTarget.Panel] elsewhere on the panel. */
     fun hitTest(x: Int, y: Int, slop: Int): MessageTarget? {
-        val button = targets.filter { contains(it.second, x, y, slop) }
-            .minByOrNull { distance(it.second, x, y) }
-            ?.first
+        val button = PixelRect.nearest(targets, x, y, slop) { it.second }?.first
         if (button != null) return button
-        if (contains(frame, x, y, 0)) return MessageTarget.Panel
-        column?.let { if (contains(it, x, y, 0)) return MessageTarget.Panel }
+        if (frame.contains(x, y)) return MessageTarget.Panel
+        column?.let { if (it.contains(x, y)) return MessageTarget.Panel }
         return null
     }
 
-    /** The part of the screen the panel takes from the map. */
-    val covered: PixelRect get() = column ?: frame
+    /**
+     * The part of the screen the panel takes from the map. Null in full
+     * screen: there's no map left to move aside, and it's to be where it was
+     * when the panel goes.
+     */
+    val covered: PixelRect? get() = if (fullScreen) null else column ?: frame
 
     companion object {
         const val PANEL_FRACTION = 0.52f
@@ -396,7 +403,7 @@ data class MessageLayout(
          * inbox rows there are; only those that fit get a place.
          * [canMarkRead] says whether the conversation's app can be told it
          * was read (and, for the inbox, whether any can); [canReply] whether
-         * it takes a reply.
+         * it takes a reply. With [fullScreen] it's as big as the other apps.
          */
         fun compute(
             d: DashboardLayout,
@@ -406,6 +413,7 @@ data class MessageLayout(
             rows: Int = 0,
             canMarkRead: Boolean = true,
             canReply: Boolean = true,
+            fullScreen: Boolean = false,
         ): MessageLayout {
             val unit = d.density * d.uiScale
             fun px(dp: Float): Int = (dp * unit).roundToInt()
@@ -413,7 +421,10 @@ data class MessageLayout(
 
             val frame: PixelRect
             val column: PixelRect?
-            if (!d.portrait) {
+            if (fullScreen) {
+                frame = d.appArea(fullScreen = true)
+                column = null
+            } else if (!d.portrait) {
                 val available = d.width - d.rail.right
                 val width = (available * PANEL_FRACTION).roundToInt()
                     .coerceIn(px(PANEL_MIN_DP), px(PANEL_MAX_DP))
@@ -519,7 +530,7 @@ data class MessageLayout(
                     )
                     bubbles = PixelRect(left, contentTop, inner, (sendingBar.top - px(GAP_DP) - contentTop).coerceAtLeast(0))
                 }
-                MessageView.Inbox -> {
+                is MessageView.Inbox -> {
                     targets += MessageTarget.Back to back
                     if (canMarkRead && rows > 0) {
                         val width = px(MARK_ALL_WIDTH_DP).coerceAtMost(inner / 2)
@@ -543,6 +554,7 @@ data class MessageLayout(
             return MessageLayout(
                 frame = frame,
                 column = column,
+                fullScreen = fullScreen,
                 unit = unit,
                 back = back,
                 title = title,
@@ -554,15 +566,5 @@ data class MessageLayout(
                 sendingBar = bar,
             )
         }
-
-        private fun distance(r: PixelRect, x: Int, y: Int): Long {
-            val dx = (x - (r.left + r.width / 2)).toLong()
-            val dy = (y - (r.top + r.height / 2)).toLong()
-            return dx * dx + dy * dy
-        }
     }
 }
-
-internal fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-    r.width > 0 && r.height > 0 &&
-        x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop

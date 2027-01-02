@@ -64,7 +64,7 @@ sealed interface TemplateTarget {
  *   the map's top-left corner (the design's search card): the app's Search
  *   action as a search box, and its other actions as chips under it. While
  *   navigating, the strip's icons (Vela's volume) join the map buttons'
- *   pill, its End button goes in the turn card's ETA row ([isEnd]), and any
+ *   pill, its End button goes on the trip card ([ButtonRules.isEnd]), and any
  *   titled actions are pills in the top-right corner. The map buttons are
  *   one vertical pill in the bottom-right corner, the app's re-centre
  *   nearest the corner.
@@ -77,8 +77,9 @@ sealed interface TemplateTarget {
  *   buttons. Search screens put a search box in the header and open
  *   rustauto's keyboard ([Keyboard]) at the bottom.
  *
- * Lists scroll by dragging. Sizes are in dp scaled by the head unit's dpi and
- * the dashboard's UI scale, like the rest of the dashboard. On a small map
+ * Lists scroll by dragging and glide after a flick. Sizes are in dp scaled
+ * by the head unit's dpi and the dashboard's UI scale, like the rest of the
+ * dashboard. On a small map
  * (split screen on an 800x480 head unit) the card and its contents shrink
  * to [COMPACT_MIN] of that, and the card is only as tall as its contents,
  * so the map keeps most of its room.
@@ -138,26 +139,26 @@ data class TemplateLayout(
 
     /** The tappable thing under ([x], [y]), [TemplateTarget.Surface] for a card or panel, or null for the map. */
     fun hitTest(x: Int, y: Int): TemplateTarget? {
-        keys.firstOrNull { contains(it.rect, x, y, 0) }?.let { return TemplateTarget.KeyTarget(it.key) }
-        keyboard?.let { if (contains(it, x, y, 0)) return TemplateTarget.Surface }
+        keys.firstOrNull { it.rect.contains(x, y) }?.let { return TemplateTarget.KeyTarget(it.key) }
+        keyboard?.let { if (it.contains(x, y)) return TemplateTarget.Surface }
         val header = header
-        if (header != null && contains(header.rect, x, y, 0)) {
+        if (header != null && header.rect.contains(x, y)) {
             val buttons = listOfNotNull(header.start) + header.end
-            nearest(buttons, x, y, 0)?.let { return TemplateTarget.Button(it.action) }
-            searchBox?.let { if (contains(it, x, y, 0)) return TemplateTarget.SearchBox }
+            PixelRect.nearest(buttons, x, y, 0) { it.rect }?.let { return TemplateTarget.Button(it.action) }
+            searchBox?.let { if (it.contains(x, y)) return TemplateTarget.SearchBox }
             return TemplateTarget.Surface
         }
-        nearest(buttons, x, y, 0)?.let { return TemplateTarget.Button(it.action) }
+        PixelRect.nearest(buttons, x, y, 0) { it.rect }?.let { return TemplateTarget.Button(it.action) }
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        nearest(listOfNotNull(searchAction) + strip + mapStrip, x, y, slop)?.let { return TemplateTarget.Button(it.action) }
+        PixelRect.nearest(listOfNotNull(searchAction) + strip + mapStrip, x, y, slop) { it.rect }?.let { return TemplateTarget.Button(it.action) }
         val content = content
-        if (content != null && contains(content, x, y, 0)) {
-            rows.firstOrNull { contains(it.rect, x, y, 0) }?.let { slot ->
+        if (content != null && content.contains(x, y)) {
+            rows.firstOrNull { it.rect.contains(x, y) }?.let { slot ->
                 return if (slot.tappable) TemplateTarget.Row(slot.row) else TemplateTarget.Surface
             }
         }
         for (surface in listOfNotNull(panel, card, actionCard, mapPill, stripPill)) {
-            if (contains(surface, x, y, 0)) return TemplateTarget.Surface
+            if (surface.contains(x, y)) return TemplateTarget.Surface
         }
         return null
     }
@@ -165,7 +166,7 @@ data class TemplateLayout(
     /** Whether a drag at ([x], [y]) scrolls the list. */
     fun scrollsAt(x: Int, y: Int): Boolean {
         val content = content ?: return false
-        return maxScroll > 0 && contains(content, x, y, 0)
+        return maxScroll > 0 && content.contains(x, y)
     }
 
     /** The app's indexes of the rows on screen now, start inclusive and end exclusive, or null. */
@@ -266,18 +267,6 @@ data class TemplateLayout(
         /** Whether a row leaves room for an image at its start. */
         fun hasImage(row: ScreenRow): Boolean = row.image != null || row.marker != null
 
-        /**
-         * The app's End navigation button: a primary icon on a coloured
-         * background (Vela's red X). The turn card draws it in its ETA row.
-         */
-        fun isEnd(action: ScreenAction): Boolean =
-            action.kind == ActionKind.CUSTOM && action.primary && action.background != null &&
-                action.title.isNullOrEmpty() && action.icon != null
-
-        /** The action strip's search action, by its title: Vela's is "Search". */
-        fun isSearch(action: ScreenAction): Boolean = action.title?.contains("search", ignoreCase = true) == true ||
-            (action.title.isNullOrEmpty() && action.icon?.name?.contains("search", ignoreCase = true) == true)
-
         /** A list screen that fits in a card beside the map (Saved, Settings): no search box, keyboard or message. */
         fun compactList(screen: CarScreen): Boolean =
             screen.kind == ScreenKind.FULL && screen.search == null && screen.message == null &&
@@ -302,6 +291,7 @@ data class TemplateLayout(
          * turn card, the mini player), which the strips and the card keep
          * clear of. [toast] is the app's toast text, if one is showing.
          * [appName] goes in the search card's box ("Search Vela Maps").
+         * [rules] say which of the app's buttons are Search and End.
          */
         fun compute(
             screen: CarScreen,
@@ -314,12 +304,13 @@ data class TemplateLayout(
             toast: String? = null,
             appName: String? = null,
             endInCard: Boolean = false,
+            rules: ButtonRules = ButtonRules.NONE,
         ): TemplateLayout {
             val d = density.coerceAtLeast(0.1f)
             val s = scale.coerceAtLeast(0.1f)
             // Full screens have the whole map; only a card beside the map shrinks.
             val content = if (screen.kind == ScreenKind.MAP_WITH_CARD) s * compactFactor(area, d) else s
-            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName, endInCard)
+            val b = Builder(screen, area, d, s, content, obstacles, state, measure, appName, endInCard, rules)
             when (screen.kind) {
                 ScreenKind.FULL -> if (compactList(screen)) b.mapWithCard() else b.full()
                 ScreenKind.MAP_WITH_CARD -> b.mapWithCard()
@@ -327,17 +318,6 @@ data class TemplateLayout(
             }
             return b.build(toast)
         }
-
-        private fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-            x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop
-
-        private fun nearest(slots: List<ButtonSlot>, x: Int, y: Int, slop: Int): ButtonSlot? = slots
-            .filter { contains(it.rect, x, y, slop) }
-            .minByOrNull {
-                val dx = (x - (it.rect.left + it.rect.width / 2)).toLong()
-                val dy = (y - (it.rect.top + it.rect.height / 2)).toLong()
-                dx * dx + dy * dy
-            }
     }
 
     /** Builds one layout; kept separate so each kind of template reads top to bottom. */
@@ -351,8 +331,9 @@ data class TemplateLayout(
         val state: TemplateState,
         val measure: TextMeasure,
         val appName: String?,
-        /** The turn card draws the app's End button ([isEnd]), so it's left out here. */
+        /** The turn card draws the app's End button ([ButtonRules.isEnd]), so it's left out here. */
         val endInCard: Boolean,
+        val rules: ButtonRules,
     ) {
         var panel: PixelRect? = null
         var card: PixelRect? = null
@@ -465,7 +446,7 @@ data class TemplateLayout(
 
             // The app's home list (its icon, not Back, in the header) with a Search action: the
             // design's search box in place of the title, as on the plain map's search card.
-            val search = screen.actions.firstOrNull { it.drawable && it.kind == ActionKind.CUSTOM && isSearch(it) }
+            val search = screen.actions.firstOrNull { it.drawable && it.kind == ActionKind.CUSTOM && rules.isSearch(it) }
                 ?.takeIf { screen.header?.start?.kind == ActionKind.APP_ICON }
             val h = if (search != null) null else screen.header
             val searchHeight = if (search != null) cpx(SEARCH_BOX_DP) + 2 * cpx(SEARCH_CARD_PADDING_DP) else 0
@@ -531,7 +512,7 @@ data class TemplateLayout(
         fun searchCard(): Boolean {
             val actions = screen.actions.filter { it.drawable && it.kind == ActionKind.CUSTOM }.take(MAX_STRIP_ACTIONS)
             if (actions.isEmpty()) return false
-            val search = actions.firstOrNull { isSearch(it) }
+            val search = actions.firstOrNull { rules.isSearch(it) }
             val chips = actions.filter { it !== search }
             val left = area.left + margin
             val top = area.top + margin
@@ -669,7 +650,7 @@ data class TemplateLayout(
          */
         fun strips(leftLimit: Int, exclude: ScreenAction? = null, onePill: Boolean = false) {
             val all = screen.actions
-                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && isEnd(it)) && it !== exclude }
+                .filter { it.drawable && it.kind == ActionKind.CUSTOM && !(endInCard && rules.isEnd(it)) && it !== exclude }
                 .take(MAX_STRIP_ACTIONS)
             val joins = screen.kind == ScreenKind.MAP
             val pillActions = if (joins) all.filter { it.title.isNullOrEmpty() && it.icon != null && !it.primary } else emptyList()

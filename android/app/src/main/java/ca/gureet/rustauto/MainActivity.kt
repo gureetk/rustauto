@@ -3,48 +3,33 @@ package ca.gureet.rustauto
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.ColorStateList
-import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
-import android.view.View
-import android.widget.Button
-import android.widget.TextView
-import android.widget.Toast
+import android.view.ViewGroup
+import android.widget.LinearLayout
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
+import ca.gureet.rustauto.carhost.CarProfiles
+import ca.gureet.rustauto.carhost.CarSettingsActivity
 import ca.gureet.rustauto.carhost.HostSettings
-import ca.gureet.rustauto.carhost.HostSettingsActivity
+import ca.gureet.rustauto.carhost.PhoneFeaturesActivity
 import ca.gureet.rustauto.carhost.VideoSourceChoice
+import ca.gureet.rustauto.media.MediaAccess
+import ca.gureet.rustauto.ui.Page
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.FormatStyle
 
-class MainActivity : AppCompatActivity() {
-    private lateinit var btnImportCert: Button
-    private lateinit var btnStartDesk: Button
-    private lateinit var btnStop: Button
-    private lateinit var txtCertStatus: TextView
-    private lateinit var txtCertExpiry: TextView
-    private lateinit var txtSessionState: TextView
-    private lateinit var txtNavApp: TextView
-    private lateinit var txtHeadUnit: TextView
-    private lateinit var txtVideo: TextView
-    private lateinit var txtCarScreen: TextView
-    private lateinit var txtFramesSent: TextView
-    private lateinit var txtLastError: TextView
-    private lateinit var defaultTextColor: ColorStateList
-
-    private var pendingCertBytes: ByteArray? = null
-    private var pendingCertName: String? = null
-
+/**
+ * The app's first screen: how the connection to the car is doing and what can
+ * be done about it, anything still to set up, then the cars and the settings.
+ */
+class MainActivity : Page() {
+    private var shown = SessionStatusStore.snapshot()
     private val statusListener: (SessionStatus) -> Unit = { status ->
-        renderStatus(status)
+        // The frame count changes all the time: not worth building the page for.
+        val changed = status.copy(framesSent = 0L) != shown.copy(framesSent = 0L)
+        shown = status
+        if (changed) refresh()
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -54,103 +39,8 @@ class MainActivity : AppCompatActivity() {
         // requesting it ensures the ongoing status notification is visible on Android 13+.
     }
 
-    private val pickCertLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri == null) {
-            pendingCertBytes = null
-            pendingCertName = null
-            return@registerForActivityResult
-        }
-        val read = IdentityStorage.readUriBytes(this, uri)
-        val certBytes = read.getOrElse { err ->
-            SessionStatusStore.setLastError("Failed to read certificate: ${err.message}")
-            return@registerForActivityResult
-        }
-        pendingCertBytes = certBytes
-        pendingCertName = IdentityStorage.resolveDisplayName(this, uri)
-        Toast.makeText(this, R.string.pick_key_prompt, Toast.LENGTH_LONG).show()
-        pickKeyLauncher.launch(arrayOf("*/*"))
-    }
-
-    private val pickKeyLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        val certBytes = pendingCertBytes
-        val certName = pendingCertName ?: "certificate.pem"
-        pendingCertBytes = null
-        pendingCertName = null
-
-        if (uri == null || certBytes == null) {
-            return@registerForActivityResult
-        }
-        val keyBytes = IdentityStorage.readUriBytes(this, uri).getOrElse { err ->
-            SessionStatusStore.setLastError("Failed to read private key: ${err.message}")
-            return@registerForActivityResult
-        }
-
-        when (val result = IdentityStorage.importAndSave(this, certBytes, keyBytes, certName)) {
-            is IdentityStorage.ImportResult.Success -> {
-                SessionStatusStore.update {
-                    it.copy(
-                        certificateLabel = result.displayName,
-                        certificateNotAfter = result.notAfter,
-                        lastError = null,
-                    )
-                }
-            }
-            is IdentityStorage.ImportResult.Failure -> {
-                SessionStatusStore.setLastError(result.message)
-            }
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-        // targetSdk 35+ draws edge to edge: keep content clear of the status
-        // bar, navigation bar and display cutout.
-        val root = findViewById<android.view.View>(R.id.rootScroll)
-        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val bars = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
-            )
-            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
-        }
-
-        btnImportCert = findViewById(R.id.btnImportCert)
-        btnStartDesk = findViewById(R.id.btnStartDesk)
-        btnStop = findViewById(R.id.btnStop)
-        txtCertStatus = findViewById(R.id.txtCertStatus)
-        txtCertExpiry = findViewById(R.id.txtCertExpiry)
-        defaultTextColor = txtCertExpiry.textColors
-        txtSessionState = findViewById(R.id.txtSessionState)
-        txtNavApp = findViewById(R.id.txtNavApp)
-        txtHeadUnit = findViewById(R.id.txtHeadUnit)
-        txtVideo = findViewById(R.id.txtVideo)
-        txtCarScreen = findViewById(R.id.txtCarScreen)
-        txtFramesSent = findViewById(R.id.txtFramesSent)
-        txtLastError = findViewById(R.id.txtLastError)
-
-        btnImportCert.setOnClickListener {
-            Toast.makeText(this, R.string.pick_cert_prompt, Toast.LENGTH_SHORT).show()
-            pickCertLauncher.launch(arrayOf("*/*"))
-        }
-
-        btnStartDesk.setOnClickListener {
-            requestNotificationPermissionIfNeeded()
-            RustAutoService.startDeskMode(this, RustAutoService.DEFAULT_DESK_PORT)
-        }
-
-        btnStop.setOnClickListener {
-            RustAutoService.stopSession(this)
-        }
-
-        findViewById<Button>(R.id.btnChooseNavApp).setOnClickListener {
-            startActivity(Intent(this, HostSettingsActivity::class.java))
-        }
-
         requestNotificationPermissionIfNeeded()
         reloadSavedIdentity()
     }
@@ -158,16 +48,149 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         SessionStatusStore.addListener(statusListener)
-        txtNavApp.text = when (val choice = HostSettings.load(this)) {
-            VideoSourceChoice.TestPattern -> getString(R.string.host_settings_test_pattern)
-            is VideoSourceChoice.CarApp -> "${choice.label} (${choice.component.packageName})"
-        }
     }
 
     override fun onStop() {
         SessionStatusStore.removeListener(statusListener)
         super.onStop()
     }
+
+    override fun build(column: LinearLayout) = with(column) {
+        val status = SessionStatusStore.snapshot()
+        title(getString(R.string.app_name), back = false)
+        connection(status)
+        setup(status)
+        cars(status)
+        group(R.string.section_features) {
+            link(R.drawable.ic_ra_message, getString(R.string.page_messages), getString(R.string.page_messages_summary)) {
+                open(PhoneFeaturesActivity.Section.MESSAGES)
+            }
+            link(R.drawable.ic_ra_phone, getString(R.string.page_calls), getString(R.string.page_calls_summary)) {
+                open(PhoneFeaturesActivity.Section.CALLS)
+            }
+            link(R.drawable.ic_ra_music, getString(R.string.page_music), getString(R.string.page_music_summary)) {
+                open(PhoneFeaturesActivity.Section.MUSIC)
+            }
+        }
+        group(R.string.section_app) {
+            link(R.drawable.ic_ra_key, getString(R.string.page_system), getString(R.string.page_system_summary)) {
+                openSystem()
+            }
+        }
+    }
+
+    /** The state of the session, its last error, and the buttons that act on it. */
+    private fun LinearLayout.connection(status: SessionStatus) {
+        val car = status.carId?.let { CarProfiles.get(this@MainActivity, it) }
+        val carsOwnScreen = status.screen == ScreenOwner.CAR
+        val card = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            val headline = when {
+                !status.isRunning -> getString(R.string.home_not_connected)
+                status.waitingForCar -> getString(R.string.waiting_for_car)
+                car != null -> car.name
+                else -> status.sessionState
+            }
+            addView(text(headline, 24f, R.color.ra_on_hero))
+            val detail = when {
+                !status.isRunning -> getString(R.string.home_plug_in)
+                status.waitingForCar -> getString(R.string.waiting_for_car_hint)
+                carsOwnScreen -> getString(R.string.car_own_screen) + "\n" +
+                    getString(R.string.car_own_screen_help, getString(R.string.show_on_car), getString(R.string.reconnect))
+                car != null -> status.carApp
+                else -> null
+            }
+            detail?.let { addView(text(it, 15f, R.color.ra_on_hero)) }
+            status.lastError?.let {
+                addView(text(it, 14f, R.color.ra_error).apply { setPadding(0, dp(8), 0, 0) })
+            }
+        }
+        val canReconnect = when {
+            status.waitingForCar -> false
+            status.isRunning -> status.overUsb
+            else -> UsbConnection.isPluggedIn(this@MainActivity)
+        }
+        val buttons = mutableListOf<android.view.View>()
+        if (status.isRunning && !status.waitingForCar) {
+            val label = getString(if (carsOwnScreen) R.string.show_on_car else R.string.restart_picture)
+            buttons += button(label, filled = true) { RustAutoService.restartPicture(this@MainActivity) }
+        }
+        if (canReconnect) {
+            buttons += button(getString(R.string.reconnect), filled = !status.isRunning) {
+                requestNotificationPermissionIfNeeded()
+                RustAutoService.reconnect(this@MainActivity)
+            }
+        }
+        if (status.isRunning) {
+            buttons += button(getString(R.string.btn_stop), filled = false) {
+                RustAutoService.stopSession(this@MainActivity)
+            }
+        }
+        // One button a line: the labels are long, and fit at any font size.
+        for (button in buttons) {
+            card.addView(
+                button,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(12) },
+            )
+        }
+        group {
+            colorRes = R.color.ra_hero
+            custom(card)
+        }
+    }
+
+    /** What's missing before the car screen can work, each leading to where it's fixed. */
+    private fun LinearLayout.setup(status: SessionStatus) {
+        val context = this@MainActivity
+        val expiry = status.certificateNotAfter?.let { CertificateExpiry.of(it, Instant.now(), ZoneId.systemDefault()) }
+        val certificate = when {
+            status.certificateLabel == null -> R.string.setup_certificate
+            expiry?.expired == true -> R.string.setup_certificate_expired
+            expiry?.level == CertificateExpiry.Level.SOON -> R.string.setup_certificate_soon
+            else -> null
+        }
+        val noMap = HostSettings.load(context) == VideoSourceChoice.NoMapApp
+        val noAccess = !MediaAccess.granted(context)
+        if (certificate == null && !noMap && !noAccess) return
+        group(R.string.section_setup) {
+            certificate?.let {
+                link(R.drawable.ic_ra_warning, getString(it), getString(R.string.setup_certificate_hint)) { openSystem() }
+            }
+            if (noMap) info(R.drawable.ic_ra_warning, getString(R.string.setup_map), getString(R.string.host_settings_no_apps))
+            if (noAccess) {
+                link(R.drawable.ic_ra_warning, getString(R.string.setup_notifications), getString(R.string.setup_notifications_hint)) {
+                    open(PhoneFeaturesActivity.Section.MESSAGES)
+                }
+            }
+        }
+    }
+
+    private fun LinearLayout.cars(status: SessionStatus) {
+        val context = this@MainActivity
+        group(R.string.section_cars) {
+            for (car in CarProfiles.all(context)) {
+                val own = HostSettings.ownSettings(context, car.id)
+                val summary = when {
+                    status.isRunning && status.carId == car.id -> getString(R.string.car_connected_now)
+                    own == 0 -> getString(R.string.car_follows_defaults)
+                    else -> resources.getQuantityString(R.plurals.car_own_settings, own, own)
+                }
+                link(R.drawable.ic_ra_car, car.name, summary) {
+                    startActivity(CarSettingsActivity.intent(context, car.id))
+                }
+            }
+            link(R.drawable.ic_ra_system, getString(R.string.cars_defaults), getString(R.string.cars_defaults_summary)) {
+                startActivity(CarSettingsActivity.intent(context, null))
+            }
+        }
+    }
+
+    private fun open(section: PhoneFeaturesActivity.Section) =
+        startActivity(PhoneFeaturesActivity.intent(this, section))
+
+    private fun openSystem() = startActivity(Intent(this, SystemActivity::class.java))
 
     private fun reloadSavedIdentity() {
         when (val res = IdentityStorage.loadSavedIntoNative(this)) {
@@ -189,57 +212,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * "Expires 4 Mar 2027 (in 78 days)" under the certificate, in orange
-     * with a hint within [CertificateExpiry.WARN_DAYS] days and in red once
-     * it has expired.
-     */
-    private fun renderCertificateExpiry(status: SessionStatus) {
-        if (status.certificateLabel == null) {
-            txtCertExpiry.visibility = View.GONE
-            return
-        }
-        txtCertExpiry.visibility = View.VISIBLE
-        val notAfter = status.certificateNotAfter
-        if (notAfter == null) {
-            txtCertExpiry.text = getString(R.string.cert_expiry_unknown)
-            txtCertExpiry.setTextColor(defaultTextColor)
-            txtCertExpiry.setTypeface(null, Typeface.NORMAL)
-            return
-        }
-        val expiry = CertificateExpiry.of(notAfter, Instant.now(), ZoneId.systemDefault())
-        val date = expiry.date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
-        val line = when {
-            expiry.expired && expiry.daysLeft >= 0 -> getString(R.string.cert_expired_today, date)
-            expiry.expired -> {
-                val ago = (-expiry.daysLeft).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                resources.getQuantityString(R.plurals.cert_expired_ago, ago, date, ago)
-            }
-            expiry.daysLeft == 0L -> getString(R.string.cert_expires_today, date)
-            else -> {
-                val days = expiry.daysLeft.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                resources.getQuantityString(R.plurals.cert_expires_in, days, date, days)
-            }
-        }
-        when (expiry.level) {
-            CertificateExpiry.Level.OK -> {
-                txtCertExpiry.text = line
-                txtCertExpiry.setTextColor(defaultTextColor)
-                txtCertExpiry.setTypeface(null, Typeface.NORMAL)
-            }
-            CertificateExpiry.Level.SOON -> {
-                txtCertExpiry.text = "⚠ $line\n${getString(R.string.cert_expiry_soon_hint)}"
-                txtCertExpiry.setTextColor(WARNING_COLOR)
-                txtCertExpiry.setTypeface(null, Typeface.BOLD)
-            }
-            CertificateExpiry.Level.EXPIRED -> {
-                txtCertExpiry.text = "⚠ $line\n${getString(R.string.cert_expired_hint)}"
-                txtCertExpiry.setTextColor(EXPIRED_COLOR)
-                txtCertExpiry.setTypeface(null, Typeface.BOLD)
-            }
-        }
-    }
-
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         val granted = ContextCompat.checkSelfPermission(
@@ -249,24 +221,5 @@ class MainActivity : AppCompatActivity() {
         if (!granted) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-    }
-
-    private fun renderStatus(status: SessionStatus) {
-        txtCertStatus.text = status.certificateLabel ?: getString(R.string.cert_not_imported)
-        renderCertificateExpiry(status)
-        txtSessionState.text = status.sessionState
-        txtHeadUnit.text = status.headUnit
-        txtVideo.text = status.videoInfo
-        txtCarScreen.text = status.carApp
-        txtFramesSent.text = String.format(java.util.Locale.getDefault(), "%d", status.framesSent)
-        txtLastError.text = status.lastError ?: getString(R.string.status_none)
-
-        btnStartDesk.isEnabled = !status.isRunning
-        btnStop.isEnabled = status.isRunning
-    }
-
-    private companion object {
-        val WARNING_COLOR = Color.rgb(232, 113, 10)
-        val EXPIRED_COLOR = Color.rgb(217, 48, 37)
     }
 }

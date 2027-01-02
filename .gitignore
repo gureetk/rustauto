@@ -3,9 +3,15 @@
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
+# Certificates and keys never belong here, apart from the test fixtures.
 *.pem
 *.key
+*.crt
+*.cer
+*.der
 *.p12
+*.pfx
+*.jks
 *.keystore
 !crates/aap-core/tests/fixtures/*.pem
 !crates/aap-core/tests/fixtures/*.key

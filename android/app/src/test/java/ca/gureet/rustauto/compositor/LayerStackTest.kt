@@ -6,6 +6,7 @@ import org.junit.Test
 class LayerStackTest {
     private class FakeLayer(val name: String) : Layer {
         override fun attach() {}
+        override fun update() = false
         override fun draw(renderer: GlRenderer) {}
         override fun detach() {}
         override fun toString() = name
@@ -44,5 +45,21 @@ class LayerStackTest {
         assertEquals(listOf(a, b), stack.snapshot())
         stack.remove(a)
         assertEquals(listOf(b), stack.snapshot())
+    }
+
+    @Test
+    fun raisingPutsALayerOverItsEqualsOnly() {
+        val stack = LayerStack()
+        val a = FakeLayer("a")
+        val b = FakeLayer("b")
+        val above = FakeLayer("above")
+        stack.add(a, 5)
+        stack.add(b, 5)
+        stack.add(above, 6)
+        stack.raise(a)
+        assertEquals(listOf(b, a, above), stack.snapshot())
+        // One that isn't there stays out.
+        stack.raise(FakeLayer("other"))
+        assertEquals(listOf(b, a, above), stack.snapshot())
     }
 }

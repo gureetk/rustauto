@@ -80,7 +80,13 @@ GL map (confirmed on the DHU, 2026-12-16; `adb logcat -s VelaCar` shows
   handed to the app before the encoder's GL thread exists, and it survives
   encoder restarts on focus changes.
 - A status card layer sits on top until the app's first frame, and comes
-  back with the reason if the app refuses rustauto, stops or crashes.
+  back with the reason if the app refuses rustauto, stops or crashes, or if
+  it hasn't sent its first template 20 seconds after binding (it may hang
+  without crashing). An app that answers later than that carries on.
+- With no navigation app installed, the card stays and says to install one;
+  the rail, music, messages, phone and launcher work as usual, and an app
+  installed since can be opened from the launcher. The colour-bar test
+  pattern only shows in a debug build with it picked in the settings.
 - If the app's process dies, Android restarts it (the binding uses
   `BIND_AUTO_CREATE`) and the bridge runs the handshake again with the same
   surface.
@@ -117,7 +123,7 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
   Any other template hides the cards.
 - `TurnCardPainter` draws the cards over the map, only when the content
   changes. `OverlayLayout` places them in dp scaled by the head unit's dpi.
-  Short screens drop the lane image, then the "Then" strip, then the ETA.
+  Short screens drop the lane image, then the "Then" tab, then the trip card.
   (Milestone 4 moved the cards into the dashboard; see below.)
 - Maneuver icons use the app's tint. An untinted icon that is dark and grey
   (a black arrow meant to be tinted) is drawn white so it shows on the dark
@@ -128,8 +134,8 @@ template leaves out. Code: `carhost/NavigationReader.kt` and `overlay/`.
   `onStableAreaChanged`), after every surface handoff and whenever it
   changes. On the DHU at 800x480 and 160 dpi that's `Rect(304, 0, 800, 480)`
   while the cards show. With no cards it's the whole surface.
-- Logs (`rustauto-carhost`): `turn card: …` when the maneuver or text
-  changes, and `visible area …, stable area …` when the areas change.
+- Logs (`rustauto-carhost`): `guidance: …` when a card appears or goes
+  (not the turns, which would say where you went), and `visible area …, stable area …` when the areas change.
 
 Not drawn yet: the app's action strip and map buttons (they need touch),
 junction images, and other templates such as route previews and lists.
@@ -140,8 +146,9 @@ junction images, and other templates such as route previews and lists.
 The car screen becomes a dashboard: the map fills the screen, and widgets
 float over it: a rail on the driver's side, the navigation card in the map's
 corner, and a music player. The look is the "Native Material 3" design
-(round 5): neutral near-black or off-white cards, the accent only on the turn
-card, Play/Pause and Reply, and music on its blurred album art. Code:
+(round 5): neutral near-black or off-white cards, the accent only on
+Play/Pause and Reply, the turn card in Vela's green, and music on its
+blurred album art. Code:
 `dashboard/`, `theme/`, `media/`, `projection/Scene.kt`.
 
 - `DashboardLayout` computes everything in dp scaled by the head unit's dpi,
@@ -152,7 +159,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     player a card on the right a third of the screen wide, 240 to 300 dp.
     Full screen shows the map with a 400x72 dp mini player pill in a bottom
     corner. On the DHU's 800x480: rail (12, 12, 72x456), turn card
-    (96, 12, 280x240), player (524, 12, 264x456).
+    (96, 12, 280x228), player (524, 12, 264x456).
   - Portrait: a 72 dp pill rail along the bottom and the map above it. Split
     screen puts a music strip 12 dp above the rail: 208, 112 or 80 dp tall
     (the Large, Standard and Compact setting; Standard by default), drawn at
@@ -161,15 +168,52 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
     player, as on landscape.
   - The rail: the clock at the top (left on portrait), then the navigation
     app, the music app and the messaging app as round icons (their real
-    launcher icons from `PackageManager`, cut to circles by `AppIcons`), and
-    the split/full toggle and exit at the far end. Every button is 56 dp
-    with 8 dp between them; the lit one gets a round tonal highlight, and
-    unread conversations a badge.
-  - The navigation card is one widget card in the map's top-left corner:
-    the turn block (maneuver, distance, road) on the turn card colour, the
-    "Then" row, lanes and the ETA block, 4 dp apart. It's 280 dp wide (300
-    over a map 600 dp or wider) and shrinks to 85% when the map is narrower
-    than 400 dp.
+    launcher icons from `PackageManager`, cut to circles by `AppDetails`), and
+    Restart picture (a setting, see Video below), the split/full
+    toggle and the apps button at the far end. Every button is 56 dp with
+    8 dp between them, or down to 6 if that makes room for all of them; the
+    lit one gets a round tonal highlight, and unread conversations a badge.
+    On a rail still too short, the voice button goes first, then Restart
+    picture, then the apps. Tapping the clock opens the phone screen; during
+    a call with the phone screen closed, the clock becomes a green chip with
+    the call's time.
+  - The apps button opens the launcher (`launcher/`) where the media screen
+    goes: the car apps (navigation first), Phone, the messaging apps, the
+    media apps and Car screen (the car's own screen), as tiles of 88 to
+    128 dp. A car app switches the session to it, a media app opens on the
+    media screen, and Phone opens the phone screen (`phone/`). A messaging
+    app opens its conversations still on the phone (unread first) in the
+    message panel, and its tile carries a badge with its unread
+    conversations. The messaging apps are the ones whose
+    `automotive_app_desc` has `<uses name="notification"/>` (Signal, Molly,
+    WhatsApp, Google Messages) plus any app rustauto has seen post a message
+    (`MessagingApps`, read on a background thread), less the ones turned
+    off in the settings. The car apps and media apps are read in the
+    background when the session starts, and again when an app is installed,
+    updated or removed (`InstalledApps`). More tiles than fit scroll and fling (`ListTouch`).
+  - Motion (`theme/Motion.kt`, `theme/CardMotion.kt`): the launcher grows
+    out of the apps button with its tiles coming in one after another, and a
+    pressed tile dims and shrinks. A media app, the phone or a messaging
+    app's conversations opened from a tile grow out of the tile's icon, as
+    phones open apps; opened any other way they rise or slide into place.
+    Card transitions move whole layers on the GPU, so only the tile
+    cascade, presses, the phone's tab pill and its ringing pulse repaint,
+    and only while they move. With the phone's animations off everything is
+    a 100 ms fade.
+  - The navigation cards go in the map's top-left corner and follow Vela's
+    phone screen (`NavOverlays.kt` there). The turn card has a 72 dp arrow,
+    the distance, and the road in bigger type, in Vela's green by day and
+    teal at night, with the lanes on a darker strip along its foot. The
+    "Then" tab hangs off its lower left, a shade darker and as wide as its
+    text. 8 dp under them, the trip card has End, the time left in the
+    traffic's colour, and the distance and arrival. They're 280 dp wide
+    (300 over a map 600 dp or wider) and shrink to 85% when the map is
+    narrower than 400 dp. Every map app gets the same colours; the
+    template's own background colour isn't used.
+  - The road is the longest of the step's texts that fits on one line at
+    28 dp ("J St" for "Turn right onto J St", as the arrow says the rest),
+    except one that loses a number, such as an exit's (`StepText`). If none
+    fits, the text wraps at 20 dp.
   - The player and the navigation card grow with the screen: the UI scale is
     the square root of the screen's area in dp over 800x480 dp, between 1 and
     1.4. A 1920x720 screen at 240 dpi (1280x480 dp) gets 1.26. The rail and
@@ -194,7 +238,7 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - The biggest rectangle of map that nothing covers (`ClearArea`) goes to the
   app as its visible and stable area, whenever it changes. On the DHU at
   800x480 in split screen, with a turn card showing, that's
-  `Rect(84, 264, 524, 480)`; full screen with the player hidden and the card
+  `Rect(84, 252, 524, 480)`; full screen with the player hidden and the card
   showing, `Rect(408, 0, 800, 480)`.
 - Media: `MediaWatcher` follows the phone's active media session through
   `MediaSessionManager.getActiveSessions()`, which needs notification access
@@ -202,12 +246,105 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
   and sends Previous, Play/Pause and Next through its `TransportControls`. Art is
   scaled to at most 320 px once per track. Without access, the panel says
   where to allow it.
-- Touch: the head unit's input channel is opened with an empty key binding,
-  so steering wheel buttons stay with Bluetooth. Touch events go from Rust to
-  `Scene.onTouch()`. `TouchMapping` scales them from the head unit's touch
-  screen size (from service discovery) to the visible area. A tap is a press
-  and a release on the same button, with 8 dp of slop. Everything else was
-  ignored until Milestone 5 (below) sent touches on the app's screen to it.
+- Video: 24 times a second, the encoder's draw thread takes in every
+  layer's newest picture and sends a frame if something changed
+  (`FrameSchedule`, `Layer.update()`). A head unit can confirm frames as
+  they arrive rather than as it shows them, so the credit window alone
+  doesn't show that one is falling behind. Sending a little less than the
+  30 fps it asked for, and little while the picture stands still, gives it
+  time to catch up. Once nothing has changed for 100 ms the same picture goes
+  out 6 more times, because an encoder or a decoder can hold frames back
+  until more arrive, and after that once every half second. **Test
+  drive settings** in the phone app has the limit (24, 30 or 60 fps,
+  never more than the head unit asked for) and a switch for skipping
+  unchanged frames. Both apply from the next frame, and the log has them when
+  a stream starts, when they change, and in every `video out` line.
+- Restart picture: a button on the rail (a setting, on by default), in the
+  phone app and in its notification, for a car screen that's stuck. It
+  restarts only the video: `nativeRestartVideo()` stops the head unit's video
+  stream and starts it again half a second later with a new session id, a new
+  encoder and a keyframe. It also asks for projected focus, in case the head
+  unit is showing something else. The connection, the car app and the other
+  channels carry on.
+- Failed frames: a layer that can't be drawn is left out of the frame and tried
+  again on the next one (`LayerGuard`). When a whole frame or the phone's
+  encoder fails, on either screen, `nativeRecoverVideo()` restarts that stream
+  the way Restart picture does: at once, then after 1, 2, 4 and 8 seconds
+  (`PictureRecovery`). After that the phone app says that it gave up. Ten
+  seconds without a failure, or a start for another reason, begin the count
+  again. This restart never asks for the screen, so it can't interrupt a backup
+  camera; while the car shows its own screen, the stream waits for the car to
+  give the screen back.
+- Driver display: newer head units offer the screen behind the steering wheel
+  as a second video channel (`display_type` 1). The car's **Driver display** page can
+  send a test picture or a map there (off by default, from the next
+  connection; switching between them applies at once).
+  `aap_core::driver_display` runs that channel beside the main one, and a
+  refusal never ends the session. `DriverDisplay` has its own `VideoEncoder`
+  and layers. The map's `SurfaceTexture` belongs to the main `Compositor`, so
+  that one draws the copy (`mirrorMap()`) into a surface the driver display's
+  compositor shows as a layer (`MapMirror`). It fills the
+  driver display, with the main
+  screen's zoom and panning. To keep it sharp, the app's surface grows to the
+  driver display's size (`MapFrame`): the main screen shows the middle of it,
+  and the visible and stable areas sent to the app stay inside that part, so
+  the vehicle stays there. It keeps going while
+  the car shows its own main screen, and goes blank when the app stops
+  drawing. A failed copy is given up on without touching the main screen.
+  The third choice is the map app's own map (`DriverAppMap`): a second
+  `CarAppBridge` binds the same app with a `SessionInfo` for the instrument
+  cluster (Car App API level 6), so the app gets a second session with a
+  surface of its own at the driver display's size and its own camera. The
+  main screen's map isn't touched. It runs only while the car shows the
+  stream, follows the app on the main screen, and says so if the app has no
+  map for that screen (Vela Maps needs a version that draws one). The car says
+  which edges it draws its gauges over (`content_insets`, field 2 of the video
+  config's `UiConfig`); the app is told to keep the vehicle inside them
+  (`DriverMapLayout`). A setting that applies at once adds a pill with the next
+  turn, the time and distance left and the arrival (`TripPillPainter`, off). Its
+  turn is in the main screen's turn card colour.
+  Some cars fade the edges under their gauges, or draw a turn strip of their
+  own from turn data on the navigation channel. A further setting claims
+  navigation: a navigation focus request, and while the map app has a route,
+  `ACTIVE` on the navigation channel and the next turn from the app's
+  `updateTrip` (`CarTurn`): its type, roundabout exit, road and instruction,
+  with the destination (0x8006), then the distance and time to both and the
+  current road (0x8007). Both are sent every second, or as seldom as the car
+  asks, changed or not: Android Auto does the same, and a driver display that
+  restarts on a parked car would otherwise hear nothing. What the car says on
+  the channel is logged by its message id, and the elements its UI config says
+  it draws itself by their numbers (5 is the next turn). A car with a protocol version before
+  1.6 takes turns in other messages and gets none. The setting applies at once.
+  No car has shown a strip from it yet.
+- Touch: touch events go from Rust to `Scene.onTouch()`. `TouchMapping`
+  scales them from the head unit's touch screen size (from service
+  discovery) to the visible area, or, when the touch screen is exactly the
+  video frame's size, shifts them by the margins. A head unit can list more
+  than one touch screen; the first one not marked secondary is used, and
+  each is logged. **Video and touch** in the phone app
+  forces a reading (Shown area, Full video resolution, or Car's own pixels,
+  which uses the car's coordinates unscaled for a car that reports a bigger
+  touch screen than it sends) from the next touch, and can mark each touch on the car
+  screen (`TouchMarker`, its own layer at `Z_DEBUG`) with the car's raw
+  coordinates and where they landed; each press is logged as
+  `touch: car x,y -> x,y (mode: reading)`. A tap is a press and a release on
+  the same button, with 8 dp of slop. Everything else was ignored until
+  Milestone 5 (below) sent touches on the app's screen to it.
+- Steering wheel buttons: with the setting on (the default), the session
+  binds the wheel keys the head unit lists in its input channel's
+  `supported_keycodes` (`input::WHEEL_KEYCODES`: call, end call, headset
+  hook and the media keys; never the voice key, the rotary knob or the
+  D-pad). The head unit then sends their presses over USB instead of
+  handling them itself: `SessionEvent::Keys`, `RustAutoCallback.onKey()`,
+  `Scene.onKey()`. `WheelKeys` turns each press into one action, on the way
+  down: the media keys drive the music app playing (`MediaWatcher`), Call
+  answers a ringing call or opens the phone screen, and End call hangs up or
+  declines. The voice key (Search or Voice assist) stays with the car,
+  because Android blocks rustauto from opening the phone's assistant while
+  the phone is locked or another app is in front. Log:
+  `head unit keys: [...]` at discovery, `binding the car's keys`, then `key 87 down` and `wheel key KEYCODE_MEDIA_NEXT: next`.
+  With the setting off, no keys are bound and they stay with the car (media
+  keys over Bluetooth).
 - Day and night: when the head unit's sensor channel advertises `NIGHT_DATA`,
   the phone sends a `SENSOR_START_REQUEST` for it as the channel opens. Night
   mode readings (`SensorEventIndication.night_mode`, from the car's light
@@ -218,12 +355,63 @@ card, Play/Pause and Reply, and music on its blurred album art. Code:
 - Exit sends a `VideoFocusRequest` with mode `NATIVE` and reason
   `LAUNCH_NATIVE` on the video channel; the head unit shows its own screen and
   the session stays connected.
+- Coming back: a head unit can also switch to its own screen by itself
+  (native focus nobody asked for), for a call for example, and leave it
+  there. The phone hears of it (`SessionEvent::NativeScreen`,
+  `RustAutoCallback.onCarScreen()`) and can ask for the screen with a
+  `VideoFocusRequest` for mode `PROJECTED`, the request that starts video
+  after setup. The head unit answers with projected focus, which starts a new
+  stream, or keeps its screen. rustauto asks:
+  - when the driver presses Restart picture in the phone app or its
+    notification, which both say "Show rustauto on the car" while the car
+    shows its own screen;
+  - after a call (`phone/CallReturn.kt`, a setting, on by default), if the
+    car's screen came up within 5 seconds of the phone ringing, answering or
+    hanging up: 2 seconds after the call ends, then twice more. A screen the
+    driver chose, or one the car says is only for a moment (mode 3), is left
+    alone. This needs the phone permission, and `CallCenter` to see the call.
+
+  Log: `video focus lost`, `The car is showing its own screen`, `asking the
+  head unit to show rustauto again`, and every 30 seconds `the head unit has
+  shown its own screen for 30 s; still connected`.
+- Starting over without a replug: the USB connection outlives a session
+  (`UsbConnection`, and `UsbLink` in the core). When one ends with the cable
+  still in, because the head unit said goodbye, restarted Android Auto or
+  sent something broken, the next one is there at once and waits for the head
+  unit's `VERSION_REQUEST`. The notification then says to open Android Auto on
+  the car's screen. A head unit that starts over in the middle of a session
+  ends it, and the next one answers. After three sessions in a row that each
+  lasted less than 10 seconds rustauto stops waiting (`WaitForCar`).
+
+  A head unit that goes quiet while connecting, up to and including its
+  answer to the video setup, ends the session 15 seconds after its
+  `VERSION_REQUEST`, and rustauto waits for the next one. Waiting for that
+  request has no limit. Neither has the request for the car's screen, because
+  the driver may have chosen the car's own: that's only logged.
+
+  Reconnect to the car, in the phone app and its notification, does the same
+  by hand: it says goodbye if a session is running, then waits. Use it when
+  the car's screen is stuck and asking for it back doesn't help. It also
+  starts rustauto again after Stop.
+
+  A head unit that resets the USB connection instead is a new connection, and
+  Android starts rustauto as it does when the phone is plugged in.
+
+  Unplugging, switching the car off and either side saying goodbye are normal
+  endings (`SessionEnd`): they are logged, but don't become the **Last error**
+  in the phone app.
+
+  Log: `USB connection 1: opened`, `USB link: waiting for the head unit to
+  start over`, `USB link: the head unit started over; ending its last
+  session`, `USB link: skipped 480 bytes left over from the last session`,
+  `head unit stopped answering while connecting (no service list within 15 s)`
+  and `the head unit hasn't answered the request for its screen for 5 s; still
+  waiting`.
 - Drawing cost: the dashboard is painted on the phone (the head unit only
   decodes the video), with a software canvas on the compositor's thread, and
   only when what it shows changes: once a second at most while music plays
   (progress bar), once a minute for the clock, and on taps, track changes
-  and navigation updates. It logs `dashboard: first paint … ms` and then
-  `dashboard: 60 paints, average … ms, slowest … ms`.
+  and navigation updates.
 - Logs (`rustauto`): `dashboard: split, mini player right, ui scale 1.00`, `touch: head unit
   800x480 -> visible area 800x480`, `car screen tap: …`, `media session: …`.
 
@@ -258,8 +446,8 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     titled when they all fit. The card is left out of the app's visible area
     like a place list. While navigating, the strip's icon buttons (Vela's
     volume) join the top of the map buttons' pill, its End button (a primary
-    icon on a coloured background, Vela's red X) is drawn as a red X at the
-    end of the turn card's ETA row and tapped there, and titled actions
+    icon on a coloured background, Vela's red X) is drawn as a ringed X at
+    the start of the trip card and tapped there, and titled actions
     (Vela's faster-route offer, Done) stay as pills in the top-right corner.
     The map action strip is one vertical pill of 56 dp buttons in the
     bottom-right corner, above any of rustauto's cards there: the app's
@@ -287,6 +475,10 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
     Settings, map only) are one pill in the top-right corner. Vela drops
     Search's title on a small map, so an untitled button is also taken for
     Search when its icon resource's name says so (`AppImage.name`).
+  - The Car App Library doesn't say which button is Search or End, so
+    rustauto recognises them by how they look, with rules kept per app in
+    `ButtonRules`. Only Vela has any; another app's Search and End are drawn
+    as ordinary buttons with the rest.
   - Lists without a search box, message or keyboard (Vela's Saved and
     Settings) are drawn as that card beside the map rather than full screen.
   - Full screen (search, messages, panes, grids): a panel card over
@@ -309,7 +501,8 @@ all of these. Code: `carhost/TemplateReader.kt`, `template/`.
 - Touch: `CarAppScene` gives each finger to what it lands on first:
   rustauto's rail, player and cards, then the app's screen
   (`TemplateController`), then the map. On the app's screen a press
-  highlights a button or row, a drag beyond 8 dp scrolls the list instead,
+  highlights a button or row, a drag beyond 8 dp scrolls the list instead
+  (and a flick leaves it gliding until it slows or a finger stops it),
   and a release on the same target is a tap:
   - a button or row: `OnClickDelegate.sendClick()`;
   - a toggle row: `OnCheckedChangeDelegate.sendCheckedChange(!checked)`;
@@ -435,7 +628,8 @@ listener in `media/MediaWatcher.kt`.
   own speech channel to the head unit, but rustauto doesn't open audio
   channels yet, and Bluetooth needs none. A conversation read to the end is
   marked read (as on Android Auto). A call or another voice taking audio
-  focus stops it.
+  focus stops it. Nothing is read during a call or when Android refuses the
+  audio focus, and the conversation stays unread.
 - Settings (phone, under **Messages on the car screen**): banners on or off,
   the message text in banners on or off, reading new messages aloud as they
   come (off by default), apps on or off (listed once each has posted a
@@ -480,8 +674,6 @@ per video frame and only while something moves (`theme/Motion.kt`).
   of the buffer from the last frame), instead of the whole screen. A press
   or a new message that lands between choosing the line and painting it
   waits for the next frame, which is painted whole.
-- Logs: `messages banner: …` and `messages panel: … paints, average … ms,
-  slowest … ms`, like the dashboard's.
 - Play/Pause and Previous/Next shrink to 94% under the finger, with the
   tone over them.
 - Not animated yet: the split/full switch (the player and map snap to the

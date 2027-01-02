@@ -15,8 +15,10 @@ use rustls::{
     SignatureScheme,
 };
 
-use aap_core::error::TlsError;
+use aap_core::error::{TlsError, TransportError};
+use aap_core::events::{EventReceiver, event_channel};
 use aap_core::tls::TlsSession;
+use aap_core::transport::{SharedTls, Transport, TransportConfig, TransportHandle};
 
 pub const RSA_V1_CERT: &[u8] = include_bytes!("../fixtures/rsa_v1_cert.pem");
 pub const RSA_V1_KEY: &[u8] = include_bytes!("../fixtures/rsa_v1_key.pem");
@@ -26,6 +28,24 @@ pub const MISMATCHED_CERT: &[u8] = include_bytes!("../fixtures/mismatched_cert.p
 pub const MISMATCHED_KEY: &[u8] = include_bytes!("../fixtures/mismatched_key.pem");
 pub const EXPIRED_V1_CERT: &[u8] = include_bytes!("../fixtures/expired_v1_cert.pem");
 pub const EXPIRED_V1_KEY: &[u8] = include_bytes!("../fixtures/expired_v1_key.pem");
+
+/// A transport over any `reader` and `writer`. Its shutdown can't interrupt a
+/// blocked `read()`: that takes the peer to close.
+pub fn spawn_transport<R, W>(
+    reader: R,
+    writer: W,
+    tls: SharedTls,
+    config: TransportConfig,
+) -> Result<(TransportHandle, EventReceiver), TransportError>
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    let (events, event_rx) = event_channel();
+    let no_closer = Box::new(|| {});
+    let handle = Transport::spawn_with_closer(reader, writer, tls, config, no_closer, events)?;
+    Ok((handle, event_rx))
+}
 
 #[allow(deprecated)] // Match library's TLS 1.2 ring provider.
 pub fn test_ring_provider() -> rustls::crypto::CryptoProvider {
@@ -308,6 +328,7 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                     }],
                     video_configs: Vec::new(),
                     available_while_in_call: Some(false),
+                    display_type: None,
                 }),
                 input_channel: None,
                 av_input_channel: None,
@@ -332,6 +353,8 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                             margin_height: 120,
                             dpi: 160,
                             additional_depth: Some(0),
+                            video_codec_type: None,
+                            ui_config: None,
                         },
                         wifi::VideoConfig {
                             video_resolution: wifi::video_resolution::Enum::_1080p as i32,
@@ -340,9 +363,12 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                             margin_height: 0,
                             dpi: 240,
                             additional_depth: None,
+                            video_codec_type: None,
+                            ui_config: None,
                         },
                     ],
                     available_while_in_call: Some(true),
+                    display_type: None,
                 }),
                 input_channel: None,
                 av_input_channel: None,
@@ -357,12 +383,14 @@ pub fn realistic_service_discovery_response() -> wifi::ServiceDiscoveryResponse 
                 sensor_channel: None,
                 av_channel: None,
                 input_channel: Some(wifi::InputChannel {
-                    supported_keycodes: vec![1, 3, 4],
-                    touch_screen_config: Some(wifi::TouchConfig {
+                    supported_keycodes: vec![1, 3, 4, 5, 6, 85, 87, 88],
+                    touch_screen_config: vec![wifi::TouchScreenConfig {
                         width: 1280,
                         height: 720,
-                    }),
-                    touch_pad_config: None,
+                        r#type: None,
+                        is_secondary: None,
+                    }],
+                    touch_pad_config: Vec::new(),
                 }),
                 av_input_channel: None,
                 bluetooth_channel: None,
@@ -541,12 +569,15 @@ impl<S: Read + Write> FakeHeadUnit<S> {
     }
 
     /// Receives the next control message, skipping the phone's key
-    /// `BINDING_REQUEST` on the input channel and its night mode
-    /// `SENSOR_START_REQUEST` on the sensor channel.
+    /// `BINDING_REQUEST` on the input channel, its night mode
+    /// `SENSOR_START_REQUEST` on the sensor channel and its `SETUP_REQUEST`
+    /// on the audio channel.
     pub fn recv_control(&mut self) -> (Message, ControlMessage) {
         loop {
             let msg = self.recv_message();
-            if (msg.channel == CH_INPUT || msg.channel == CH_SENSOR) && !msg.flags.control {
+            if (msg.channel == CH_INPUT || msg.channel == CH_SENSOR || msg.channel == CH_AUDIO)
+                && !msg.flags.control
+            {
                 continue;
             }
             let decoded = control::decode(&msg.payload).expect("HU decode control message");
@@ -561,8 +592,9 @@ impl<S: Read + Write> FakeHeadUnit<S> {
             let (msg, frames) = self.recv_message_with_wire_frames();
             // The phone sends its key BINDING_REQUEST once the input channel
             // opens, and a night mode SENSOR_START_REQUEST once the sensor
-            // channel opens; AV tests don't care about them.
-            if (msg.channel == CH_INPUT || msg.channel == CH_SENSOR)
+            // channel opens, and an audio SETUP_REQUEST once an audio channel
+            // opens; video tests don't care about them.
+            if (msg.channel == CH_INPUT || msg.channel == CH_SENSOR || msg.channel == CH_AUDIO)
                 && expected_channel != msg.channel
             {
                 continue;
@@ -699,7 +731,7 @@ impl<S: Read + Write> FakeHeadUnit<S> {
         assert_eq!(
             decoded,
             ControlMessage::VersionResponse {
-                major: 1,
+                major,
                 minor,
                 status: VersionStatus::Match,
             }

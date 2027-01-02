@@ -23,10 +23,6 @@ data class PlaybackPosition(
         return if (durationMs > 0) position.coerceAtMost(durationMs) else position
     }
 
-    /** How far through the track at [nowMs], 0 to 1; 0 with no duration. */
-    fun fraction(nowMs: Long): Float =
-        if (durationMs <= 0) 0f else (at(nowMs).toFloat() / durationMs).coerceIn(0f, 1f)
-
     companion object {
         /** `1:42`, or `1:02:03` past an hour. */
         fun format(ms: Long): String {

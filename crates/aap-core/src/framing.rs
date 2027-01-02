@@ -49,8 +49,8 @@ const FIRST_HEADER_LEN: usize = 8;
 /// large allocation before the bytes actually arrive.
 const INITIAL_REASSEMBLY_CAP: usize = 65_536;
 
-/// Private wire-format bit positions for the flags byte.
-mod wire_flags {
+/// Wire-format bit positions for the flags byte.
+pub(crate) mod wire_flags {
     pub const FRAG_FIRST_BIT: u8 = 0b0000_0001;
     pub const FRAG_LAST_BIT: u8 = 0b0000_0010;
     pub const CONTROL_BIT: u8 = 0b0000_0100;
@@ -314,7 +314,8 @@ impl Default for Reassembler {
 
 impl Reassembler {
     /// Creates a new [`Reassembler`] that rejects any message larger than
-    /// `max_message_size` bytes.
+    /// `max_message_size` bytes, and more than twice that in unfinished
+    /// messages on different channels.
     #[must_use]
     pub fn new(max_message_size: usize) -> Self {
         Self {
@@ -387,6 +388,17 @@ impl Reassembler {
                     return Err(FramingError::MessageTooLarge {
                         len: expected_len,
                         max: self.max_message_size,
+                    });
+                }
+
+                let unfinished = self.channels.values().fold(expected_len, |sum, entry| {
+                    sum.saturating_add(entry.expected_len)
+                });
+                let max_unfinished = self.max_message_size.saturating_mul(2);
+                if unfinished > max_unfinished {
+                    return Err(FramingError::TooMuchUnfinished {
+                        len: unfinished,
+                        max: max_unfinished,
                     });
                 }
 
@@ -895,6 +907,27 @@ mod tests {
             reassembler.push(huge_single),
             Err(FramingError::MessageTooLarge { len: 101, max: 100 })
         );
+    }
+
+    #[test]
+    fn reassembler_limits_unfinished_messages_across_channels() {
+        let first = |channel, total_len| Frame {
+            channel,
+            kind: FrameKind::First { total_len },
+            control: false,
+            encrypted: false,
+            payload: Bytes::from_static(b"x"),
+        };
+        let mut reassembler = Reassembler::new(100);
+        assert_eq!(reassembler.push(first(1, 100)), Ok(None));
+        assert_eq!(reassembler.push(first(2, 90)), Ok(None));
+        assert_eq!(
+            reassembler.push(first(3, 11)),
+            Err(FramingError::TooMuchUnfinished { len: 201, max: 200 })
+        );
+        // One that's finished or dropped makes room.
+        reassembler.clear_channel(1);
+        assert_eq!(reassembler.push(first(3, 11)), Ok(None));
     }
 
     #[test]

@@ -456,7 +456,7 @@ pub fn format_channel_type(kind: &ChannelType) -> String {
         ChannelType::Input => "Input".to_owned(),
         ChannelType::AvInput => "AvInput".to_owned(),
         ChannelType::Bluetooth => "Bluetooth".to_owned(),
-        ChannelType::Navigation => "Navigation".to_owned(),
+        ChannelType::Navigation { .. } => "Navigation".to_owned(),
         ChannelType::MediaInfo => "MediaInfo".to_owned(),
         ChannelType::VendorExtension { name } => format!("VendorExtension({name:?})"),
         ChannelType::Wifi => "Wifi".to_owned(),
@@ -485,11 +485,7 @@ pub const fn video_resolution_raw(res: VideoResolution) -> i32 {
 /// Returns the raw protobuf `VideoFPS.Enum` wire integer for a [`VideoFps`].
 #[must_use]
 pub const fn video_fps_raw(fps: VideoFps) -> i32 {
-    match fps {
-        VideoFps::Fps30 => 1,
-        VideoFps::Fps60 => 2,
-        VideoFps::Unknown(raw) => raw,
-    }
+    fps.to_wire()
 }
 
 /// Formats one [`VideoConfigInfo`] including its raw resolution enum value,
@@ -507,7 +503,14 @@ pub fn format_video_config(cfg: &VideoConfigInfo) -> String {
         None => String::new(),
     };
     format!(
-        "resolution={:?} (raw={raw_res}{dims}), fps={:?} (raw={raw_fps}{fps_hz}), margins={}x{}, dpi={}, additional_depth={:?}",
-        cfg.resolution, cfg.fps, cfg.margin_width, cfg.margin_height, cfg.dpi, cfg.additional_depth
+        "resolution={:?} (raw={raw_res}{dims}), fps={:?} (raw={raw_fps}{fps_hz}), margins={}x{} from {},{}, dpi={}, additional_depth={:?}",
+        cfg.resolution,
+        cfg.fps,
+        cfg.margin_width,
+        cfg.margin_height,
+        cfg.margin_left,
+        cfg.margin_top,
+        cfg.dpi,
+        cfg.additional_depth
     )
 }
