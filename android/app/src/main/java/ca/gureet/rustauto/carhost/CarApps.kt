@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import ca.gureet.rustauto.theme.AppDetails
 
 /** An installed app that offers a `CarAppService`. */
 data class CarAppInfo(
@@ -18,6 +19,11 @@ object CarApps {
     const val ACTION_CAR_APP_SERVICE = "androidx.car.app.CarAppService"
     const val CATEGORY_NAVIGATION = "androidx.car.app.category.NAVIGATION"
     const val VELA_PACKAGE = "app.vela"
+
+    /** A test build of Vela Maps that installs beside the real one. */
+    const val VELA_TEST_PACKAGE = "app.vela.dev"
+
+    fun isVela(packageName: String?): Boolean = packageName == VELA_PACKAGE || packageName == VELA_TEST_PACKAGE
 
     /** Installed car apps: navigation apps first (Vela Maps leading), then by name. */
     fun installed(context: Context): List<CarAppInfo> {
@@ -37,17 +43,12 @@ object CarApps {
             .distinctBy { it.component }
             .sortedWith(
                 compareBy<CarAppInfo> { !it.isNavigation }
-                    .thenBy { it.component.packageName != VELA_PACKAGE }
+                    .thenBy { !isVela(it.component.packageName) }
                     .thenBy { it.label.lowercase() },
             )
     }
 
     /** The app's name for messages, or its package name if it's gone. */
-    fun label(context: Context, component: ComponentName): String {
-        val pm = context.packageManager
-        return runCatching {
-            @Suppress("DEPRECATION")
-            pm.getApplicationInfo(component.packageName, 0).loadLabel(pm).toString()
-        }.getOrNull()?.ifBlank { null } ?: component.packageName
-    }
+    fun label(context: Context, component: ComponentName): String =
+        AppDetails.label(context, component.packageName)?.ifBlank { null } ?: component.packageName
 }

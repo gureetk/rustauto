@@ -1,9 +1,5 @@
 package ca.gureet.rustauto
 
-import java.io.ByteArrayInputStream
-import java.security.cert.CertificateException
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -48,24 +44,6 @@ data class CertificateExpiry(
                 daysLeft = ChronoUnit.DAYS.between(today, date),
                 expired = !now.isBefore(notAfter),
             )
-        }
-
-        /**
-         * The expiry time of the first (leaf) certificate in [pem], or null
-         * if it can't be read. This is the certificate the phone presents to
-         * the car; Rust reads the same field when it imports the identity.
-         */
-        fun notAfter(pem: ByteArray): Instant? = try {
-            CertificateFactory.getInstance("X.509")
-                .generateCertificates(ByteArrayInputStream(pem))
-                .firstOrNull()
-                ?.let { it as? X509Certificate }
-                ?.notAfter
-                ?.toInstant()
-        } catch (e: CertificateException) {
-            null
-        } catch (e: RuntimeException) {
-            null
         }
     }
 }

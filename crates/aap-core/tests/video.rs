@@ -1,5 +1,5 @@
 //! End-to-end integration tests for the video channel over real blocking
-//! `Transport` (`UnixStream` + TLS 1.2 + `run_session_with_commands`) against
+//! `Transport` (`UnixStream` + TLS 1.2 + `run_session`) against
 //! the scripted `FakeHeadUnit`.
 
 mod common;
@@ -7,6 +7,7 @@ mod common;
 use std::collections::BTreeSet;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,8 +17,9 @@ use bytes::Bytes;
 
 use aap_core::av::AvMessage;
 use aap_core::control::{CONTROL_CHANNEL_ID, ControlMessage};
+use aap_core::events::{EventSender, event_channel};
 use aap_core::framing::{DEFAULT_MAX_FRAGMENT_SIZE, FrameKind};
-use aap_core::runner::{CommandSender, command_channel, run_session_with_commands};
+use aap_core::runner::run_session;
 use aap_core::session::{
     CloseCause, Session, SessionConfig, SessionEvent, SessionInput, VideoFps, VideoResolution,
 };
@@ -48,6 +50,10 @@ fn test_config() -> SessionConfig {
         ping_interval: Duration::from_secs(5),
         ping_timeout: Duration::from_secs(2),
         shutdown_timeout: Duration::from_secs(3),
+        keycodes: Vec::new(),
+        h265: true,
+        driver_display: false,
+        car_options: Vec::new(),
     }
 }
 
@@ -57,7 +63,7 @@ fn spawn_video_runner(
     transport_cfg: TransportConfig,
 ) -> (
     FakeHeadUnit<UnixStream>,
-    CommandSender,
+    EventSender,
     mpsc::Receiver<SessionEvent>,
     mpsc::Receiver<CloseCause>,
     thread::JoinHandle<()>,
@@ -67,20 +73,29 @@ fn spawn_video_runner(
         .try_clone()
         .expect("clone transport stream");
     let tls = new_shared_tls();
-    let (handle, transport_rx) = Transport::spawn(
+    let (cmd_tx, event_rx) = event_channel();
+    let handle = Transport::spawn_with_closer(
         transport_reader,
         transport_stream,
         Arc::clone(&tls),
         transport_cfg,
+        Box::new(|| {}),
+        cmd_tx.clone(),
     )
     .expect("spawn transport");
 
     let session = Session::new(cfg, test_backend(), tls);
     let (app_tx, app_rx) = mpsc::channel();
-    let (cmd_tx, cmd_rx) = command_channel();
     let (done_tx, done_rx) = mpsc::channel();
     let runner = thread::spawn(move || {
-        let cause = run_session_with_commands(handle, transport_rx, session, app_tx, cmd_rx);
+        let cause = run_session(
+            handle,
+            event_rx,
+            session,
+            app_tx,
+            &AtomicBool::new(false),
+            &mut (),
+        );
         let _ = done_tx.send(cause);
     });
 
@@ -130,7 +145,16 @@ fn wait_for_runner(
 
 #[cfg(unix)]
 fn drive_to_channels_open(hu: &mut FakeHeadUnit<UnixStream>, cfg: &SessionConfig) {
-    hu.perform_version_and_tls(1, 7);
+    drive_to_channels_open_at((1, 7), hu, cfg);
+}
+
+#[cfg(unix)]
+fn drive_to_channels_open_at(
+    (major, minor): (u16, u16),
+    hu: &mut FakeHeadUnit<UnixStream>,
+    cfg: &SessionConfig,
+) {
+    hu.perform_version_and_tls(major, minor);
     let opened = hu.perform_auth_and_discovery(
         &cfg.device_name,
         &cfg.device_brand,
@@ -213,7 +237,7 @@ fn integration_video_frames_flow_end_to_end_and_commands_wake_promptly() {
     let sps_pps = Bytes::from_static(&[0, 0, 0, 1, 0x67, 0x42, 0xC0, 0, 0, 0, 1, 0x68, 0xCE]);
     let send_start = Instant::now();
     cmd_tx
-        .send(SessionInput::VideoFrame {
+        .command(SessionInput::VideoFrame {
             data: sps_pps.clone(),
             timestamp_us: 0,
             codec_config: true,
@@ -244,7 +268,7 @@ fn integration_video_frames_flow_end_to_end_and_commands_wake_promptly() {
             u8::try_from(i).expect("u8"),
         ]);
         cmd_tx
-            .send(SessionInput::VideoFrame {
+            .command(SessionInput::VideoFrame {
                 data: payload.clone(),
                 timestamp_us: ts,
                 codec_config: false,
@@ -292,7 +316,7 @@ fn integration_withheld_acks_cap_in_flight_at_max_unacked_and_rejection_is_non_f
     for i in 0..max_unacked {
         let payload = Bytes::from(vec![0, 0, 1, 0x65, u8::try_from(i).expect("u8")]);
         cmd_tx
-            .send(SessionInput::VideoFrame {
+            .command(SessionInput::VideoFrame {
                 data: payload.clone(),
                 timestamp_us: u64::from(i) * 33_333,
                 codec_config: false,
@@ -314,7 +338,7 @@ fn integration_withheld_acks_cap_in_flight_at_max_unacked_and_rejection_is_non_f
 
     // Submitting a 4th frame must be rejected with WindowFull without closing the session.
     cmd_tx
-        .send(SessionInput::VideoFrame {
+        .command(SessionInput::VideoFrame {
             data: Bytes::from_static(&[0, 0, 1, 0x41, 0x99]),
             timestamp_us: 99_999,
             codec_config: false,
@@ -350,7 +374,7 @@ fn integration_withheld_acks_cap_in_flight_at_max_unacked_and_rejection_is_non_f
     for i in 0u64..2 {
         let payload = Bytes::from(vec![0, 0, 1, 0x41, u8::try_from(10 + i).expect("u8")]);
         cmd_tx
-            .send(SessionInput::VideoFrame {
+            .command(SessionInput::VideoFrame {
                 data: payload.clone(),
                 timestamp_us: 200_000 + i * 33_333,
                 codec_config: false,
@@ -363,6 +387,46 @@ fn integration_withheld_acks_cap_in_flight_at_max_unacked_and_rejection_is_non_f
                 timestamp_us: 200_000 + i * 33_333,
                 data: payload,
             }
+        );
+    }
+
+    finish_with_hu_shutdown(hu, done_rx, runner);
+}
+
+/// Head units on protocol 6 and newer never acknowledge a frame, which must
+/// not stop the picture once the window has been sent.
+#[cfg(unix)]
+#[test]
+fn integration_video_keeps_going_without_acks_from_protocol_6() {
+    let cfg = test_config();
+    let (mut hu, cmd_tx, app_rx, done_rx, runner) =
+        spawn_video_runner(cfg.clone(), TransportConfig::default());
+    hu.withhold_video_acks = true;
+
+    drive_to_channels_open_at((6, 1), &mut hu, &cfg);
+    let max_unacked = 3u32;
+    hu.perform_video_setup(CH_VIDEO, max_unacked);
+    let session_id = hu.grant_video_focus_and_expect_start(CH_VIDEO, 0, false);
+    wait_for_event(
+        &app_rx,
+        |e| matches!(e, SessionEvent::VideoWindow { available } if *available == max_unacked),
+    );
+
+    for timestamp_us in 0..20 {
+        let data = Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]);
+        cmd_tx
+            .command(SessionInput::VideoFrame {
+                data: data.clone(),
+                timestamp_us,
+                codec_config: false,
+            })
+            .expect("session runs");
+        let (msg, _) = hu.recv_video_media(CH_VIDEO, session_id);
+        assert_eq!(msg, AvMessage::MediaWithTimestamp { timestamp_us, data });
+        // The credit comes back by itself.
+        wait_for_event(
+            &app_rx,
+            |e| matches!(e, SessionEvent::VideoWindow { available } if *available == max_unacked),
         );
     }
 
@@ -396,7 +460,7 @@ fn integration_large_video_frame_splits_into_encrypted_first_middle_last_and_arr
     let ts = 987_654_321u64;
 
     cmd_tx
-        .send(SessionInput::VideoFrame {
+        .command(SessionInput::VideoFrame {
             data: big_au.clone(),
             timestamp_us: ts,
             codec_config: false,
@@ -475,7 +539,7 @@ fn integration_writer_video_queue_limit_follows_large_max_unacked() {
     // Must not fail with TransportError::QueueFull!
     for i in 0..max_unacked {
         cmd_tx
-            .send(SessionInput::VideoFrame {
+            .command(SessionInput::VideoFrame {
                 data: Bytes::from(vec![0, 0, 1, 0x65, u8::try_from(i).expect("u8")]),
                 timestamp_us: u64::from(i) * 16_666,
                 codec_config: false,
@@ -520,7 +584,7 @@ fn integration_focus_lost_and_regained_and_setup_failure() {
 
         // Frame while unfocused -> rejected with NotReady, session stays alive.
         cmd_tx
-            .send(SessionInput::VideoFrame {
+            .command(SessionInput::VideoFrame {
                 data: Bytes::from_static(&[0, 0, 1, 0x65, 0x88]),
                 timestamp_us: 100,
                 codec_config: false,
@@ -543,7 +607,7 @@ fn integration_focus_lost_and_regained_and_setup_failure() {
 
         let payload = Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x88]);
         cmd_tx
-            .send(SessionInput::VideoFrame {
+            .command(SessionInput::VideoFrame {
                 data: payload.clone(),
                 timestamp_us: 555_555,
                 codec_config: false,

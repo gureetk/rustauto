@@ -13,22 +13,28 @@
 //! - A blocked `read()` cannot be interrupted portably. On USB accessory fds,
 //!   unplugging the cable causes `read()` to fail with `ENODEV`. Socket callers
 //!   (such as tests or Wi-Fi/TCP transports) can shut down the socket to
-//!   unblock the reader thread.
+//!   unblock the reader thread. For the accessory, [`UsbLink`] keeps a thread
+//!   of its own in `read()`, so that a session can end, and another start,
+//!   while the cable stays in.
+
+#[cfg(unix)]
+mod link;
 
 use std::fmt;
-#[cfg(unix)]
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
-#[cfg(unix)]
-use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use bytes::Bytes;
+use thiserror::Error;
 
+#[cfg(unix)]
+pub use self::link::UsbLink;
 use crate::error::{FramingError, TlsError, TransportError};
+use crate::events::{EventSender, Room};
 use crate::framing::{self, Frame, FrameDecoder, Message, Reassembler};
+use crate::session::SessionInput;
 use crate::tls::TlsSession;
 use crate::writer::{QueueLimits, WriterHandle, WriterQueue};
 
@@ -76,7 +82,7 @@ impl Default for TransportConfig {
 }
 
 /// Reason a [`Transport`] stopped.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum CloseReason {
     /// The peer cleanly closed the stream (EOF on read).
     Eof,
@@ -92,34 +98,19 @@ pub enum CloseReason {
     /// The peer sent malformed, oversized, or out-of-order AAP frames.
     Framing(FramingError),
     /// TLS decryption failed on an incoming encrypted frame.
-    Tls(TlsError),
+    Tls(Arc<TlsError>),
     /// An incoming encrypted frame arrived before a TLS session was installed.
     NoTlsSession,
     /// A shared transport mutex (such as [`SharedTls`]) was poisoned.
     LockPoisoned,
     /// The writer thread failed with an error.
     WriterFailed(Arc<TransportError>),
-    /// The consumer dropped the [`TransportEvent`] receiver.
+    /// The consumer dropped the [`EventReceiver`](crate::events::EventReceiver).
     ReceiverDropped,
-}
-
-impl Clone for CloseReason {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Eof => Self::Eof,
-            Self::Disconnected => Self::Disconnected,
-            Self::Io { kind, message } => Self::Io {
-                kind: *kind,
-                message: message.clone(),
-            },
-            Self::Framing(err) => Self::Framing(err.clone()),
-            Self::Tls(err) => Self::Tls(clone_tls_error(err)),
-            Self::NoTlsSession => Self::NoTlsSession,
-            Self::LockPoisoned => Self::LockPoisoned,
-            Self::WriterFailed(err) => Self::WriterFailed(Arc::clone(err)),
-            Self::ReceiverDropped => Self::ReceiverDropped,
-        }
-    }
+    /// The peer sent another `VERSION_REQUEST` on the same connection, so it
+    /// has given up on this session. Only from a [`UsbLink`], which keeps
+    /// that request for the next session.
+    StartedOver,
 }
 
 impl fmt::Display for CloseReason {
@@ -136,6 +127,7 @@ impl fmt::Display for CloseReason {
             Self::LockPoisoned => f.write_str("shared transport lock was poisoned"),
             Self::WriterFailed(err) => write!(f, "writer failed: {err}"),
             Self::ReceiverDropped => f.write_str("transport event receiver was dropped"),
+            Self::StartedOver => write!(f, "{StartedOver}"),
         }
     }
 }
@@ -149,122 +141,17 @@ pub enum TransportEvent {
     Closed(CloseReason),
 }
 
-/// Sole owner of a USB accessory file descriptor (shared via `Arc<File>`,
-/// never `dup()`'d).
-///
-/// # Why `ParcelFileDescriptor.detachFd()` and never `dup().detachFd()`
-///
-/// Linux's USB accessory driver (`f_accessory.c`) rejects any subsequent
-/// `open()` with `EBUSY` until the **last** file descriptor referencing the
-/// open file description is closed and the driver's `release()` runs. If
-/// Kotlin calls `dup().detachFd()`, Kotlin's original `ParcelFileDescriptor`
-/// keeps a copy open (often until garbage collection), blocking the next
-/// replug with `EBUSY`.
-///
-/// Kotlin must instead call `ParcelFileDescriptor.detachFd()` directly on the
-/// original descriptor and pass the resulting fd to [`Self::from_owned_fd`]
-/// (or [`Transport::spawn_usb`]). Rust wraps that single fd in one `Arc<File>`
-/// shared by [`UsbAccessoryReader`] and [`UsbAccessoryWriter`] using
-/// `(&*file).read()` and `(&*file).write()`, so no `dup()` occurs and the fd
-/// closes **exactly once** when the last `Arc` drops after both threads exit.
-#[cfg(unix)]
-#[derive(Debug)]
-pub struct UsbAccessory {
-    file: Arc<File>,
-}
-
-#[cfg(unix)]
-impl UsbAccessory {
-    /// Takes sole ownership of a detached USB accessory [`OwnedFd`].
-    ///
-    /// The descriptor must come from `ParcelFileDescriptor.detachFd()` on the
-    /// original `ParcelFileDescriptor`, never from `dup().detachFd()`.
-    #[must_use]
-    pub fn from_owned_fd(fd: OwnedFd) -> Self {
-        Self {
-            file: Arc::new(File::from(fd)),
-        }
-    }
-
-    /// Splits this [`UsbAccessory`] into blocking reader and writer adapters
-    /// sharing the same `Arc<File>` with no `dup()`.
-    ///
-    /// Consuming `self` ensures no extra `Arc<File>` lingers outside the
-    /// transport threads, so the fd closes immediately once both threads exit.
-    #[must_use]
-    pub fn into_split(self) -> (UsbAccessoryReader, UsbAccessoryWriter) {
-        let writer_file = Arc::clone(&self.file);
-        (
-            UsbAccessoryReader { file: self.file },
-            UsbAccessoryWriter { file: writer_file },
-        )
-    }
-}
-
-/// Blocking reader adapter over a shared `Arc<File>` (no `dup()`).
-#[cfg(unix)]
-#[derive(Debug)]
-pub struct UsbAccessoryReader {
-    file: Arc<File>,
-}
-
-#[cfg(unix)]
-impl Read for UsbAccessoryReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&*self.file).read(buf)
-    }
-}
-
-/// Blocking writer adapter over a shared `Arc<File>` (no `dup()`).
-#[cfg(unix)]
-#[derive(Debug)]
-pub struct UsbAccessoryWriter {
-    file: Arc<File>,
-}
-
-#[cfg(unix)]
-impl Write for UsbAccessoryWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        (&*self.file).write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        (&*self.file).flush()
-    }
-}
+/// What a [`UsbLink`] fails a session's reads and writes with once the head
+/// unit has started over.
+#[derive(Debug, Error)]
+#[error("the head unit started over on the same connection")]
+struct StartedOver;
 
 /// Entry point for spawning the blocking reader and writer transport threads.
 #[derive(Debug)]
 pub struct Transport;
 
 impl Transport {
-    /// Spawns a blocking reader thread and single writer thread over `reader`
-    /// and `writer` without a reader-unblocking closer.
-    ///
-    /// Returns a [`TransportHandle`] for sending messages and managing
-    /// shutdown, plus an [`mpsc::Receiver`] delivering incoming
-    /// [`TransportEvent::Message`] values followed by **exactly one**
-    /// [`TransportEvent::Closed`] event.
-    ///
-    /// When either thread stops, the writer queue is closed so the writer
-    /// thread stops cleanly. Without a closer, a blocked `read()` on the reader
-    /// thread cannot be interrupted: for USB accessory fds, unplugging causes
-    /// `read()` to fail with `ENODEV`. Socket callers that need
-    /// [`TransportHandle::shutdown`] to unblock `read()` should use
-    /// [`Self::spawn_with_closer`] or [`Self::spawn_tcp`].
-    pub fn spawn<R, W>(
-        reader: R,
-        writer: W,
-        tls: SharedTls,
-        config: TransportConfig,
-    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError>
-    where
-        R: Read + Send + 'static,
-        W: Write + Send + 'static,
-    {
-        Self::spawn_inner(reader, writer, tls, config, None)
-    }
-
     /// Spawns a blocking reader thread and single writer thread over `reader`
     /// and `writer`, registering a `closer` that [`TransportHandle::shutdown`]
     /// invokes once after closing the writer queue.
@@ -273,18 +160,92 @@ impl Transport {
     /// where a blocked `read()` can be unblocked by shutting down the socket,
     /// allowing [`TransportHandle::join`] to return promptly without waiting
     /// for the peer to close.
+    ///
+    /// `events` gets the incoming [`TransportEvent::Message`] values followed
+    /// by **exactly one** [`TransportEvent::Closed`]. When either thread stops,
+    /// the writer queue is closed so the writer thread stops cleanly.
     pub fn spawn_with_closer<R, W>(
-        reader: R,
+        mut reader: R,
         writer: W,
         tls: SharedTls,
         config: TransportConfig,
         closer: Box<dyn FnOnce() + Send>,
-    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError>
+        events: EventSender,
+    ) -> Result<TransportHandle, TransportError>
     where
         R: Read + Send + 'static,
         W: Write + Send + 'static,
     {
-        Self::spawn_inner(reader, writer, tls, config, Some(closer))
+        let writer_queue = WriterQueue::new(config.queue_limits);
+        let writer_handle = writer_queue.handle();
+
+        let room = events.room();
+        let written = events.clone();
+        let hub = Arc::new(Mutex::new(EventHub::new(events)));
+
+        // Spawn the writer thread first: if spawning the reader thread fails,
+        // closing the writer queue cleanly stops and joins the writer thread.
+        let writer_tls = Arc::clone(&tls);
+        let writer_hub = Arc::clone(&hub);
+        let writer_close = writer_handle.clone();
+        let writer_thread =
+            thread::Builder::new()
+                .name("aap-writer".to_owned())
+                .spawn(move || {
+                    let _close_guard = CloseOnDrop {
+                        writer: writer_close,
+                        hub: Arc::clone(&writer_hub),
+                    };
+                    if let Err(err) = writer_queue.run_with(writer, writer_tls, |channel| {
+                        // Fails only once the session is over.
+                        let _ = written.command(SessionInput::VideoWritten { channel });
+                    }) {
+                        finish_hub(&writer_hub, writer_close_reason(err));
+                    }
+                })?;
+
+        let reader_tls = tls;
+        let reader_hub = Arc::clone(&hub);
+        let reader_writer_handle = writer_handle.clone();
+        let reader_room = Arc::clone(&room);
+        let max_message_size = config.max_message_size;
+        let reader_thread =
+            match thread::Builder::new()
+                .name("aap-reader".to_owned())
+                .spawn(move || {
+                    let _close_guard = CloseOnDrop {
+                        writer: reader_writer_handle.clone(),
+                        hub: Arc::clone(&reader_hub),
+                    };
+                    let reason = reader_loop(
+                        &mut reader,
+                        &reader_tls,
+                        &reader_hub,
+                        &reader_room,
+                        max_message_size,
+                    );
+                    // Close the writer queue before emitting `Closed` so any caller
+                    // observing `TransportEvent::Closed` immediately sees the queue
+                    // as closed.
+                    reader_writer_handle.close();
+                    finish_hub(&reader_hub, reason);
+                }) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    writer_handle.close();
+                    let _ = writer_thread.join();
+                    return Err(TransportError::Io(err));
+                }
+            };
+
+        Ok(TransportHandle {
+            writer: writer_handle,
+            hub,
+            room,
+            closer: Mutex::new(Some(closer)),
+            reader_thread,
+            writer_thread,
+        })
     }
 
     /// Convenience wrapper around [`Self::spawn_with_closer`] for a blocking
@@ -300,7 +261,8 @@ impl Transport {
         stream: TcpStream,
         tls: SharedTls,
         config: TransportConfig,
-    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError> {
+        events: EventSender,
+    ) -> Result<TransportHandle, TransportError> {
         let _ = stream.set_nodelay(true);
         let reader = stream.try_clone()?;
         let closer_stream = stream.try_clone()?;
@@ -309,115 +271,43 @@ impl Transport {
                 tracing::debug!(error = %err, "TCP transport closer shutdown(Both) returned error");
             }
         });
-        Self::spawn_with_closer(reader, stream, tls, config, closer)
+        Self::spawn_with_closer(reader, stream, tls, config, closer, events)
     }
 
-    fn spawn_inner<R, W>(
-        mut reader: R,
-        writer: W,
-        tls: SharedTls,
-        config: TransportConfig,
-        closer: Option<Box<dyn FnOnce() + Send>>,
-    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError>
-    where
-        R: Read + Send + 'static,
-        W: Write + Send + 'static,
-    {
-        let writer_queue = WriterQueue::new(config.queue_limits);
-        let writer_handle = writer_queue.handle();
-
-        let (event_tx, event_rx) = mpsc::channel();
-        let hub = Arc::new(Mutex::new(EventHub::new(event_tx)));
-
-        // Spawn the writer thread first: if spawning the reader thread fails,
-        // closing the writer queue cleanly stops and joins the writer thread.
-        let writer_tls = Arc::clone(&tls);
-        let writer_hub = Arc::clone(&hub);
-        let writer_close = writer_handle.clone();
-        let writer_thread =
-            thread::Builder::new()
-                .name("aap-writer".to_owned())
-                .spawn(move || {
-                    let _close_guard = CloseOnDrop {
-                        writer: writer_close,
-                    };
-                    if let Err(err) = writer_queue.run(writer, writer_tls) {
-                        finish_hub(&writer_hub, writer_close_reason(err));
-                    }
-                })?;
-
-        let reader_tls = tls;
-        let reader_hub = Arc::clone(&hub);
-        let reader_writer_handle = writer_handle.clone();
-        let max_message_size = config.max_message_size;
-        let reader_thread =
-            match thread::Builder::new()
-                .name("aap-reader".to_owned())
-                .spawn(move || {
-                    let _close_guard = CloseOnDrop {
-                        writer: reader_writer_handle.clone(),
-                    };
-                    let reason =
-                        reader_loop(&mut reader, &reader_tls, &reader_hub, max_message_size);
-                    // Close the writer queue before emitting `Closed` so any caller
-                    // observing `TransportEvent::Closed` immediately sees the queue
-                    // as closed.
-                    reader_writer_handle.close();
-                    finish_hub(&reader_hub, reason);
-                }) {
-                Ok(handle) => handle,
-                Err(err) => {
-                    writer_handle.close();
-                    let _ = writer_thread.join();
-                    return Err(TransportError::Io(err));
-                }
-            };
-
-        let handle = TransportHandle {
-            writer: writer_handle,
-            hub,
-            closer: Mutex::new(closer),
-            reader_thread,
-            writer_thread,
-        };
-
-        Ok((handle, event_rx))
-    }
-
-    /// Convenience wrapper around [`Self::spawn`] taking sole ownership of a
-    /// detached USB accessory [`OwnedFd`].
+    /// Runs one session's transport on a USB accessory connection that stays
+    /// open for the next. See [`UsbLink`] for what this one gets of what the
+    /// head unit sends.
     ///
-    /// `fd` **must** come from `ParcelFileDescriptor.detachFd()` on the
-    /// original `ParcelFileDescriptor`, never from `dup().detachFd()`. See
-    /// [`UsbAccessory`] for the kernel `EBUSY` rationale.
-    ///
-    /// Intentionally installs no closer: the USB accessory character device
-    /// has no `shutdown()` operation, cannot be `dup()`'d without risking
-    /// `EBUSY` on replug, and unblocks a pending `read()` with `ENODEV` when
-    /// the cable is unplugged.
+    /// [`TransportHandle::shutdown`] ends only this transport, not the
+    /// connection.
     #[cfg(unix)]
-    pub fn spawn_usb(
-        fd: OwnedFd,
+    pub fn spawn_on_link(
+        link: &UsbLink,
         tls: SharedTls,
         config: TransportConfig,
-    ) -> Result<(TransportHandle, mpsc::Receiver<TransportEvent>), TransportError> {
-        let (reader, writer) = UsbAccessory::from_owned_fd(fd).into_split();
-        Self::spawn(reader, writer, tls, config)
+        events: EventSender,
+    ) -> Result<TransportHandle, TransportError> {
+        let link::Attached {
+            reader,
+            writer,
+            closer,
+        } = link.attach()?;
+        Self::spawn_with_closer(reader, writer, tls, config, closer, events)
     }
 }
 
 /// Handle to a running [`Transport`] owning the reader and writer thread joins.
 ///
 /// Calling [`Self::shutdown`] closes the writer queue so the writer thread
-/// finishes its current message and exits, and runs the optional closer once
-/// (for example, `TcpStream::shutdown(Shutdown::Both)` via
-/// [`Transport::spawn_tcp`]) to unblock the reader thread. Transports without
-/// a closer (such as [`Transport::spawn_usb`]) cannot interrupt a blocked
-/// `read()`; on USB accessory fds, unplugging causes `read()` to fail with
-/// `ENODEV`.
+/// finishes its current message and exits, and runs the closer once
+/// to unblock the reader thread: `TcpStream::shutdown(Shutdown::Both)` for
+/// [`Transport::spawn_tcp`], leaving the [`UsbLink`] for
+/// [`Transport::spawn_on_link`].
 pub struct TransportHandle {
     writer: WriterHandle,
     hub: Arc<Mutex<EventHub>>,
+    /// What the reader may be waiting for.
+    room: Arc<Room>,
     closer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     reader_thread: JoinHandle<()>,
     writer_thread: JoinHandle<()>,
@@ -446,16 +336,11 @@ impl TransportHandle {
         self.writer.clone()
     }
 
-    /// Closes the writer queue, wakes the writer thread, and runs the optional
-    /// closer once (if one was registered via [`Transport::spawn_with_closer`]
-    /// or [`Transport::spawn_tcp`]).
-    ///
-    /// Subsequent calls are idempotent: the closer runs at most once. For
-    /// transports without a closer (such as USB accessory fds), a blocked
-    /// `read()` on the reader thread is not interrupted until the peer closes
-    /// or the cable is unplugged (`ENODEV`).
+    /// Closes the writer queue, wakes the writer thread, and runs the closer
+    /// once. Subsequent calls do nothing more.
     pub fn shutdown(&self) {
         self.writer.close();
+        self.room.close();
         let closer = self
             .closer
             .lock()
@@ -497,12 +382,12 @@ impl TransportHandle {
 
 #[derive(Debug)]
 struct EventHub {
-    tx: Option<mpsc::Sender<TransportEvent>>,
+    tx: Option<EventSender>,
     close_reason: Option<CloseReason>,
 }
 
 impl EventHub {
-    fn new(tx: mpsc::Sender<TransportEvent>) -> Self {
+    fn new(tx: EventSender) -> Self {
         Self {
             tx: Some(tx),
             close_reason: None,
@@ -516,7 +401,7 @@ impl EventHub {
         let Some(ref tx) = self.tx else {
             return false;
         };
-        tx.send(TransportEvent::Message(msg)).is_ok()
+        tx.message(msg)
     }
 
     fn finish(&mut self, reason: CloseReason) {
@@ -527,18 +412,24 @@ impl EventHub {
         // Drop the sender immediately after delivering the single `Closed`
         // event so no second `Closed` (or trailing `Message`) can ever follow.
         if let Some(tx) = self.tx.take() {
-            let _ = tx.send(TransportEvent::Closed(reason));
+            tx.closed(reason);
         }
     }
 }
 
 struct CloseOnDrop {
     writer: WriterHandle,
+    hub: Arc<Mutex<EventHub>>,
 }
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
         self.writer.close();
+        // The runner must hear of the end even then: the app's side keeps the
+        // channel open.
+        if thread::panicking() {
+            finish_hub(&self.hub, CloseReason::Eof);
+        }
     }
 }
 
@@ -546,6 +437,7 @@ fn reader_loop<R: Read>(
     reader: &mut R,
     tls: &SharedTls,
     hub: &Arc<Mutex<EventHub>>,
+    room: &Room,
     max_message_size: usize,
 ) -> CloseReason {
     let mut buf = vec![0u8; READ_BUF_SIZE];
@@ -565,6 +457,7 @@ fn reader_loop<R: Read>(
             }
             Ok(n) => n,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) if is_started_over(&err) => return CloseReason::StartedOver,
             Err(err) if is_peer_hangup(&err) => {
                 tracing::info!(kind = ?err.kind(), "peer closed the connection");
                 return CloseReason::Eof;
@@ -614,11 +507,18 @@ fn reader_loop<R: Read>(
             };
 
             match reassembler.push(frame) {
-                Ok(Some(msg)) => match send_message_to_hub(hub, msg) {
-                    Ok(true) => {}
-                    Ok(false) => return CloseReason::ReceiverDropped,
-                    Err(reason) => return reason,
-                },
+                Ok(Some(msg)) => {
+                    // Not while holding the hub, which the writer needs to say
+                    // that it stopped.
+                    if !room.wait_for(&msg) {
+                        return CloseReason::ReceiverDropped;
+                    }
+                    match send_message_to_hub(hub, msg) {
+                        Ok(true) => {}
+                        Ok(false) => return CloseReason::ReceiverDropped,
+                        Err(reason) => return reason,
+                    }
+                }
                 Ok(None) => {}
                 Err(err) => return CloseReason::Framing(err),
             }
@@ -632,9 +532,11 @@ fn decrypt_payload(tls: &SharedTls, ciphertext: &[u8]) -> Result<Bytes, CloseRea
         return Err(CloseReason::NoTlsSession);
     };
     if session.is_handshaking() {
-        return Err(CloseReason::Tls(TlsError::HandshakeNotComplete));
+        return Err(CloseReason::Tls(Arc::new(TlsError::HandshakeNotComplete)));
     }
-    session.decrypt(ciphertext).map_err(CloseReason::Tls)
+    session
+        .decrypt(ciphertext)
+        .map_err(|err| CloseReason::Tls(Arc::new(err)))
 }
 
 fn send_message_to_hub(hub: &Arc<Mutex<EventHub>>, msg: Message) -> Result<bool, CloseReason> {
@@ -653,6 +555,9 @@ fn finish_hub(hub: &Arc<Mutex<EventHub>>, reason: CloseReason) {
 /// thread noticed first.
 fn writer_close_reason(err: TransportError) -> CloseReason {
     if let TransportError::Io(io_err) = &err {
+        if is_started_over(io_err) {
+            return CloseReason::StartedOver;
+        }
         if is_enodev(io_err) {
             return CloseReason::Disconnected;
         }
@@ -661,6 +566,10 @@ fn writer_close_reason(err: TransportError) -> CloseReason {
         }
     }
     CloseReason::WriterFailed(Arc::new(err))
+}
+
+fn is_started_over(err: &io::Error) -> bool {
+    err.get_ref().is_some_and(|inner| inner.is::<StartedOver>())
 }
 
 /// Errors that mean the peer closed or reset the connection. Reported as
@@ -684,29 +593,5 @@ fn is_enodev(err: &io::Error) -> bool {
     {
         let _ = err;
         false
-    }
-}
-
-fn clone_tls_error(err: &TlsError) -> TlsError {
-    match err {
-        TlsError::NoCertificate => TlsError::NoCertificate,
-        TlsError::NoPrivateKey => TlsError::NoPrivateKey,
-        TlsError::PrivateKeyParse(msg) => TlsError::PrivateKeyParse(msg.clone()),
-        TlsError::PublicKeyUnavailable => TlsError::PublicKeyUnavailable,
-        TlsError::KeyMismatch => TlsError::KeyMismatch,
-        TlsError::CertParse(msg) => TlsError::CertParse(msg.clone()),
-        TlsError::NoIdentities => TlsError::NoIdentities,
-        TlsError::InvalidIdentityIndex { index, count } => TlsError::InvalidIdentityIndex {
-            index: *index,
-            count: *count,
-        },
-        TlsError::HandshakeNotComplete => TlsError::HandshakeNotComplete,
-        TlsError::HandshakeAlreadyComplete => TlsError::HandshakeAlreadyComplete,
-        TlsError::Alert { description } => TlsError::Alert {
-            description: description.clone(),
-        },
-        TlsError::CloseNotify => TlsError::CloseNotify,
-        TlsError::Rustls(inner) => TlsError::Rustls(inner.clone()),
-        TlsError::Io(msg) => TlsError::Io(msg.clone()),
     }
 }

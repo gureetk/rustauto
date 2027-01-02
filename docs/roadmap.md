@@ -101,8 +101,11 @@ Works on the DHU (2026-12-16); in-car test pending. See
 - [x] Setting for the full-screen mini player: Right, Left or Hidden (for
       cars with their own media screen).
 - [x] Input channel: head unit touches reach the app; rustauto handles taps
-      on its own buttons only. The steering wheel's media keys keep working
-      over Bluetooth, because rustauto binds no keys.
+      on its own buttons only.
+- [x] Steering wheel buttons: the media and call keys the car has are bound
+      and drive the music app and the phone's call (a setting turns this off,
+      leaving them to the car over Bluetooth). The voice key stays with the
+      car's own assistant. The rotary knob is still to do.
 - [x] Sensor channel: the car's day and night signal reaches the app
       (`NIGHT_DATA`), for the car screen's day and night themes.
 - [x] The map area nothing covers is reported to the car app, so the vehicle
@@ -253,12 +256,12 @@ night themes that follow the car, and motion that's cheap to draw. See
 
 - [x] The car's night signal from its sensor channel (`NIGHT_DATA`).
 - [x] Day and night themes: neutral off-white and near-black widgets, the
-      accent only on the turn card, Play/Pause and Reply. A "Car screen
+      accent only on Play/Pause and Reply. A "Car screen
       theme" setting (Automatic, Light, Dark), and the car app told the same
       through its configuration so its map matches.
 - [x] Floating widgets 12 dp apart: a pill rail with the real apps' icons as
       circles, evenly spaced, and a round highlight; the navigation card as
-      one widget with the turn block, "Then" row and ETA block.
+      a turn card with a "Then" tab in Vela's colours, and a trip card.
 - [x] Music on its blurred, dimmed album art: the split-screen card, the
       portrait strips (80, 112 and 208 dp) and the mini player pill.
 - [x] The message banner as its own card above a smaller music card, and
@@ -275,10 +278,21 @@ night themes that follow the car, and motion that's cheap to draw. See
       repaints only its own line.
 - [ ] Motion still to do: the split/full switch, the turn card changing,
       and a stagger as the widgets appear.
+- [x] An app launcher behind the rail's apps button (car apps, Phone,
+      messaging apps with unread badges, media apps, the car's own screen)
+      that grows out of the button with its tiles coming in one after
+      another, scrolls and flings, and opens a media app, the phone or a
+      messaging app's conversations out of the tile.
+- [x] A phone screen: the call (answer, decline, mute, keypad, end), recents,
+      contacts and a keypad, opening by itself for calls, with a call chip
+      on the rail's clock while it's closed.
+- [x] Full screen apps, an opt-in setting: music, messages, the phone and
+      the launcher fill the screen, growing out of their button while the
+      rail docks to the screen's edge, and go back the same way. The map
+      underneath, and its copy on the driver display, don't change.
 - [ ] Confirmed on the DHU (landscape, portrait and wide).
 - [ ] Confirmed in the car.
 
 ## Later
 
-- An app launcher behind the rail's apps button.
 - Wireless projection.

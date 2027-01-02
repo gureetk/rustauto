@@ -10,27 +10,32 @@ use std::net::Shutdown;
 #[cfg(unix)]
 use std::os::fd::OwnedFd;
 #[cfg(unix)]
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use bytes::Bytes;
 
 use aap_core::error::{FramingError, TlsError, TransportError};
+use aap_core::events::{Event, EventReceiver, event_channel};
 use aap_core::framing::{self, Frame, FrameDecoder, Message, MessageFlags, Reassembler};
 use aap_core::tls::TlsBackend;
 use aap_core::tls::rustls_backend::{PhoneIdentity, RustlsBackend};
 use aap_core::transport::{
-    CloseReason, Transport, TransportConfig, TransportEvent, UsbAccessory, new_shared_tls,
+    CloseReason, Transport, TransportConfig, TransportEvent, new_shared_tls,
 };
+#[cfg(unix)]
+use aap_core::transport::{TransportHandle, UsbLink};
 use aap_core::writer::{OutgoingMessage, Priority, QueueLimits};
 
 use common::{
     ECDSA_V1_CERT, ECDSA_V1_KEY, RSA_V1_CERT, RSA_V1_KEY, TestV1CertVerifier, client_decrypt,
     client_encrypt, client_feed, client_take_outgoing, complete_handshake, make_tls12_client,
-    parse_first_cert_der,
+    parse_first_cert_der, spawn_transport,
 };
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -107,12 +112,17 @@ impl PeerEndpoint {
     }
 }
 
-fn recv_event(rx: &mpsc::Receiver<TransportEvent>) -> TransportEvent {
-    rx.recv_timeout(TEST_TIMEOUT)
+fn recv_event(rx: &EventReceiver) -> TransportEvent {
+    match rx
+        .recv_timeout(TEST_TIMEOUT)
         .expect("timed out waiting for TransportEvent")
+    {
+        Event::Transport(event) => event,
+        Event::Command(input) => panic!("nobody sent the command {input:?}"),
+    }
 }
 
-fn expect_message(rx: &mpsc::Receiver<TransportEvent>) -> Message {
+fn expect_message(rx: &EventReceiver) -> Message {
     match recv_event(rx) {
         TransportEvent::Message(msg) => msg,
         TransportEvent::Closed(reason) => {
@@ -121,7 +131,7 @@ fn expect_message(rx: &mpsc::Receiver<TransportEvent>) -> Message {
     }
 }
 
-fn expect_single_closed(rx: &mpsc::Receiver<TransportEvent>) -> CloseReason {
+fn expect_single_closed(rx: &EventReceiver) -> CloseReason {
     let reason = match recv_event(rx) {
         TransportEvent::Closed(reason) => reason,
         TransportEvent::Message(msg) => {
@@ -157,7 +167,7 @@ fn end_to_end_unix_stream_tls_handshake_and_bidirectional_messages() {
 
         let (transport_stream, peer_stream) = UnixStream::pair().expect("UnixStream::pair");
         let transport_reader = transport_stream.try_clone().expect("clone stream");
-        let (handle, rx) = Transport::spawn(
+        let (handle, rx) = spawn_transport(
             transport_reader,
             transport_stream,
             Arc::clone(&tls),
@@ -579,7 +589,7 @@ fn reader_handles_odd_byte_splits_coalesced_frames_and_eintr_retries() {
         step_idx: 0,
     };
 
-    let (handle, rx) = Transport::spawn(reader, SinkWriter, tls, TransportConfig::default())
+    let (handle, rx) = spawn_transport(reader, SinkWriter, tls, TransportConfig::default())
         .expect("spawn transport");
 
     let got1 = expect_message(&rx);
@@ -623,7 +633,7 @@ fn reader_maps_enodev_to_disconnected_and_eio_to_io() {
         steps: vec![ReadStep::Error(io::Error::from_raw_os_error(19))],
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         enodev_reader,
         SinkWriter,
         new_shared_tls(),
@@ -646,7 +656,7 @@ fn reader_maps_enodev_to_disconnected_and_eio_to_io() {
         steps: vec![ReadStep::Error(io::Error::from_raw_os_error(5))],
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         eio_reader,
         SinkWriter,
         new_shared_tls(),
@@ -669,7 +679,7 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         steps: Vec::new(),
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         bad_flags_reader,
         SinkWriter,
         new_shared_tls(),
@@ -704,7 +714,7 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         max_message_size: 1024,
     };
     let (handle, rx) =
-        Transport::spawn(oversized_reader, SinkWriter, new_shared_tls(), cfg).expect("spawn");
+        spawn_transport(oversized_reader, SinkWriter, new_shared_tls(), cfg).expect("spawn");
     assert!(matches!(
         expect_single_closed(&rx),
         CloseReason::Framing(FramingError::MessageTooLarge {
@@ -734,7 +744,7 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         steps: Vec::new(),
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         no_tls_reader,
         SinkWriter,
         new_shared_tls(),
@@ -779,15 +789,15 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         step_idx: 0,
     };
     let (handle, rx) =
-        Transport::spawn(tampered_reader, SinkWriter, tls, TransportConfig::default())
+        spawn_transport(tampered_reader, SinkWriter, tls, TransportConfig::default())
             .expect("spawn");
     assert!(matches!(
         expect_single_closed(&rx),
-        CloseReason::Tls(TlsError::Rustls(_))
+        CloseReason::Tls(err) if matches!(*err, TlsError::Rustls(_))
     ));
     assert!(matches!(
         handle.join().expect("join"),
-        CloseReason::Tls(TlsError::Rustls(_))
+        CloseReason::Tls(err) if matches!(*err, TlsError::Rustls(_))
     ));
 
     // 5. Encrypted frame received while TLS handshake is still in progress.
@@ -799,7 +809,7 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         steps: Vec::new(),
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         handshaking_reader,
         SinkWriter,
         handshaking_tls,
@@ -808,11 +818,11 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
     .expect("spawn");
     assert!(matches!(
         expect_single_closed(&rx),
-        CloseReason::Tls(TlsError::HandshakeNotComplete)
+        CloseReason::Tls(err) if matches!(*err, TlsError::HandshakeNotComplete)
     ));
     assert!(matches!(
         handle.join().expect("join"),
-        CloseReason::Tls(TlsError::HandshakeNotComplete)
+        CloseReason::Tls(err) if matches!(*err, TlsError::HandshakeNotComplete)
     ));
 
     // 6. Poisoned SharedTls lock on reader returns CloseReason::LockPoisoned.
@@ -829,7 +839,7 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         steps: Vec::new(),
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         poisoned_reader,
         SinkWriter,
         poisoned_tls,
@@ -859,7 +869,7 @@ fn reader_stops_cleanly_on_framing_and_tls_errors_without_panicking() {
         steps: Vec::new(),
         step_idx: 0,
     };
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         dropped_rx_reader,
         SinkWriter,
         new_shared_tls(),
@@ -882,7 +892,7 @@ fn writer_failure_emits_exactly_one_closed_event_even_when_reader_later_sees_eof
     let (transport_stream, peer_stream) = UnixStream::pair().expect("pair");
     let transport_reader = transport_stream.try_clone().expect("clone");
 
-    let (handle, rx) = Transport::spawn(
+    let (handle, rx) = spawn_transport(
         transport_reader,
         transport_stream,
         new_shared_tls(),
@@ -929,7 +939,7 @@ fn panicked_worker_thread_maps_to_error_on_join() {
         }
     }
 
-    let (handle, _rx) = Transport::spawn(
+    let (handle, _rx) = spawn_transport(
         PanickingReader,
         SinkWriter,
         new_shared_tls(),
@@ -968,7 +978,7 @@ fn panicked_worker_thread_maps_to_error_on_join() {
         }
     }
 
-    let (handle, _rx) = Transport::spawn(
+    let (handle, _rx) = spawn_transport(
         WaitThenEofReader { rx: panicked_rx },
         PanickingWriter {
             tx: Mutex::new(Some(panicked_tx)),
@@ -997,89 +1007,362 @@ fn panicked_worker_thread_maps_to_error_on_join() {
 #[cfg(unix)]
 #[test]
 fn usb_accessory_fd_closes_once_after_join_and_peer_sees_eof() {
-    // Test both `UsbAccessory::from_owned_fd` directly and `Transport::spawn_usb`.
-    for use_convenience_wrapper in [false, true] {
-        let (transport_stream, mut peer_stream) = UnixStream::pair().expect("UnixStream::pair");
-        peer_stream
-            .set_read_timeout(Some(TEST_TIMEOUT))
-            .expect("peer read timeout");
-        peer_stream
-            .set_write_timeout(Some(TEST_TIMEOUT))
-            .expect("peer write timeout");
+    // On a link that's dropped once the transport runs.
+    let (link, mut peer_stream) = usb_stream_pair();
+    let (handle, rx) = spawn_on(&link);
+    drop(link);
 
-        let owned_fd = OwnedFd::from(transport_stream);
-        let (handle, rx) = if use_convenience_wrapper {
-            Transport::spawn_usb(owned_fd, new_shared_tls(), TransportConfig::default())
-                .expect("spawn_usb")
-        } else {
-            let (reader, writer) = UsbAccessory::from_owned_fd(owned_fd).into_split();
-            Transport::spawn(reader, writer, new_shared_tls(), TransportConfig::default())
-                .expect("spawn from UsbAccessory")
-        };
-
-        // Exchange one message in each direction across the single shared fd.
-        handle
-            .writer()
-            .send(OutgoingMessage {
-                channel: 0,
-                flags: MessageFlags::default(),
-                priority: Priority::Control,
-                payload: Bytes::from_static(b"hello-from-usb-fd"),
-            })
-            .expect("send over usb fd");
-
-        let mut peer_decoder = FrameDecoder::new();
-        let mut peer_buf = [0u8; 256];
-        let peer_frame = loop {
-            if let Some(frame) = peer_decoder.next_frame().expect("decode") {
-                break frame;
-            }
-            let n = peer_stream.read(&mut peer_buf).expect("peer read");
-            assert!(n > 0, "unexpected EOF before message");
-            peer_decoder.push(peer_buf.get(..n).expect("valid read slice"));
-        };
-        assert_eq!(peer_frame.payload, Bytes::from_static(b"hello-from-usb-fd"));
-
-        let reply_wire = Frame {
+    // Exchange one message in each direction across the single shared fd.
+    handle
+        .writer()
+        .send(OutgoingMessage {
             channel: 0,
-            kind: aap_core::framing::FrameKind::Single,
-            control: false,
-            encrypted: false,
-            payload: Bytes::from_static(b"hello-to-usb-fd"),
+            flags: MessageFlags::default(),
+            priority: Priority::Control,
+            payload: Bytes::from_static(b"hello-from-usb-fd"),
+        })
+        .expect("send over usb fd");
+
+    let mut peer_decoder = FrameDecoder::new();
+    let mut peer_buf = [0u8; 256];
+    let peer_frame = loop {
+        if let Some(frame) = peer_decoder.next_frame().expect("decode") {
+            break frame;
         }
-        .encode()
-        .expect("encode reply");
-        peer_stream
-            .write_all(&reply_wire)
-            .expect("peer write reply");
+        let n = peer_stream.read(&mut peer_buf).expect("peer read");
+        assert!(n > 0, "unexpected EOF before message");
+        peer_decoder.push(peer_buf.get(..n).expect("valid read slice"));
+    };
+    assert_eq!(peer_frame.payload, Bytes::from_static(b"hello-from-usb-fd"));
 
-        let got = expect_message(&rx);
-        assert_eq!(got.payload, Bytes::from_static(b"hello-to-usb-fd"));
+    let reply_wire = Frame {
+        channel: 0,
+        kind: aap_core::framing::FrameKind::Single,
+        control: false,
+        encrypted: false,
+        payload: Bytes::from_static(b"hello-to-usb-fd"),
+    }
+    .encode()
+    .expect("encode reply");
+    peer_stream
+        .write_all(&reply_wire)
+        .expect("peer write reply");
 
-        // Shut down only the peer's write half so the transport reader sees EOF
-        // while the peer's read half remains open to detect fd closure.
-        peer_stream
-            .shutdown(Shutdown::Write)
-            .expect("peer shutdown write");
+    let got = expect_message(&rx);
+    assert_eq!(got.payload, Bytes::from_static(b"hello-to-usb-fd"));
 
-        assert!(matches!(expect_single_closed(&rx), CloseReason::Eof));
-        handle.shutdown();
+    // Shut down only the peer's write half so the transport reader sees EOF
+    // while the peer's read half remains open to detect fd closure.
+    peer_stream
+        .shutdown(Shutdown::Write)
+        .expect("peer shutdown write");
 
-        let close_reason = handle.join().expect("join returns Ok");
-        assert!(matches!(close_reason, CloseReason::Eof));
-        // `handle` was consumed and dropped by `join()`, and both threads have
-        // exited and dropped their `Arc<File>` clones.
+    assert!(matches!(expect_single_closed(&rx), CloseReason::Eof));
+    handle.shutdown();
 
-        // Because no extra copy of the fd exists, the peer's still-open read
-        // half must immediately observe EOF (0 bytes), not time out.
-        let mut eof_buf = [0u8; 16];
-        let n = peer_stream
-            .read(&mut eof_buf)
-            .expect("peer read after join must see EOF, not timeout");
-        assert_eq!(
-            n, 0,
-            "peer socket must see EOF once transport fd closes after join()"
+    let close_reason = handle.join().expect("join returns Ok");
+    assert!(matches!(close_reason, CloseReason::Eof));
+    // The link closes the fd before it tells anyone of the end.
+
+    // Because no extra copy of the fd exists, the peer's still-open read
+    // half must immediately observe EOF (0 bytes), not time out.
+    let mut eof_buf = [0u8; 16];
+    let n = peer_stream
+        .read(&mut eof_buf)
+        .expect("peer read after join must see EOF, not timeout");
+    assert_eq!(
+        n, 0,
+        "peer socket must see EOF once transport fd closes after join()"
+    );
+}
+
+/// The two ends of a pretend USB connection: a link on the phone's side, and
+/// the head unit's. Datagrams, so that one write is one read, like a USB
+/// transfer.
+#[cfg(unix)]
+fn usb_pair() -> (UsbLink, UnixDatagram) {
+    let (phone, head_unit) = UnixDatagram::pair().expect("UnixDatagram::pair");
+    head_unit
+        .set_read_timeout(Some(TEST_TIMEOUT))
+        .expect("head unit read timeout");
+    (usb_link(phone), head_unit)
+}
+
+/// [`usb_pair`] for tests that look at when the phone's end closes, or write
+/// more than a datagram holds.
+#[cfg(unix)]
+fn usb_stream_pair() -> (UsbLink, UnixStream) {
+    let (phone, head_unit) = UnixStream::pair().expect("UnixStream::pair");
+    head_unit
+        .set_read_timeout(Some(TEST_TIMEOUT))
+        .expect("head unit read timeout");
+    (usb_link(phone), head_unit)
+}
+
+#[cfg(unix)]
+fn usb_link(phone: impl Into<OwnedFd>) -> UsbLink {
+    UsbLink::new(phone.into()).expect("UsbLink::new")
+}
+
+#[cfg(unix)]
+fn spawn_on(link: &UsbLink) -> (TransportHandle, EventReceiver) {
+    let (events, event_rx) = event_channel();
+    let handle =
+        Transport::spawn_on_link(link, new_shared_tls(), TransportConfig::default(), events)
+            .expect("spawn_on_link");
+    (handle, event_rx)
+}
+
+/// A plaintext message on the control channel in one frame.
+#[cfg(unix)]
+fn control_frame(payload: &'static [u8]) -> Bytes {
+    Frame {
+        channel: 0,
+        kind: aap_core::framing::FrameKind::Single,
+        control: false,
+        encrypted: false,
+        payload: Bytes::from_static(payload),
+    }
+    .encode()
+    .expect("encode")
+}
+
+#[cfg(unix)]
+fn control_message(payload: &'static [u8]) -> OutgoingMessage {
+    OutgoingMessage {
+        channel: 0,
+        flags: MessageFlags::default(),
+        priority: Priority::Control,
+        payload: Bytes::from_static(payload),
+    }
+}
+
+#[cfg(unix)]
+const VERSION_REQUEST: &[u8] = &[0x00, 0x01, 0x00, 0x01, 0x00, 0x06];
+#[cfg(unix)]
+const SOMETHING_ELSE: &[u8] = &[0x00, 0x0b, 0x08, 0x2a];
+
+#[cfg(unix)]
+fn send(head_unit: &UnixDatagram, payload: &'static [u8]) {
+    head_unit
+        .send(&control_frame(payload))
+        .expect("head unit send");
+}
+
+#[cfg(unix)]
+fn expect_from_phone(head_unit: &UnixDatagram, payload: &'static [u8]) {
+    let mut buf = [0u8; 256];
+    let n = head_unit.recv(&mut buf).expect("head unit recv");
+    assert_eq!(buf.get(..n), Some(control_frame(payload).as_ref()));
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_link_carries_one_session_after_another_without_a_replug() {
+    let (link, head_unit) = usb_pair();
+    let (first, first_rx) = spawn_on(&link);
+    send(&head_unit, VERSION_REQUEST);
+    assert_eq!(expect_message(&first_rx).payload, VERSION_REQUEST);
+    first
+        .writer()
+        .send(control_message(b"\x00\x02from the first"))
+        .expect("send");
+    expect_from_phone(&head_unit, b"\x00\x02from the first");
+
+    // The head unit sends nothing and stays connected; join must not wait.
+    let started = Instant::now();
+    first.shutdown();
+    assert!(matches!(first.join().expect("join"), CloseReason::Eof));
+    assert!(started.elapsed() < TEST_TIMEOUT, "join waited for the peer");
+    assert!(link.is_alive());
+
+    // What was still on its way for the first session isn't for the second.
+    send(&head_unit, SOMETHING_ELSE);
+    let (second, second_rx) = spawn_on(&link);
+    send(&head_unit, SOMETHING_ELSE);
+    send(&head_unit, VERSION_REQUEST);
+    assert_eq!(expect_message(&second_rx).payload, VERSION_REQUEST);
+    send(&head_unit, SOMETHING_ELSE);
+    assert_eq!(expect_message(&second_rx).payload, SOMETHING_ELSE);
+    second
+        .writer()
+        .send(control_message(b"\x00\x02from the second"))
+        .expect("send");
+    expect_from_phone(&head_unit, b"\x00\x02from the second");
+    second.shutdown();
+    second.join().expect("join");
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_link_ends_a_session_the_head_unit_gave_up_on() {
+    let (link, head_unit) = usb_pair();
+    let (first, first_rx) = spawn_on(&link);
+    send(&head_unit, VERSION_REQUEST);
+    send(&head_unit, SOMETHING_ELSE);
+    assert_eq!(expect_message(&first_rx).payload, VERSION_REQUEST);
+    assert_eq!(expect_message(&first_rx).payload, SOMETHING_ELSE);
+
+    send(&head_unit, VERSION_REQUEST);
+    assert!(matches!(
+        expect_single_closed(&first_rx),
+        CloseReason::StartedOver
+    ));
+    assert!(first.writer().is_closed());
+
+    let (second, second_rx) = spawn_on(&link);
+    assert_eq!(expect_message(&second_rx).payload, VERSION_REQUEST);
+    second
+        .writer()
+        .send(control_message(b"\x00\x02answer"))
+        .expect("send");
+    expect_from_phone(&head_unit, b"\x00\x02answer");
+
+    assert!(matches!(
+        first.join().expect("join"),
+        CloseReason::StartedOver
+    ));
+    second.shutdown();
+    second.join().expect("join");
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_link_lets_an_ended_session_say_goodbye_while_the_next_one_waits() {
+    let (link, head_unit) = usb_pair();
+    let (first, first_rx) = spawn_on(&link);
+    send(&head_unit, VERSION_REQUEST);
+    assert_eq!(expect_message(&first_rx).payload, VERSION_REQUEST);
+
+    let (second, second_rx) = spawn_on(&link);
+    first
+        .writer()
+        .send(control_message(b"\x00\x10goodbye"))
+        .expect("send");
+    expect_from_phone(&head_unit, b"\x00\x10goodbye");
+    first.shutdown();
+    first.join().expect("join");
+
+    send(&head_unit, VERSION_REQUEST);
+    assert_eq!(expect_message(&second_rx).payload, VERSION_REQUEST);
+    second
+        .writer()
+        .send(control_message(b"\x00\x02hello again"))
+        .expect("send");
+    expect_from_phone(&head_unit, b"\x00\x02hello again");
+    second.shutdown();
+    second.join().expect("join");
+}
+
+/// A head unit that froze stops reading, so a write blocks. When it starts
+/// over, it gets that frame whole, nothing more of the old session, and then
+/// the new one's answer.
+#[cfg(unix)]
+#[test]
+fn usb_link_never_mixes_frames_of_two_sessions() {
+    const OLD_FRAMES: usize = 60;
+    let (link, mut head_unit) = usb_stream_pair();
+    let (old, old_rx) = spawn_on(&link);
+    head_unit
+        .write_all(&control_frame(VERSION_REQUEST))
+        .expect("head unit write");
+    assert_eq!(expect_message(&old_rx).payload, VERSION_REQUEST);
+    for _ in 0..OLD_FRAMES {
+        old.writer()
+            .send(control_message(&[0xaa; 16_000]))
+            .expect("queue");
+    }
+
+    let (new, new_rx) = spawn_on(&link);
+    head_unit
+        .write_all(&control_frame(VERSION_REQUEST))
+        .expect("head unit write");
+    assert_eq!(expect_message(&new_rx).payload, VERSION_REQUEST);
+    new.writer()
+        .send(control_message(b"\x00\x02answer"))
+        .expect("send");
+
+    let mut decoder = FrameDecoder::new();
+    let mut buf = vec![0u8; 65_536];
+    let mut old_frames = 0;
+    loop {
+        while let Some(frame) = decoder.next_frame().expect("only whole frames") {
+            if frame.payload.as_ref() == b"\x00\x02answer" {
+                assert!(old_frames < OLD_FRAMES, "the old session wasn't cut off");
+                old.shutdown();
+                old.join().expect("join");
+                new.shutdown();
+                new.join().expect("join");
+                return;
+            }
+            assert_eq!(frame.payload.len(), 16_000);
+            old_frames += 1;
+        }
+        let n = head_unit.read(&mut buf).expect("head unit read");
+        assert!(n > 0, "unexpected EOF");
+        decoder.push(buf.get(..n).expect("read length"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_link_ends_with_the_connection_and_a_waiting_session_hears_of_it() {
+    let (link, mut head_unit) = usb_stream_pair();
+    let (first, first_rx) = spawn_on(&link);
+    head_unit
+        .write_all(&control_frame(VERSION_REQUEST))
+        .expect("head unit write");
+    assert_eq!(expect_message(&first_rx).payload, VERSION_REQUEST);
+    first.shutdown();
+    first.join().expect("join");
+
+    let (waiting, waiting_rx) = spawn_on(&link);
+    head_unit.shutdown(Shutdown::Write).expect("unplug");
+    assert!(matches!(
+        expect_single_closed(&waiting_rx),
+        CloseReason::Eof
+    ));
+    assert!(!link.is_alive());
+    // The fd is closed as well, so the accessory could be opened again.
+    assert_eq!(head_unit.read(&mut [0u8; 16]).expect("read"), 0);
+    waiting.join().expect("join");
+
+    let err = Transport::spawn_on_link(
+        &link,
+        new_shared_tls(),
+        TransportConfig::default(),
+        event_channel().0,
+    )
+    .expect_err("no session on a dead link");
+    assert!(matches!(err, TransportError::Io(_)), "{err:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn usb_link_closes_the_fd_once_nobody_needs_it() {
+    // Closed as soon as read() returns: when the head unit sends something ...
+    let (link, mut head_unit) = usb_stream_pair();
+    let (only, _rx) = spawn_on(&link);
+    drop(link);
+    only.shutdown();
+    only.join().expect("join");
+    head_unit
+        .write_all(&control_frame(VERSION_REQUEST))
+        .expect("head unit write");
+    assert_eq!(head_unit.read(&mut [0u8; 16]).expect("read"), 0);
+
+    // ... or is unplugged, even if no session ever ran.
+    let (link, mut head_unit) = usb_stream_pair();
+    assert!(link.is_alive());
+    head_unit.shutdown(Shutdown::Write).expect("unplug");
+    assert_eq!(head_unit.read(&mut [0u8; 16]).expect("read"), 0);
+    let started = Instant::now();
+    while link.is_alive() {
+        assert!(
+            started.elapsed() < TEST_TIMEOUT,
+            "the link never heard of it"
         );
+        thread::yield_now();
     }
 }
 
@@ -1098,7 +1381,8 @@ fn spawn_with_closer_runs_closer_once_and_unblocks_reader() {
     let closer_calls = Arc::new(AtomicUsize::new(0));
     let closer_calls_ref = Arc::clone(&closer_calls);
 
-    let (handle, rx) = Transport::spawn_with_closer(
+    let (events, rx) = event_channel();
+    let handle = Transport::spawn_with_closer(
         reader,
         server,
         new_shared_tls(),
@@ -1107,6 +1391,7 @@ fn spawn_with_closer_runs_closer_once_and_unblocks_reader() {
             closer_calls_ref.fetch_add(1, Ordering::SeqCst);
             let _ = closer_stream.shutdown(TcpShutdown::Both);
         }),
+        events,
     )
     .expect("spawn_with_closer");
 
@@ -1139,7 +1424,8 @@ fn spawn_tcp_shutdown_unblocks_reader_while_peer_stays_open() {
     let peer = TcpStream::connect(addr).expect("connect peer");
     let (server, _) = listener.accept().expect("accept");
 
-    let (handle, rx) = Transport::spawn_tcp(server, new_shared_tls(), TransportConfig::default())
+    let (events, rx) = event_channel();
+    let handle = Transport::spawn_tcp(server, new_shared_tls(), TransportConfig::default(), events)
         .expect("spawn_tcp");
 
     handle.shutdown();
@@ -1159,4 +1445,52 @@ fn spawn_tcp_shutdown_unblocks_reader_while_peer_stays_open() {
 
     // Peer stays open until after join() completes.
     drop(peer);
+}
+
+/// A head unit that never stops sending.
+struct FloodReader {
+    frame: Bytes,
+}
+
+impl Read for FloodReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.frame.len().min(buf.len());
+        buf[..n].copy_from_slice(&self.frame[..n]);
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_flood_nobody_reads_does_not_fill_memory_or_block_shutdown() {
+    const PAYLOAD: usize = 8 * 1024;
+    let frame = Frame {
+        channel: 0,
+        kind: aap_core::framing::FrameKind::Single,
+        control: false,
+        encrypted: false,
+        payload: Bytes::from(vec![0; PAYLOAD]),
+    };
+    let reader = FloodReader {
+        frame: frame.encode().expect("encode"),
+    };
+    let (handle, rx) = spawn_transport(
+        reader,
+        SinkWriter,
+        new_shared_tls(),
+        TransportConfig::default(),
+    )
+    .expect("spawn transport");
+
+    // Without a limit this would be gigabytes by now.
+    thread::sleep(Duration::from_millis(300));
+    handle.shutdown();
+    let reason = handle.join().expect("join while messages are waiting");
+    assert!(matches!(reason, CloseReason::ReceiverDropped), "{reason}");
+
+    let mut waiting = 0;
+    while let TransportEvent::Message(msg) = recv_event(&rx) {
+        waiting += msg.payload.len();
+    }
+    assert!(waiting <= 2 * 1024 * 1024, "{waiting} bytes were waiting");
+    assert!(waiting >= PAYLOAD);
 }

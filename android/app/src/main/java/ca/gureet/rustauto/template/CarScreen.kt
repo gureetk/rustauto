@@ -36,10 +36,10 @@ data class CarScreen(
     /** One line for logcat. */
     fun describe(): String = buildString {
         append(template)
-        header?.title?.let { append(" \"").append(it).append('"') }
+        if (header?.title != null) append(" with a title")
         list?.let { append(", ").append(it.rows.count { r -> !r.section }).append(" rows") }
         if (search != null) append(", search")
-        message?.let { append(", message \"").append(it.text.take(40)).append('"') }
+        message?.let { append(", message of ").append(it.text.length).append(" characters") }
         if (buttons.isNotEmpty()) append(", ").append(buttons.size).append(" buttons")
         if (actions.isNotEmpty()) append(", ").append(actions.size).append(" actions")
         if (mapActions.isNotEmpty()) append(", ").append(mapActions.size).append(" map buttons")
@@ -88,7 +88,7 @@ data class ScreenAction(
         ActionKind.BACK -> "back"
         ActionKind.APP_ICON -> "app icon"
         ActionKind.PAN -> "pan"
-        ActionKind.CUSTOM -> title?.let { "\"$it\"" } ?: "button $handle"
+        ActionKind.CUSTOM -> "button $handle"
     }
 }
 

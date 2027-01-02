@@ -12,17 +12,36 @@
 //!    frames against `max_unacked`, rejects out-of-window or unfocused frames
 //!    without dropping or queuing silently, and sends codec config (SPS/PPS)
 //!    without consuming credits.
+//!    Head units on newer protocol versions send no acknowledgements
+//!    ([`VideoChannel::expect_no_acks`]); there a frame counts as in flight
+//!    until the transport has written it, so a slow connection still holds the
+//!    phone back.
+//! 5. Restarting the stream on request ([`VideoChannel::restart`]): it stops,
+//!    and [`RESTART_GAP`] later starts again with a new session id, without
+//!    giving up video focus. [`VideoChannel::recover`] does the same when the
+//!    phone's encoder failed.
+//! 6. Asking for focus back while the head unit shows its own screen
+//!    ([`VideoChannel::projected_focus_request`]).
 
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use aap_proto::wifi;
 use bytes::Bytes;
+use prost::Message as _;
 
 use crate::av::{self, AvMessage, FocusKind};
 use crate::error::SessionError;
 use crate::framing::MessageFlags;
 use crate::session::{CloseCause, SessionEvent, SessionOutput, SessionState, VideoConfigInfo};
+use crate::wire_fields::hex;
 use crate::writer::{OutgoingMessage, Priority};
+
+/// How long a restart leaves between stopping the stream and starting the next
+/// one. The head unit gets time to put its decoder away, and frames the old
+/// encoder still had on their way die out instead of landing in the new
+/// stream ahead of its keyframe.
+pub const RESTART_GAP: Duration = Duration::from_millis(500);
 
 /// Lifecycle state of the sans-I/O [`VideoChannel`] state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,6 +54,12 @@ pub enum VideoState {
     Focused,
     /// Focus lost; paused until a subsequent `VIDEO_FOCUS_INDICATION(FOCUSED)`.
     Unfocused,
+    /// Stopped by [`VideoChannel::restart`] or [`VideoChannel::recover`] while focused; the next
+    /// [`VideoChannel::tick`] at or after `start_at` starts a new stream.
+    Restarting {
+        /// When the new stream may start.
+        start_at: Instant,
+    },
     /// Permanently closed (setup failed or session closed/shutting down).
     Closed,
 }
@@ -46,10 +71,20 @@ impl fmt::Display for VideoState {
             Self::AwaitingFocus => "AwaitingFocus",
             Self::Focused => "Focused",
             Self::Unfocused => "Unfocused",
+            Self::Restarting { .. } => "Restarting",
             Self::Closed => "Closed",
         };
         f.write_str(name)
     }
+}
+
+/// Why [`VideoChannel`] starts a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StartCause {
+    /// The head unit gave video focus, asked for or not.
+    Focus { unrequested: bool },
+    /// [`VideoChannel::restart`], after its gap.
+    Restart,
 }
 
 /// Reason a producer-submitted [`crate::session::SessionInput::VideoFrame`] was
@@ -116,6 +151,10 @@ pub struct VideoChannel {
     current_session_id: Option<i32>,
     in_flight: u32,
     last_emitted_available: u32,
+    /// Whether the head unit acknowledges frames. If not, `in_flight` counts
+    /// the frames the transport hasn't written yet, whichever stream they
+    /// belong to, so it carries over from one stream to the next.
+    acks: bool,
     /// Latest focus the head unit announced before `SETUP_RESPONSE` arrived.
     /// Applied once setup completes instead of being thrown away.
     early_focus: Option<FocusKind>,
@@ -143,15 +182,49 @@ impl VideoChannel {
             current_session_id: None,
             in_flight: 0,
             last_emitted_available: 0,
+            acks: true,
             early_focus: None,
             session_mismatch_logged: false,
         };
         // Field 1 of SETUP_REQUEST is the media codec type, not the config
         // index (see `av::media_codec`). The config index goes in START.
         let setup_req = video.control_msg(&AvMessage::SetupRequest(wifi::AvChannelSetupRequest {
-            config_index: av::media_codec::VIDEO_H264_BP,
+            config_index: video.config.codec.to_wire(),
         }));
         (video, vec![SessionOutput::Send(setup_req)])
+    }
+
+    /// The head unit won't acknowledge frames: a credit comes back when the
+    /// frame is written ([`Self::on_frame_written`]). Called right after
+    /// [`Self::open`].
+    pub fn expect_no_acks(&mut self) {
+        self.acks = false;
+    }
+
+    /// Whether the head unit acknowledges frames.
+    #[must_use]
+    pub const fn acks(&self) -> bool {
+        self.acks
+    }
+
+    /// The transport wrote a frame. That frees its credit if the head unit
+    /// doesn't acknowledge frames, and means nothing otherwise.
+    pub fn on_frame_written(&mut self) -> Vec<SessionOutput> {
+        let mut outputs = Vec::new();
+        if !self.acks {
+            self.in_flight = self.in_flight.saturating_sub(1);
+            self.emit_window_if_changed(&mut outputs);
+        }
+        outputs
+    }
+
+    /// Forgets the frames of a stream that is over: the head unit won't
+    /// acknowledge them any more. Without acknowledgements they are still
+    /// waiting to be written.
+    const fn forget_in_flight(&mut self) {
+        if self.acks {
+            self.in_flight = 0;
+        }
     }
 
     /// Logical AAP channel id of this video channel.
@@ -201,6 +274,13 @@ impl VideoChannel {
         self.in_flight
     }
 
+    /// Whether the stream is focused with every credit in flight, so no frame
+    /// can go out until the head unit acknowledges one.
+    #[must_use]
+    pub const fn window_is_full(&self) -> bool {
+        matches!(self.state, VideoState::Focused) && self.in_flight >= self.max_unacked
+    }
+
     /// Number of free frame credits currently available (`0` when not focused).
     #[must_use]
     pub const fn available_credits(&self) -> u32 {
@@ -231,6 +311,91 @@ impl VideoChannel {
         )
     }
 
+    /// The `VIDEO_FOCUS_REQUEST` that asks the head unit to show rustauto
+    /// again (projected focus), or `None` unless this channel is waiting for
+    /// focus: the head unit is showing its own screen, or hasn't answered the
+    /// first request yet.
+    ///
+    /// It's the same request that starts video after setup. A head unit that
+    /// agrees answers with a `VIDEO_FOCUS_INDICATION` that starts a new
+    /// stream; one that doesn't keeps its own screen.
+    #[must_use]
+    pub fn projected_focus_request(&self) -> Option<OutgoingMessage> {
+        matches!(
+            self.state,
+            VideoState::Unfocused | VideoState::AwaitingFocus
+        )
+        .then(|| self.control_msg(&Self::projected_focus()))
+    }
+
+    fn projected_focus() -> AvMessage {
+        // TODO: verify against DHU: whether VIDEO_FOCUS_REQUEST accepts
+        // focus_reason = NONE (0) and disp_index = None (or requires disp_index = Some(0)).
+        AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+            disp_index: None,
+            focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
+            focus_reason: wifi::video_focus_reason::Enum::None as i32,
+        })
+    }
+
+    /// Stops the stream and, [`RESTART_GAP`] later, starts it again
+    /// ([`Self::tick`]) with a new session id and a new encoder, for a head
+    /// unit whose picture is stuck. Focus is kept, and nothing else in the
+    /// session changes.
+    ///
+    /// Also asks for projected focus, in case the head unit is showing
+    /// something else while it still counts rustauto as focused. One that is
+    /// showing rustauto answers with the focus it already gave.
+    ///
+    /// Returns no outputs (and does nothing) unless this channel is focused,
+    /// so asking again during the gap is ignored.
+    pub fn restart(&mut self, now: Instant) -> Vec<SessionOutput> {
+        let mut outputs = self.recover(now);
+        if !outputs.is_empty() {
+            outputs.push(SessionOutput::Send(
+                self.media_msg(&Self::projected_focus()),
+            ));
+        }
+        outputs
+    }
+
+    /// [`Self::restart`] without the request for focus, for a restart nobody
+    /// pressed a button for: the head unit may be showing its backup camera
+    /// while it still counts rustauto as focused.
+    pub fn recover(&mut self, now: Instant) -> Vec<SessionOutput> {
+        if self.state != VideoState::Focused {
+            return Vec::new();
+        }
+        tracing::info!(
+            channel = self.channel,
+            session = self.current_session_id,
+            in_flight = self.in_flight,
+            "restarting the picture: stopping the video stream"
+        );
+        self.state = VideoState::Restarting {
+            start_at: now.checked_add(RESTART_GAP).unwrap_or(now),
+        };
+        self.current_session_id = None;
+        self.forget_in_flight();
+        let mut outputs = vec![
+            SessionOutput::Send(self.stop_msg()),
+            SessionOutput::Event(SessionEvent::VideoPaused),
+        ];
+        self.emit_window_if_changed(&mut outputs);
+        outputs
+    }
+
+    /// Starts the new stream once a [`Self::restart`]'s gap is over. Called on
+    /// every session tick; returns no outputs otherwise.
+    pub fn tick(&mut self, now: Instant) -> Vec<SessionOutput> {
+        match self.state {
+            VideoState::Restarting { start_at } if now >= start_at => {
+                self.start_session(StartCause::Restart)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Feeds one incoming decrypted channel-specific (`control = false`) video
     /// message payload into the state machine.
     pub fn handle_message(
@@ -243,6 +408,9 @@ impl VideoChannel {
             AvMessage::SetupResponse(resp) => self.on_setup_response(resp, session_state),
             AvMessage::VideoFocusIndication(ind) => Ok(self.on_focus_indication(ind)),
             AvMessage::MediaAck(ack) => Ok(self.on_media_ack(ack)),
+            AvMessage::UpdateUiConfigRequest(config) => Ok(self.on_ui_config_request(config)),
+            // Only the phone sends these; nothing to act on.
+            AvMessage::UpdateUiConfigReply(_) => Ok(VideoStep::empty()),
             AvMessage::Unknown { id, .. } => {
                 tracing::warn!(
                     channel = self.channel,
@@ -263,6 +431,8 @@ impl VideoChannel {
     ///
     /// - Returns [`SessionError::VideoNotReady`] before focus/start or while
     ///   unfocused/closed.
+    /// - During a restart's gap, returns no outputs: the frame comes from the
+    ///   encoder the restart is replacing, so it goes with its stream.
     /// - Both codec config and frames consume one credit, because head units
     ///   ACK `AV_MEDIA_INDICATION` as well as timestamped media. Either returns
     ///   [`SessionError::VideoWindowFull`] if `in_flight >= max_unacked`,
@@ -277,6 +447,13 @@ impl VideoChannel {
         timestamp_us: u64,
         codec_config: bool,
     ) -> Result<Vec<SessionOutput>, SessionError> {
+        if matches!(self.state, VideoState::Restarting { .. }) {
+            tracing::debug!(
+                channel = self.channel,
+                "discarding a frame of the stream that is being restarted"
+            );
+            return Ok(Vec::new());
+        }
         if self.state != VideoState::Focused {
             return Err(SessionError::VideoNotReady);
         }
@@ -304,18 +481,16 @@ impl VideoChannel {
     pub fn stop(&mut self) -> Vec<SessionOutput> {
         let mut outputs = Vec::new();
         if self.state == VideoState::Focused {
-            outputs.push(SessionOutput::Send(self.control_msg(
-                &AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
-            )));
+            outputs.push(SessionOutput::Send(self.stop_msg()));
             self.state = VideoState::Closed;
             self.current_session_id = None;
-            self.in_flight = 0;
+            self.forget_in_flight();
             outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
             self.emit_window_if_changed(&mut outputs);
         } else {
             self.state = VideoState::Closed;
             self.current_session_id = None;
-            self.in_flight = 0;
+            self.forget_in_flight();
         }
         outputs
     }
@@ -325,7 +500,7 @@ impl VideoChannel {
     pub fn mark_closed(&mut self) {
         self.state = VideoState::Closed;
         self.current_session_id = None;
-        self.in_flight = 0;
+        self.forget_in_flight();
     }
 
     fn on_setup_response(
@@ -397,7 +572,7 @@ impl VideoChannel {
                     "applying video focus (projected) received before SETUP_RESPONSE"
                 );
                 return Ok(VideoStep {
-                    outputs: self.start_session(true),
+                    outputs: self.start_session(StartCause::Focus { unrequested: true }),
                     close: None,
                 });
             }
@@ -409,21 +584,20 @@ impl VideoChannel {
                     "head unit reported native focus before SETUP_RESPONSE; waiting for focus"
                 );
                 self.state = VideoState::Unfocused;
-                return Ok(VideoStep::empty());
+                return Ok(VideoStep {
+                    outputs: vec![SessionOutput::Event(SessionEvent::NativeScreen {
+                        transient: false,
+                    })],
+                    close: None,
+                });
             }
             Some(FocusKind::Unknown) | None => {}
         }
 
-        // TODO: verify against DHU: whether VIDEO_FOCUS_REQUEST accepts
-        // focus_reason = NONE (0) and disp_index = None (or requires disp_index = Some(0)).
-        let focus_req = self.control_msg(&AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
-            disp_index: None,
-            focus_mode: wifi::video_focus_mode::Enum::Focused as i32,
-            focus_reason: wifi::video_focus_reason::Enum::None as i32,
-        }));
-
         Ok(VideoStep {
-            outputs: vec![SessionOutput::Send(focus_req)],
+            outputs: vec![SessionOutput::Send(
+                self.control_msg(&Self::projected_focus()),
+            )],
             close: None,
         })
     }
@@ -469,8 +643,19 @@ impl VideoChannel {
                 );
                 VideoStep::empty()
             }
+            FocusKind::Projected if matches!(self.state, VideoState::Restarting { .. }) => {
+                tracing::debug!(
+                    channel = self.channel,
+                    focus_mode = ind.focus_mode,
+                    unrequested = ind.unrequested,
+                    "ignoring projected VIDEO_FOCUS_INDICATION during a restart; the stream is about to start"
+                );
+                VideoStep::empty()
+            }
             FocusKind::Projected => VideoStep {
-                outputs: self.start_session(ind.unrequested),
+                outputs: self.start_session(StartCause::Focus {
+                    unrequested: ind.unrequested,
+                }),
                 close: None,
             },
             FocusKind::Native => VideoStep {
@@ -481,37 +666,82 @@ impl VideoChannel {
         }
     }
 
-    fn start_session(&mut self, unrequested: bool) -> Vec<SessionOutput> {
+    /// Newer head units send the margins and insets to draw with once video
+    /// has focus, and expect the phone to confirm them. The ones from service
+    /// discovery stay in use; the log has the bytes in case they differ.
+    fn on_ui_config_request(&self, config: Bytes) -> VideoStep {
+        let elements = wifi::UiConfig::decode(config.clone())
+            .map(|ui| ui.car_elements)
+            .ok();
+        tracing::info!(
+            channel = self.channel,
+            ?elements,
+            "head unit UI config: {}; confirming it",
+            hex(&config)
+        );
+        if config.is_empty() || self.state == VideoState::Closed {
+            return VideoStep::empty();
+        }
+        VideoStep {
+            // Behind the START it belongs to.
+            outputs: vec![SessionOutput::Send(
+                self.media_msg(&AvMessage::UpdateUiConfigReply(config)),
+            )],
+            close: None,
+        }
+    }
+
+    fn start_session(&mut self, cause: StartCause) -> Vec<SessionOutput> {
         let session_id = self.allocate_session_id();
         self.current_session_id = Some(session_id);
-        self.in_flight = 0;
+        self.forget_in_flight();
         self.state = VideoState::Focused;
         self.session_mismatch_logged = false;
 
-        tracing::info!(
-            channel = self.channel,
-            session = session_id,
-            config = self.config_index,
-            max_unacked = self.max_unacked,
-            unrequested,
-            "video focus granted; starting video session {session_id}"
-        );
-
-        let start_msg = self.control_msg(&AvMessage::StartIndication(
-            wifi::AvChannelStartIndication {
-                session: session_id,
-                config: self.config_index,
-            },
-        ));
+        let start = AvMessage::StartIndication(wifi::AvChannelStartIndication {
+            session: session_id,
+            config: self.config_index,
+        });
+        match cause {
+            StartCause::Focus { unrequested } => {
+                tracing::info!(
+                    channel = self.channel,
+                    session = session_id,
+                    config = self.config_index,
+                    codec = ?self.config.codec,
+                    max_unacked = self.max_unacked,
+                    unrequested,
+                    "video focus granted; starting video session {session_id}"
+                );
+            }
+            StartCause::Restart => {
+                tracing::info!(
+                    channel = self.channel,
+                    session = session_id,
+                    config = self.config_index,
+                    max_unacked = self.max_unacked,
+                    "restarting the picture: starting video session {session_id}"
+                );
+            }
+        }
 
         let mut outputs = vec![
-            SessionOutput::Send(start_msg),
+            // In the same queue as the previous stream's frames and STOP, which
+            // must go first.
+            SessionOutput::Send(self.media_msg(&start)),
             SessionOutput::Event(SessionEvent::VideoStarted {
                 config: self.config.clone(),
                 max_unacked: self.max_unacked,
             }),
             SessionOutput::Event(SessionEvent::KeyframeNeeded),
         ];
+        if self.available_credits() == 0 {
+            // The previous stream's frames still take up the whole window,
+            // which VideoStarted presents as free.
+            outputs.push(SessionOutput::Event(SessionEvent::VideoWindow {
+                available: 0,
+            }));
+        }
         self.emit_window_if_changed(&mut outputs);
         outputs
     }
@@ -519,9 +749,10 @@ impl VideoChannel {
     fn pause(&mut self, focus_mode: i32, unrequested: bool) -> Vec<SessionOutput> {
         let was_focused = self.state == VideoState::Focused;
         let was_awaiting_focus = self.state == VideoState::AwaitingFocus;
+        let was_unfocused = self.state == VideoState::Unfocused;
         self.state = VideoState::Unfocused;
         self.current_session_id = None;
-        self.in_flight = 0;
+        self.forget_in_flight();
 
         tracing::info!(
             channel = self.channel,
@@ -535,18 +766,31 @@ impl VideoChannel {
         if was_focused {
             // TODO: verify against DHU: whether STOP_INDICATION should be
             // sent when losing focus on a native VIDEO_FOCUS_INDICATION.
-            outputs.push(SessionOutput::Send(self.control_msg(
-                &AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
-            )));
+            outputs.push(SessionOutput::Send(self.stop_msg()));
         }
         if was_focused || was_awaiting_focus {
             outputs.push(SessionOutput::Event(SessionEvent::VideoPaused));
+        }
+        if !was_unfocused {
+            outputs.push(SessionOutput::Event(SessionEvent::NativeScreen {
+                transient: focus_mode == av::NATIVE_TRANSIENT,
+            }));
         }
         self.emit_window_if_changed(&mut outputs);
         outputs
     }
 
     fn on_media_ack(&mut self, ack: wifi::AvMediaAckIndication) -> VideoStep {
+        if !self.acks {
+            // Its credits already came back when the frames were written.
+            tracing::debug!(
+                channel = self.channel,
+                session = ack.session,
+                value = ack.value,
+                "ignoring AV_MEDIA_ACK_INDICATION: this protocol version doesn't use them"
+            );
+            return VideoStep::empty();
+        }
         if self.state != VideoState::Focused {
             tracing::debug!(
                 channel = self.channel,
@@ -593,7 +837,12 @@ impl VideoChannel {
             }
         }
 
-        if ack.value > self.in_flight {
+        // An ACK always acknowledges at least one frame. A head unit that
+        // leaves the count out (it decodes as 0) would otherwise never hand a
+        // credit back, and the stream would stop for good once the window
+        // filled.
+        let acked = ack.value.max(1);
+        if acked > self.in_flight {
             tracing::warn!(
                 channel = self.channel,
                 session = ack.session,
@@ -603,7 +852,7 @@ impl VideoChannel {
             );
         }
 
-        self.in_flight = self.in_flight.saturating_sub(ack.value);
+        self.in_flight = self.in_flight.saturating_sub(acked);
         let mut outputs = Vec::new();
         self.emit_window_if_changed(&mut outputs);
         VideoStep {
@@ -639,6 +888,14 @@ impl VideoChannel {
         }
     }
 
+    /// `STOP_INDICATION`, behind the frames still queued rather than ahead of
+    /// them: a frame arriving after STOP belongs to no stream, or to the next.
+    fn stop_msg(&self) -> OutgoingMessage {
+        self.media_msg(&AvMessage::StopIndication(wifi::AvChannelStopIndication {}))
+    }
+
+    /// A message that must keep its place among the frames: the frames
+    /// themselves, and the START and STOP around them.
     fn media_msg(&self, msg: &AvMessage) -> OutgoingMessage {
         OutgoingMessage {
             channel: self.channel,
@@ -655,7 +912,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::session::{VideoFps, VideoResolution};
+    use crate::session::{VideoCodec, VideoFps, VideoResolution};
 
     fn sample_config() -> VideoConfigInfo {
         VideoConfigInfo {
@@ -663,8 +920,12 @@ mod tests {
             fps: VideoFps::Fps30,
             margin_width: 0,
             margin_height: 0,
+            margin_left: 0,
+            margin_top: 0,
+            covered: crate::session::CoveredEdges::default(),
             dpi: 160,
             additional_depth: None,
+            codec: VideoCodec::H264,
         }
     }
 
@@ -745,7 +1006,7 @@ mod tests {
         let start_sends = sends(&focus_step.outputs);
         assert_eq!(start_sends.len(), 1);
         let start_msg = start_sends.first().expect("start ind");
-        assert_eq!(start_msg.priority, Priority::Control);
+        assert_eq!(start_msg.priority, Priority::Video);
         let AvMessage::StartIndication(start) =
             av::decode(&start_msg.payload).expect("decode start")
         else {
@@ -768,6 +1029,60 @@ mod tests {
         ));
 
         (video, start.session)
+    }
+
+    #[test]
+    fn setup_names_the_codec_of_the_chosen_config() {
+        let config = VideoConfigInfo {
+            codec: VideoCodec::H265,
+            ..sample_config()
+        };
+        let (_, outputs) = VideoChannel::open(1, 0, config);
+        assert_eq!(
+            av::decode(&sends(&outputs).first().expect("setup").payload).expect("decode"),
+            AvMessage::SetupRequest(wifi::AvChannelSetupRequest { config_index: 7 })
+        );
+    }
+
+    #[test]
+    fn a_ui_config_is_confirmed_behind_the_start() {
+        let (mut video, _) = setup_and_focus(2);
+        let config = [0x0a, 0x02, 0x20, 0x00];
+        let request = av::encode(&AvMessage::UpdateUiConfigRequest(Bytes::copy_from_slice(
+            &config,
+        )));
+        let step = video
+            .handle_message(&request, SessionState::Ready)
+            .expect("ui config");
+        assert!(step.close.is_none());
+        let sent = sends(&step.outputs);
+        assert_eq!(sent.len(), 1);
+        let reply = sent.first().expect("reply");
+        assert_eq!(reply.priority, Priority::Video);
+        assert_eq!(&reply.payload[..], &[0x80, 0x0a, 0x0a, 0x02, 0x20, 0x00]);
+
+        // Without a config there is nothing to confirm.
+        let step = video
+            .handle_message(&[0x80, 0x09], SessionState::Ready)
+            .expect("empty ui config");
+        assert!(step.outputs.is_empty());
+    }
+
+    #[test]
+    fn a_ui_config_lists_what_the_car_draws_itself() {
+        for wire in [&[0x28, 0x01, 0x28, 0x05][..], &[0x2a, 0x02, 0x01, 0x05]] {
+            let ui = wifi::UiConfig::decode(wire).expect("decodes");
+            assert_eq!(ui.car_elements, [1, 5]);
+        }
+    }
+
+    /// The request for `focus_mode`, 1 being projected.
+    fn focus_request(focus_mode: i32) -> AvMessage {
+        AvMessage::VideoFocusRequest(wifi::VideoFocusRequest {
+            disp_index: None,
+            focus_mode,
+            focus_reason: 0,
+        })
     }
 
     fn focus_ind(mode: i32, unrequested: bool) -> Vec<u8> {
@@ -886,7 +1201,11 @@ mod tests {
         let step = video
             .handle_message(&ok_setup_resp(4), SessionState::Ready)
             .expect("setup");
-        assert!(step.outputs.is_empty());
+        assert!(sends(&step.outputs).is_empty());
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [SessionEvent::NativeScreen { transient: false }]
+        ));
         assert_eq!(video.state(), VideoState::Unfocused);
 
         let step = video
@@ -938,11 +1257,14 @@ mod tests {
             decoded_sends(&step.outputs).as_slice(),
             [AvMessage::StopIndication(_)]
         ));
-        assert!(
-            events(&step.outputs)
-                .iter()
-                .any(|e| matches!(e, SessionEvent::VideoPaused))
-        );
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [
+                SessionEvent::VideoPaused,
+                SessionEvent::NativeScreen { transient: true },
+                SessionEvent::VideoWindow { available: 0 },
+            ]
+        ));
 
         let step = video
             .handle_message(&focus_ind(4, true), SessionState::Ready)
@@ -1169,6 +1491,26 @@ mod tests {
     }
 
     #[test]
+    fn ack_without_a_count_frees_one_credit() {
+        // A head unit that leaves the count out sends a value that decodes as 0.
+        let (mut video, session_id) = setup_and_focus(1);
+        video
+            .submit_frame(Bytes::from_static(&[0, 0, 1, 0x65, 0x88]), 100, false)
+            .expect("frame");
+        assert!(video.window_is_full());
+
+        let ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session: session_id,
+            value: 0,
+        }));
+        video
+            .handle_message(&ack, SessionState::Ready)
+            .expect("ack without a count");
+        assert_eq!(video.in_flight(), 0);
+        assert!(!video.window_is_full());
+    }
+
+    #[test]
     fn frames_rejected_before_start_when_window_full_and_when_unfocused() {
         // Before setup response -> VideoNotReady.
         let (mut video, _) = VideoChannel::open(2, 0, sample_config());
@@ -1269,6 +1611,7 @@ mod tests {
             events(&pause_step.outputs).as_slice(),
             [
                 SessionEvent::VideoPaused,
+                SessionEvent::NativeScreen { transient: false },
                 SessionEvent::VideoWindow { available: 0 }
             ]
         ));
@@ -1328,6 +1671,323 @@ mod tests {
             .expect("stale ack ignored");
         assert!(stale_step.outputs.is_empty());
         assert_eq!(video.in_flight(), 1);
+    }
+
+    #[test]
+    fn without_acks_a_written_frame_frees_its_credit() {
+        let (mut video, session) = setup_and_focus(2);
+        video.expect_no_acks();
+        let frame = Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]);
+        for ts in [100, 200] {
+            video.submit_frame(frame.clone(), ts, false).expect("room");
+        }
+        assert!(video.window_is_full());
+        assert!(matches!(
+            video.submit_frame(frame.clone(), 300, false),
+            Err(SessionError::VideoWindowFull { .. })
+        ));
+
+        // A head unit that acknowledges them anyway changes nothing.
+        let ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session,
+            value: 2,
+        }));
+        let step = video
+            .handle_message(&ack, SessionState::Ready)
+            .expect("ack ignored");
+        assert!(step.outputs.is_empty());
+        assert!(video.window_is_full());
+
+        assert!(matches!(
+            events(&video.on_frame_written()).as_slice(),
+            [SessionEvent::VideoWindow { available: 1 }]
+        ));
+        video.submit_frame(frame, 300, false).expect("room again");
+    }
+
+    #[test]
+    fn without_acks_unwritten_frames_still_count_after_a_restart() {
+        let t0 = Instant::now();
+        let (mut video, _) = setup_and_focus(2);
+        video.expect_no_acks();
+        let frame = Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]);
+        for ts in [100, 200] {
+            video.submit_frame(frame.clone(), ts, false).expect("room");
+        }
+
+        video.restart(t0);
+        let out = video.tick(t0 + RESTART_GAP);
+        assert!(matches!(
+            events(&out).as_slice(),
+            [
+                SessionEvent::VideoStarted { .. },
+                SessionEvent::KeyframeNeeded,
+                SessionEvent::VideoWindow { available: 0 }
+            ]
+        ));
+        for available in [1, 2] {
+            assert!(matches!(
+                events(&video.on_frame_written()).as_slice(),
+                [SessionEvent::VideoWindow { available: now }] if *now == available
+            ));
+        }
+        assert!(video.on_frame_written().is_empty());
+    }
+
+    #[test]
+    fn with_acks_a_written_frame_is_still_in_flight() {
+        let (mut video, _) = setup_and_focus(2);
+        video
+            .submit_frame(Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]), 100, false)
+            .expect("room");
+        assert!(video.on_frame_written().is_empty());
+        assert_eq!(video.in_flight(), 1);
+    }
+
+    #[test]
+    fn restart_stops_the_stream_and_starts_a_new_one_after_the_gap() {
+        let t0 = Instant::now();
+        let (mut video, session1) = setup_and_focus(2);
+        // The window is full: the head unit stopped confirming frames.
+        for ts in [100, 200] {
+            video
+                .submit_frame(Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]), ts, false)
+                .expect("frame");
+        }
+        assert!(video.window_is_full());
+
+        let out = video.restart(t0);
+        assert_eq!(
+            decoded_sends(&out),
+            vec![
+                AvMessage::StopIndication(wifi::AvChannelStopIndication {}),
+                focus_request(1),
+            ]
+        );
+        assert!(matches!(
+            events(&out).as_slice(),
+            [SessionEvent::VideoPaused]
+        ));
+        assert_eq!(video.available_credits(), 0);
+        assert!(!video.window_is_full());
+
+        // During the gap: the old encoder's last frames are discarded without
+        // an error, its late ACKs count for nothing, and a second press or a
+        // repeated focus grant changes nothing.
+        for codec_config in [false, true] {
+            let late = video
+                .submit_frame(
+                    Bytes::from_static(&[0, 0, 1, 0x41, 0x9a]),
+                    300,
+                    codec_config,
+                )
+                .expect("a frame of the old stream is no error");
+            assert!(late.is_empty());
+        }
+        assert!(video.restart(t0 + RESTART_GAP / 2).is_empty());
+        let ack = av::encode(&AvMessage::MediaAck(wifi::AvMediaAckIndication {
+            session: session1,
+            value: 2,
+        }));
+        for msg in [ack.to_vec(), focus_ind(1, false)] {
+            let step = video
+                .handle_message(&msg, SessionState::Ready)
+                .expect("message during the gap");
+            assert!(step.outputs.is_empty());
+        }
+        assert!(video.tick(t0).is_empty());
+        assert!(
+            video
+                .tick(t0 + RESTART_GAP - Duration::from_millis(1))
+                .is_empty()
+        );
+
+        // After it: a new session id, an empty window, and a keyframe.
+        let out = video.tick(t0 + RESTART_GAP);
+        assert_eq!(video.state(), VideoState::Focused);
+        let session2 = video.current_session_id().expect("new session");
+        assert!(session2 > session1);
+        assert_eq!(
+            decoded_sends(&out),
+            vec![AvMessage::StartIndication(wifi::AvChannelStartIndication {
+                session: session2,
+                config: 0,
+            })]
+        );
+        assert!(matches!(
+            events(&out).as_slice(),
+            [
+                SessionEvent::VideoStarted { max_unacked: 2, .. },
+                SessionEvent::KeyframeNeeded,
+                SessionEvent::VideoWindow { available: 2 },
+            ]
+        ));
+        assert!(
+            video.tick(t0 + RESTART_GAP * 2).is_empty(),
+            "starts only once"
+        );
+
+        // An ACK for the old stream that arrives even later frees nothing.
+        video
+            .submit_frame(Bytes::from_static(&[0, 0, 1, 0x65, 0x88]), 400, false)
+            .expect("first frame of the new stream");
+        video
+            .handle_message(&ack, SessionState::Ready)
+            .expect("late ack");
+        assert_eq!(video.in_flight(), 1);
+    }
+
+    #[test]
+    fn restart_keeps_stop_and_start_in_order_with_the_frames() {
+        // Control messages overtake queued video. A frame that arrived after
+        // STOP, or a START that overtook it, would confuse the head unit.
+        let t0 = Instant::now();
+        let (mut video, _) = setup_and_focus(2);
+        let mut out = video.restart(t0);
+        out.extend(video.tick(t0 + RESTART_GAP));
+        assert!(matches!(
+            decoded_sends(&out).as_slice(),
+            [
+                AvMessage::StopIndication(_),
+                AvMessage::VideoFocusRequest(_),
+                AvMessage::StartIndication(_)
+            ]
+        ));
+        assert!(sends(&out).iter().all(|m| m.priority == Priority::Video));
+    }
+
+    #[test]
+    fn restart_does_nothing_unless_video_is_streaming() {
+        let t0 = Instant::now();
+        let (mut video, _) = VideoChannel::open(2, 0, sample_config());
+        assert!(video.restart(t0).is_empty());
+        video
+            .handle_message(&ok_setup_resp(2), SessionState::Ready)
+            .expect("setup");
+        assert!(video.restart(t0).is_empty());
+        assert_eq!(video.state(), VideoState::AwaitingFocus);
+
+        // The head unit is showing its own screen: it isn't ours to restart.
+        let (mut video, _) = setup_and_focus(2);
+        video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("native");
+        assert!(video.restart(t0).is_empty());
+        assert_eq!(video.state(), VideoState::Unfocused);
+
+        video.mark_closed();
+        assert!(video.restart(t0).is_empty());
+        assert!(video.tick(t0 + RESTART_GAP).is_empty());
+    }
+
+    #[test]
+    fn recovering_restarts_the_stream_without_asking_for_the_screen() {
+        let t0 = Instant::now();
+        let (mut video, session1) = setup_and_focus(2);
+        let out = video.recover(t0);
+        assert_eq!(
+            decoded_sends(&out),
+            vec![AvMessage::StopIndication(wifi::AvChannelStopIndication {})]
+        );
+        assert!(video.recover(t0).is_empty(), "already restarting");
+        let out = video.tick(t0 + RESTART_GAP);
+        assert!(matches!(
+            decoded_sends(&out).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+        assert!(video.current_session_id() > Some(session1));
+
+        // The head unit is showing its own screen, such as a camera.
+        video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("native");
+        assert!(video.recover(t0).is_empty());
+        assert_eq!(video.state(), VideoState::Unfocused);
+    }
+
+    #[test]
+    fn losing_focus_or_stopping_during_a_restart_calls_it_off() {
+        let t0 = Instant::now();
+        let (mut video, _) = setup_and_focus(2);
+        video.restart(t0);
+        let step = video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("native");
+        // STOP and VideoPaused already went out.
+        assert!(sends(&step.outputs).is_empty());
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [SessionEvent::NativeScreen { transient: false }]
+        ));
+        assert_eq!(video.state(), VideoState::Unfocused);
+        assert!(video.tick(t0 + RESTART_GAP).is_empty());
+        // It starts when the head unit gives focus back, as usual.
+        let step = video
+            .handle_message(&focus_ind(1, true), SessionState::Ready)
+            .expect("projected");
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+
+        video.restart(t0);
+        assert!(video.stop().is_empty());
+        assert_eq!(video.state(), VideoState::Closed);
+        assert!(video.tick(t0 + RESTART_GAP).is_empty());
+    }
+
+    #[test]
+    fn the_screen_can_be_asked_for_only_while_waiting_for_it() {
+        let (mut video, _) = VideoChannel::open(2, 0, sample_config());
+        assert!(video.projected_focus_request().is_none(), "before setup");
+        video
+            .handle_message(&ok_setup_resp(2), SessionState::Ready)
+            .expect("setup");
+        // The first request may have been lost on the head unit: ask again.
+        assert!(video.projected_focus_request().is_some());
+
+        video
+            .handle_message(&focus_ind(1, false), SessionState::Ready)
+            .expect("projected");
+        assert!(video.projected_focus_request().is_none(), "streaming");
+
+        // The head unit switches to its own screen by itself, says so twice,
+        // and is asked for the screen back.
+        let step = video
+            .handle_message(&focus_ind(2, true), SessionState::Ready)
+            .expect("native");
+        assert!(matches!(
+            events(&step.outputs).as_slice(),
+            [
+                SessionEvent::VideoPaused,
+                SessionEvent::NativeScreen { transient: false },
+                SessionEvent::VideoWindow { available: 0 },
+            ]
+        ));
+        let step = video
+            .handle_message(&focus_ind(2, false), SessionState::Ready)
+            .expect("native again");
+        assert!(step.outputs.is_empty());
+        let request = video.projected_focus_request().expect("a request");
+        assert_eq!(request.channel, 2);
+        assert_eq!(request.priority, Priority::Control);
+        assert_eq!(
+            av::decode(&request.payload).expect("AV message"),
+            focus_request(1)
+        );
+
+        // It agrees, and video starts as it does the first time.
+        let step = video
+            .handle_message(&focus_ind(1, false), SessionState::Ready)
+            .expect("projected");
+        assert!(matches!(
+            decoded_sends(&step.outputs).as_slice(),
+            [AvMessage::StartIndication(_)]
+        ));
+        assert!(video.projected_focus_request().is_none());
+
+        video.mark_closed();
+        assert!(video.projected_focus_request().is_none(), "closed");
     }
 
     #[test]

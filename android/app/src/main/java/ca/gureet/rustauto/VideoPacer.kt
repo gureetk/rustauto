@@ -148,8 +148,6 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
 
     fun isStreaming(): Boolean = lock.withLock { streaming && !closed }
 
-    fun currentFps(): Int = lock.withLock { fps }
-
     fun effectiveDrawCredits(): Int = lock.withLock { effectiveDrawCreditsLocked() }
 
     fun effectiveSubmitCredits(): Int = lock.withLock { effectiveSubmitCreditsLocked() }
@@ -177,6 +175,9 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
             return false
         }
         if (effectiveDrawCreditsLocked() > 0) {
+            // An empty encoder has nothing to output, however long ago the last
+            // frame was (unchanged frames are left out): its time starts now.
+            if (drawnNotSubmitted == 0) lastProgressNanos = now
             drawnNotSubmitted += 1
             return true
         }
@@ -202,30 +203,15 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
     }
 
     /**
-     * Attempts to reserve a credit right before passing an encoded output buffer
-     * to `nativeSubmitVideo`.
+     * Reserves a credit right before passing an encoded output buffer to
+     * `nativeSubmitVideo`. Blocks until one is available, the stream
+     * pauses/closes, or [timeoutMs] elapses.
      *
      * For regular frames (`codecConfig == false`), moves one reservation from
      * [drawnNotSubmitted] to [submittedNotReflected]. For codec config buffers
      * (`codecConfig == true`), accounts for the extra credit consumed by
      * `AV_MEDIA_INDICATION` without consuming the pending draw reservation for
      * the accompanying IDR frame.
-     */
-    fun tryReserveSubmit(codecConfig: Boolean): Boolean = lock.withLock {
-        if (!streaming || closed || effectiveSubmitCreditsLocked() <= 0) {
-            return false
-        }
-        if (!codecConfig) {
-            drawnNotSubmitted = (drawnNotSubmitted - 1).coerceAtLeast(0)
-        }
-        submittedNotReflected += 1
-        changed.signalAll()
-        true
-    }
-
-    /**
-     * Blocks until a submit credit is available, the stream pauses/closes, or
-     * [timeoutMs] elapses.
      */
     fun awaitSubmitPermit(
         codecConfig: Boolean,
@@ -277,6 +263,22 @@ class VideoPacer(private val clock: () -> Long = System::nanoTime) {
                 } else {
                     changed.await()
                 }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    /**
+     * Blocks up to [timeoutNanos] while there's nothing to draw into, until
+     * the session closes, [wakeCondition] returns `true` or something changes.
+     * Free credits don't end the wait, unlike in [awaitDrawOrWake].
+     */
+    fun awaitWake(timeoutNanos: Long, wakeCondition: () -> Boolean) {
+        lock.withLock {
+            if (closed || wakeCondition()) return
+            try {
+                changed.awaitNanos(timeoutNanos)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             }

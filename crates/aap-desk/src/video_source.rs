@@ -1,16 +1,16 @@
-//! Paced H.264 video producer thread and live video statistics for `aap-desk`.
+//! Paced H.264 video producer thread for `aap-desk`.
 //!
 //! Feeds a parsed Annex B clip ([`crate::annexb::ParsedStream`]) into a running
-//! session via [`aap_core::runner::CommandSender`]:
+//! session via [`aap_core::events::EventSender`]:
 //! - Waits for `VideoStarted` / `KeyframeNeeded`, sends SPS+PPS codec config
 //!   (`codec_config: true`, which uses one credit like a frame), then streams
 //!   access units starting at the next IDR at the configured frame rate with
 //!   monotonic microsecond timestamps.
 //! - Loops the clip seamlessly.
-//! - Paces strictly to the head unit's credit window (`VideoWindow`): waits on
-//!   a `Condvar` when 0 credits are available (no busy loop) and never skips a
-//!   due frame, except after `KeyframeNeeded` where it skips forward to the
-//!   next IDR.
+//! - Sends one frame at a time and only while the session reports free credits
+//!   (`VideoWindow`), so the session alone counts them: waits on a `Condvar`
+//!   otherwise (no busy loop) and never skips a due frame, except after
+//!   `KeyframeNeeded` where it skips forward to the next IDR.
 //! - Stops cleanly on `VideoPaused` (waiting for focus return) and exits on
 //!   session close.
 
@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use aap_core::runner::CommandSender;
+use aap_core::events::EventSender;
 use aap_core::session::{SessionInput, VideoConfigInfo};
 
 use crate::annexb::ParsedStream;
@@ -31,21 +31,22 @@ struct VideoControlState {
     fps_override: Option<u32>,
     streaming: bool,
     fps: u32,
-    session_window: u32,
-    prev_reported_window: u32,
-    unprocessed_sends: u32,
+    /// Free credits, as the session last reported them.
+    window: u32,
+    /// A frame is on its way to the session, which hasn't answered yet.
+    waiting: bool,
     needs_keyframe: bool,
     pending_start_keyframe: bool,
     closed: bool,
 }
 
 impl VideoControlState {
-    const fn effective_credits(&self) -> u32 {
-        self.session_window.saturating_sub(self.unprocessed_sends)
+    const fn can_send(&self) -> bool {
+        self.streaming && self.window > 0 && !self.waiting
     }
 }
 
-/// Shared synchronization handle between the desk session event loop and the
+/// Shared synchronization handle between the session and the
 /// video producer thread.
 #[derive(Debug, Clone)]
 pub struct VideoControl {
@@ -62,9 +63,8 @@ impl VideoControl {
                     fps_override,
                     streaming: false,
                     fps: fps_override.unwrap_or(FALLBACK_FPS).max(1),
-                    session_window: 0,
-                    prev_reported_window: 0,
-                    unprocessed_sends: 0,
+                    window: 0,
+                    waiting: false,
                     needs_keyframe: false,
                     pending_start_keyframe: false,
                     closed: false,
@@ -86,9 +86,8 @@ impl VideoControl {
             .max(1);
         state.streaming = true;
         state.fps = fps;
-        state.session_window = max_unacked;
-        state.prev_reported_window = max_unacked;
-        state.unprocessed_sends = 0;
+        state.window = max_unacked;
+        state.waiting = false;
         state.needs_keyframe = true;
         state.pending_start_keyframe = true;
         self.inner.1.notify_all();
@@ -111,9 +110,8 @@ impl VideoControl {
     pub fn on_video_paused(&self) {
         let mut state = self.lock();
         state.streaming = false;
-        state.session_window = 0;
-        state.prev_reported_window = 0;
-        state.unprocessed_sends = 0;
+        state.window = 0;
+        state.waiting = false;
         state.pending_start_keyframe = false;
         self.inner.1.notify_all();
     }
@@ -124,24 +122,19 @@ impl VideoControl {
         if !state.streaming {
             return;
         }
-        if available < state.prev_reported_window {
-            let consumed = state.prev_reported_window.saturating_sub(available);
-            state.unprocessed_sends = state.unprocessed_sends.saturating_sub(consumed);
+        // Only an accepted frame makes the window smaller; ACKs make it larger.
+        if available < state.window {
+            state.waiting = false;
         }
-        state.prev_reported_window = available;
-        state.session_window = available;
-        if state.effective_credits() > 0 {
-            self.inner.1.notify_all();
-        }
+        state.window = available;
+        self.inner.1.notify_all();
     }
 
     /// Handles [`aap_core::session::SessionEvent::VideoFrameRejected`].
     pub fn on_video_frame_rejected(&self) {
         let mut state = self.lock();
-        state.unprocessed_sends = state.unprocessed_sends.saturating_sub(1);
-        if state.streaming && state.effective_credits() > 0 {
-            self.inner.1.notify_all();
-        }
+        state.waiting = false;
+        self.inner.1.notify_all();
     }
 
     /// Signals the producer thread to exit permanently.
@@ -158,18 +151,18 @@ impl VideoControl {
 }
 
 /// Spawns the background `"desk-video"` producer thread that streams `stream`
-/// into `cmd_tx` according to `control`.
+/// into `events` according to `control`.
 pub fn spawn_video_producer(
     stream: Arc<ParsedStream>,
     control: VideoControl,
-    cmd_tx: CommandSender,
+    events: EventSender,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("desk-video".to_owned())
-        .spawn(move || run_video_producer(&stream, &control, &cmd_tx))
+        .spawn(move || run_video_producer(&stream, &control, &events))
 }
 
-fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &CommandSender) {
+fn run_video_producer(stream: &ParsedStream, control: &VideoControl, events: &EventSender) {
     if stream.access_units.is_empty() {
         tracing::warn!("video producer started with empty access-unit list; exiting");
         return;
@@ -190,7 +183,7 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
                 if !state.streaming {
                     next_frame_at = None;
                 }
-                if state.streaming && state.effective_credits() > 0 {
+                if state.can_send() {
                     break;
                 }
                 state = control
@@ -212,12 +205,9 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
             if let Some(ref cc) = stream.codec_config {
                 // Codec config uses a credit like a frame: head units ACK it.
                 // Phase 1 guaranteed at least one free credit.
-                {
-                    let mut state = control.lock();
-                    state.unprocessed_sends = state.unprocessed_sends.saturating_add(1);
-                }
-                if cmd_tx
-                    .send(SessionInput::VideoFrame {
+                control.lock().waiting = true;
+                if events
+                    .command(SessionInput::VideoFrame {
                         data: cc.clone(),
                         timestamp_us: 0,
                         codec_config: true,
@@ -257,16 +247,16 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
             }
         }
 
-        // Phase 4: reserve one credit under lock and send the next access unit.
+        // Phase 4: send the next access unit.
         let fps = {
             let mut state = control.lock();
             if state.closed {
                 return;
             }
-            if !state.streaming || state.effective_credits() == 0 || state.needs_keyframe {
+            if !state.can_send() || state.needs_keyframe {
                 continue;
             }
-            state.unprocessed_sends = state.unprocessed_sends.saturating_add(1);
+            state.waiting = true;
             state.fps.max(1)
         };
 
@@ -277,8 +267,8 @@ fn run_video_producer(stream: &ParsedStream, control: &VideoControl, cmd_tx: &Co
         let timestamp_us = u64::try_from(send_time.saturating_duration_since(epoch).as_micros())
             .unwrap_or(u64::MAX);
 
-        if cmd_tx
-            .send(SessionInput::VideoFrame {
+        if events
+            .command(SessionInput::VideoFrame {
                 data: au.data.clone(),
                 timestamp_us,
                 codec_config: false,

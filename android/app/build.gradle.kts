@@ -13,7 +13,8 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0"
+        // CI says which build it is, so an exported log does too.
+        versionName = "0.1.0-" + providers.environmentVariable("RUSTAUTO_BUILD").orElse("local").get()
     }
 
     buildTypes {

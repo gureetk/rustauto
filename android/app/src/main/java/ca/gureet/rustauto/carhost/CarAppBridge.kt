@@ -22,6 +22,8 @@ import androidx.car.app.ICarApp
 import androidx.car.app.IOnDoneCallback
 import androidx.car.app.ISurfaceCallback
 import androidx.car.app.OnDoneCallback
+import androidx.car.app.SessionInfo
+import androidx.car.app.SessionInfoIntentEncoder
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.OnCheckedChangeDelegate
 import androidx.car.app.model.OnClickDelegate
@@ -34,12 +36,15 @@ import androidx.car.app.navigation.model.NavigationTemplate
 import androidx.car.app.navigation.model.Trip
 import androidx.car.app.serialization.Bundleable
 import androidx.car.app.versioning.CarAppApiLevels
+import ca.gureet.rustauto.LogNames
+import ca.gureet.rustauto.compositor.MapFrame
 import ca.gureet.rustauto.compositor.PixelRect
 import ca.gureet.rustauto.compositor.VideoGeometry
 import ca.gureet.rustauto.overlay.NavDisplay
 import ca.gureet.rustauto.template.CarScreen
 import ca.gureet.rustauto.template.MapGesture
 import ca.gureet.rustauto.template.TemplateTap
+import java.util.UUID
 import kotlin.math.min
 
 /**
@@ -63,9 +68,12 @@ import kotlin.math.min
  * which calls the template's listeners in the app, as Android Auto does.
  *
  * If the app's process dies, Android restarts it (the binding uses
- * `BIND_AUTO_CREATE`) and the bridge runs the handshake again.
+ * `BIND_AUTO_CREATE`) and the bridge runs the handshake again. An app that
+ * hasn't sent its first template [START_TIMEOUT_MS] after binding is
+ * reported as not answering; if it answers later after all, it carries on.
  *
- * Not here yet: touch on the map, and more than one app at a time.
+ * Gestures on the map go to the app too ([sendMapGesture]). One bridge hosts
+ * one app; switching apps makes a new one.
  *
  * Main thread only. Binder callbacks are posted to the main thread.
  */
@@ -73,6 +81,8 @@ class CarAppBridge(
     private val context: Context,
     private val target: ComponentName,
     private val listener: Listener,
+    /** Host the app's session for the instrument cluster, the driver display, instead of the main screen's. */
+    private val driverDisplay: Boolean = false,
 ) {
     interface Listener {
         /** Progress or a problem, for the car screen and the phone UI. Main thread. */
@@ -88,6 +98,12 @@ class CarAppBridge(
          */
         fun onNavigation(display: NavDisplay?)
 
+        /** The app started or stopped navigating a route, or stopped altogether. Main thread. */
+        fun onNavigating(active: Boolean)
+
+        /** The next turn of the app's route changed, or there's none (null). Main thread. */
+        fun onTurn(turn: CarTurn?)
+
         /**
          * The app's current screen, or null when it has none (it stopped).
          * Called after every template fetch, often with an equal screen.
@@ -101,15 +117,31 @@ class CarAppBridge(
 
     private val main = Handler(Looper.getMainLooper())
 
+    /** A new id for each bridge, so that a new one never gets the session an old one is leaving. */
+    private val sessionInfo =
+        if (driverDisplay) SessionInfo(SessionInfo.DISPLAY_TYPE_CLUSTER, UUID.randomUUID().toString()) else null
+
     private var bound = false
     private var stopped = false
     private var rebinds = 0
+
+    /** The app hasn't started in time: it may hang without its process dying, which Android wouldn't report. */
+    private val startTimeout = Runnable {
+        if (stopped) return@Runnable
+        log("no first template in ${START_TIMEOUT_MS / 1000} s, ${if (connection == null) "not bound" else "bound"}")
+        listener.onStatus("${label()} isn't answering. Force stop it on the phone to restart it.", true)
+    }
 
     // Per connection; reset when the app's process goes away.
     private var connection: Connection? = null
 
     private var surface: Surface? = null
     private var geometry: VideoGeometry? = null
+
+    /** What the app is told about its surface. */
+    private data class SurfaceSize(val width: Int, val height: Int, val dpi: Int)
+
+    private var surfaceSize: SurfaceSize? = null
 
     /** Day or night for the app's map and screens; null follows the phone's theme. */
     private var night: Boolean? = null
@@ -129,7 +161,7 @@ class CarAppBridge(
         var appManager: IAppManager? = null
         var surfaceCallback: ISurfaceCallback? = null
         var created = false
-        var sentGeometry: VideoGeometry? = null
+        var sentSize: SurfaceSize? = null
         var sentVisible: Rect? = null
         var sentStable: Rect? = null
         var lastTemplate: String? = null
@@ -141,7 +173,7 @@ class CarAppBridge(
     }
 
     private val events: HostBinders.Events = object : HostBinders.Events {
-        override fun startCarApp(intent: Intent?) = post { log("app called startCarApp($intent), ignored") }
+        override fun startCarApp(intent: Intent?) = post { log("app called startCarApp(${intent?.action}), ignored") }
 
         override fun getHost(type: String?): IBinder? {
             val binder = when (type) {
@@ -162,7 +194,7 @@ class CarAppBridge(
         override fun invalidate() = post { connection?.let { conn -> guarded("getTemplate") { fetchTemplate(conn) } } }
 
         override fun showToast(text: CharSequence?, duration: Int) = post {
-            log("app toast: \"$text\"")
+            log("app toast (${text?.length ?: 0} characters)")
             val shown = text?.toString()?.trim().orEmpty()
             if (shown.isNotEmpty() && !stopped) listener.onToast(shown, long = duration == TOAST_LONG)
         }
@@ -175,7 +207,9 @@ class CarAppBridge(
             log("app called navigationStarted")
             connection?.let { conn ->
                 conn.navigating = true
+                listener.onNavigating(true)
                 publishNavigation(conn)
+                publishTurn(conn)
             }
         }
 
@@ -183,6 +217,7 @@ class CarAppBridge(
             log("app called navigationEnded")
             connection?.let { conn ->
                 conn.navigating = false
+                listener.onNavigating(false)
                 conn.trip = null
                 publishNavigation(conn)
             }
@@ -198,7 +233,7 @@ class CarAppBridge(
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             if (stopped) return
-            log("bound to ${name.flattenToShortString()}")
+            log("bound to ${LogNames.component(name)}")
             val conn = Connection(ICarApp.Stub.asInterface(service))
             connection = conn
             guarded("getAppInfo") { requestAppInfo(conn) }
@@ -209,8 +244,10 @@ class CarAppBridge(
             log("app process went away; Android will restart it")
             connection = null
             listener.onNavigation(null)
+            listener.onNavigating(false)
             listener.onScreen(null)
             listener.onStatus("${label()} stopped, restarting it…", true)
+            watchStart()
         }
 
         override fun onBindingDied(name: ComponentName) {
@@ -218,6 +255,7 @@ class CarAppBridge(
             log("binding died")
             connection = null
             listener.onNavigation(null)
+            listener.onNavigating(false)
             listener.onScreen(null)
             unbind()
             if (rebinds < MAX_REBINDS) {
@@ -231,23 +269,28 @@ class CarAppBridge(
 
         override fun onNullBinding(name: ComponentName) {
             log("the app returned no binder from onBind")
+            main.removeCallbacks(startTimeout)
+            // Android keeps even a refused connection until it's unbound.
+            unbind()
             listener.onStatus("${label()} refused to connect", true)
         }
     }
 
     fun start() {
-        log("hosting ${target.flattenToShortString()} as ${context.packageName}, host API level ${CarAppApiLevels.getLatest()}")
+        log("hosting ${LogNames.component(target)} as ${context.packageName}, host API level ${CarAppApiLevels.getLatest()}")
         listener.onStatus("Starting ${label()}…", false)
         bind()
     }
 
     /**
      * Gives the app [surface] to draw into, sized for [geometry]'s visible
-     * area. Call again if the head unit's video config changes.
+     * area, or bigger if [frame] says so. The app is still told that the
+     * screen is the visible area. Call again if either changes.
      */
-    fun setSurface(surface: Surface, geometry: VideoGeometry) {
+    fun setSurface(surface: Surface, geometry: VideoGeometry, frame: MapFrame) {
         if (stopped) return
         this.surface = surface
+        this.surfaceSize = SurfaceSize(frame.width, frame.height, geometry.dpi)
         val old = this.geometry
         this.geometry = geometry
         val conn = connection ?: return
@@ -322,6 +365,7 @@ class CarAppBridge(
             return
         }
         stopped = true
+        main.removeCallbacks(startTimeout)
         val conn = connection
         connection = null
         var finished = false
@@ -338,12 +382,12 @@ class CarAppBridge(
             }
         }
         val callback = conn?.surfaceCallback
-        val sent = conn?.sentGeometry
+        val sent = conn?.sentSize
         val sentSurface = surface
         if (callback != null && sent != null && sentSurface != null) {
             try {
                 callback.onSurfaceDestroyed(
-                    Bundleable.create(SurfaceContainer(sentSurface, sent.content.width, sent.content.height, sent.dpi)),
+                    Bundleable.create(SurfaceContainer(sentSurface, sent.width, sent.height, sent.dpi)),
                     object : IOnDoneCallback.Stub() {
                         override fun getInterfaceVersion(): Int = IOnDoneCallback.VERSION
                         override fun onSuccess(response: Bundleable?) = post(finish)
@@ -360,21 +404,40 @@ class CarAppBridge(
         }
     }
 
-    private fun bind() {
+    /** Names the app, and for the driver display its screen: Android then gives each session a binder of its own. */
+    private fun appIntent(): Intent {
         val intent = Intent(CarApps.ACTION_CAR_APP_SERVICE).setComponent(target)
-        bound = try {
+        sessionInfo?.let { SessionInfoIntentEncoder.encode(it, intent) }
+        return intent
+    }
+
+    private fun bind() {
+        val intent = appIntent()
+        val accepted = try {
             context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
         } catch (e: SecurityException) {
             log("bindService threw $e")
             false
         }
-        if (!bound) {
+        bound = true
+        if (accepted) {
+            watchStart()
+        } else {
             log("bindService returned false")
+            // Android keeps the connection even when it refuses to bind.
+            unbind()
             listener.onStatus("Can't reach ${label()}. Is it still installed?", true)
         }
     }
 
+    /** Gives the app [START_TIMEOUT_MS] from now to send its first template. */
+    private fun watchStart() {
+        main.removeCallbacks(startTimeout)
+        main.postDelayed(startTimeout, START_TIMEOUT_MS)
+    }
+
     private fun unbind() {
+        main.removeCallbacks(startTimeout)
         if (bound) runCatching { context.unbindService(serviceConnection) }
         bound = false
     }
@@ -399,6 +462,10 @@ class CarAppBridge(
                     )
                     return@done
                 }
+                if (driverDisplay && level < DRIVER_DISPLAY_API_LEVEL) {
+                    fail("no driver display at API level $level", "${label()} has no map for this screen")
+                    return@done
+                }
                 handshake(conn, level)
             },
         )
@@ -417,7 +484,7 @@ class CarAppBridge(
 
     private fun create(conn: Connection) {
         val geom = geometry ?: return fail("no video geometry before onAppCreate", "Internal error: no screen size")
-        val intent = Intent(CarApps.ACTION_CAR_APP_SERVICE).setComponent(target)
+        val intent = appIntent()
         conn.app.onAppCreate(
             carHost,
             intent,
@@ -464,6 +531,7 @@ class CarAppBridge(
         val manager = conn.appManager ?: return
         manager.getTemplate(
             done(conn, "getTemplate") { result ->
+                main.removeCallbacks(startTimeout)
                 val wrapper = result as? TemplateWrapper
                 val template = wrapper?.template
                 val name = template?.javaClass?.simpleName ?: result?.javaClass?.simpleName
@@ -556,6 +624,18 @@ class CarAppBridge(
         }
         conn.trip = trip
         publishNavigation(conn)
+        publishTurn(conn)
+    }
+
+    private fun publishTurn(conn: Connection) {
+        if (!conn.alive || !conn.navigating) return
+        val turn = try {
+            conn.trip?.let { reader.turn(it) }
+        } catch (e: Exception) {
+            log("couldn't read the trip's next turn: $e")
+            null
+        }
+        listener.onTurn(turn)
     }
 
     /** Reads the turn cards from the current template and trip, and hands them to the listener. */
@@ -572,10 +652,10 @@ class CarAppBridge(
                 null
             }
         }
-        val line = display?.summary() ?: "hidden"
+        val line = display?.stage() ?: "none"
         if (line != lastNavigationLog) {
             lastNavigationLog = line
-            log("turn card: ${display?.describe() ?: "hidden"}")
+            log("guidance: $line")
         }
         listener.onNavigation(display)
     }
@@ -583,7 +663,7 @@ class CarAppBridge(
     private fun onSurfaceCallback(callback: ISurfaceCallback?) {
         val conn = connection ?: return
         conn.surfaceCallback = callback
-        conn.sentGeometry = null
+        conn.sentSize = null
         if (callback == null) {
             log("app cleared its surface callback")
             return
@@ -595,22 +675,21 @@ class CarAppBridge(
     private fun sendSurfaceIfReady(conn: Connection) {
         val callback = conn.surfaceCallback ?: return
         val surface = surface ?: return
-        val geom = geometry ?: return
-        val previous = conn.sentGeometry
-        if (previous == geom) return
-        conn.sentGeometry = geom
+        val size = surfaceSize ?: return
+        val previous = conn.sentSize
+        if (previous == size) return
+        conn.sentSize = size
         guarded("surface handoff") {
             if (previous != null) {
                 callback.onSurfaceDestroyed(
-                    Bundleable.create(SurfaceContainer(surface, previous.content.width, previous.content.height, previous.dpi)),
+                    Bundleable.create(SurfaceContainer(surface, previous.width, previous.height, previous.dpi)),
                     done(conn, "onSurfaceDestroyed"),
                 )
             }
-            val content = geom.content
-            log("sending a ${content.width}x${content.height} surface at ${geom.dpi} dpi")
+            log("sending a ${size.width}x${size.height} surface at ${size.dpi} dpi")
             listener.onSurfaceSent()
             callback.onSurfaceAvailable(
-                Bundleable.create(SurfaceContainer(surface, content.width, content.height, geom.dpi)),
+                Bundleable.create(SurfaceContainer(surface, size.width, size.height, size.dpi)),
                 done(conn, "onSurfaceAvailable"),
             )
             conn.sentVisible = null
@@ -622,9 +701,9 @@ class CarAppBridge(
     /** Sends the visible and stable areas if the app has its surface and they changed. */
     private fun sendAreas(conn: Connection) {
         val callback = conn.surfaceCallback ?: return
-        val geom = conn.sentGeometry ?: return
-        val visible = areaWithin(visibleArea, geom)
-        val stable = areaWithin(stableArea, geom)
+        val size = conn.sentSize ?: return
+        val visible = areaWithin(visibleArea, size)
+        val stable = areaWithin(stableArea, size)
         if (visible == conn.sentVisible && stable == conn.sentStable) return
         conn.sentVisible = visible
         conn.sentStable = stable
@@ -635,10 +714,9 @@ class CarAppBridge(
         }
     }
 
-    /** [area] clipped to the surface for [geometry]; the whole surface if it's unset or empty. */
-    private fun areaWithin(area: PixelRect?, geometry: VideoGeometry): Rect {
-        val content = geometry.content
-        val whole = Rect(0, 0, content.width, content.height)
+    /** [area] clipped to a surface of [size]; the whole surface if it's unset or empty. */
+    private fun areaWithin(area: PixelRect?, size: SurfaceSize): Rect {
+        val whole = Rect(0, 0, size.width, size.height)
         if (area == null) return whole
         val rect = Rect(area.left, area.top, area.right, area.bottom)
         return if (rect.intersect(whole) && !rect.isEmpty) rect else whole
@@ -675,6 +753,8 @@ class CarAppBridge(
 
     private fun fail(logLine: String, status: String) {
         log("FAIL: $logLine")
+        // This says more than the timeout would.
+        main.removeCallbacks(startTimeout)
         listener.onStatus(status, true)
     }
 
@@ -705,7 +785,10 @@ class CarAppBridge(
             val failure = runCatching { failureResponse?.get() as? FailureResponse }.getOrNull()
             val trace = failure?.stackTrace?.lineSequence()?.take(4)?.joinToString("\n    ")
             log("FAIL: $step was rejected by the app:\n    ${trace ?: "no details"}")
-            if (rejection != null) listener.onStatus(rejection, true)
+            if (rejection != null) {
+                main.removeCallbacks(startTimeout)
+                listener.onStatus(rejection, true)
+            }
         }
     }
 
@@ -722,7 +805,7 @@ class CarAppBridge(
     }
 
     private fun log(line: String) {
-        Log.i(TAG, line)
+        Log.i(TAG, if (driverDisplay) "driver display: $line" else line)
     }
 
     companion object {
@@ -731,8 +814,14 @@ class CarAppBridge(
         /** How long [stop] waits for the app to let go of its surface. */
         const val SURFACE_RELEASE_TIMEOUT_MS = 500L
 
+        /** How long the app gets from binding to its first template. Starting cold takes a few seconds. */
+        const val START_TIMEOUT_MS = 20_000L
+
         /** `CarToast.LENGTH_LONG`. */
         private const val TOAST_LONG = 1
+
+        /** The first Car App API level with sessions for the instrument cluster. */
+        private const val DRIVER_DISPLAY_API_LEVEL = 6
 
         private const val MAX_REBINDS = 3
         private const val REBIND_DELAY_MS = 1_000L

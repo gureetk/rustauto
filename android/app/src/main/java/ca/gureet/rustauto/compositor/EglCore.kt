@@ -106,6 +106,14 @@ internal class EglCore {
         EGLExt.eglPresentationTimeANDROID(display, surface, nanos)
     }
 
+    /**
+     * Makes [swapBuffers] on the current window surface replace a frame
+     * nobody has taken yet instead of waiting for it to be taken.
+     */
+    fun dontWaitForConsumer() {
+        if (!EGL14.eglSwapInterval(display, 0)) throw GlException("eglSwapInterval failed: ${eglErrorString()}")
+    }
+
     /** Posts the frame drawn into [surface]. Returns false if EGL refused it. */
     fun swapBuffers(surface: EGLSurface): Boolean = EGL14.eglSwapBuffers(display, surface)
 

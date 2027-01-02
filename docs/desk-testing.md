@@ -75,9 +75,10 @@ $ANDROID_HOME/extras/google/auto/desktop-head-unit
 
 A successful handshake through `Ready` logs each phase in order:
 
-1. `head unit VERSION_REQUEST: 1.<minor>` and `phone VERSION_RESPONSE: 1.<minor> (Match, 0x0000)`
+1. `head unit VERSION_REQUEST 1.<minor>` and `phone VERSION_RESPONSE: 1.<minor> (Match, 0x0000)`.
+   No version is refused: anything newer than 1.x gets 6.1 back
 2. `ClientHello:` with `server_name`, offered `cipher_suites`, and `signature_schemes`
-3. `AUTH_COMPLETE: OK (status 0)`
+3. `AUTH_COMPLETE: OK`
 4. `HeadUnitInfo:` with head unit name/manufacturer/model/car details, every
    advertised channel (`id` and type), and every video config (including its
    raw resolution enum value, fps, margins, and dpi)
@@ -95,7 +96,7 @@ block for review.
 If the log shows:
 
 ```text
-AUTH_COMPLETE: head unit rejected this certificate (status -3)
+AUTH_COMPLETE failed (status -3: head unit rejected the phone certificate)
 ```
 
 the TLS 1.2 handshake itself succeeded, but the DHU's application-layer
@@ -112,19 +113,40 @@ H.264 encoder + `aap-jni` + `aap-core`) against the same DHU on your PC:
 
 1. Build and install the Android app (see [`android/README.md`](../android/README.md))
    and import your certificate and key PEM files in the app.
-2. Make sure `rustauto-desk` is not running on port `5277`, then forward port
-   `5277` to the phone over `adb`:
+2. Make sure `rustauto-desk` is not running on port `5277`, then forward that
+   port to rustauto's socket on the phone over `adb`:
    ```sh
-   adb forward tcp:5277 tcp:5277
+   adb forward tcp:5277 localabstract:rustauto
    ```
-3. In the **rustauto** app on the phone, tap **Start desk mode** (listens on
-   `127.0.0.1:5277` on the phone).
+3. In the **rustauto** app on the phone, tap **Start desk mode**. The socket
+   only accepts `adb`, so no other app on the phone can pose as a car. Before
+   December 2026 it was a TCP port: if the DHU doesn't connect, check that
+   `adb forward --list` says `localabstract:rustauto`.
 4. Start the DHU on your PC:
    ```sh
    $ANDROID_HOME/extras/google/auto/desktop-head-unit
    ```
 5. Check live Rust and Kotlin logs with `adb logcat -s rustauto`. When done,
    run `adb forward --remove tcp:5277` before running `rustauto-desk` again.
+
+### Over USB, as in a car
+
+DHU 2.x can also connect as a USB accessory, which takes the same path through
+the app as a car: Android starts rustauto by itself, and there's no port to
+forward. On Windows this may need the WinUSB driver for the phone and can get
+in the way of `adb` (`adb kill-server` first helps).
+
+1. Plug the phone into the PC and start the DHU:
+   ```sh
+   $ANDROID_HOME/extras/google/auto/desktop-head-unit --usb
+   ```
+   Pick rustauto if Android asks which app to open.
+2. To check that no replug is needed, leave the cable in and try each of
+   these. Start the DHU again after each one; rustauto should come back.
+   - Type `quit` in the DHU's console. The phone's notification should say to
+     open Android Auto on the car's screen.
+   - Tap **Reconnect to the car** in the app while the DHU shows rustauto.
+   - Tap **Stop**, then **Reconnect to the car**.
 
 ## The `android-auto` crate
 

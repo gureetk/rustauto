@@ -129,10 +129,50 @@ class MediaLayoutTest {
     }
 
     @Test
+    fun theAppSwitcherSaysItIsLookingUntilTheAppsAreRead() {
+        val none = MediaModel(view = MediaView.APPS)
+        assertEquals("Looking for media apps…", layout(none.copy(appsLoading = true)).message?.title)
+        assertEquals("No media apps found", layout(none).message?.title)
+        assertNull(layout(none.copy(apps = listOf(app), appsLoading = true)).message)
+    }
+
+    @Test
     fun oneAppHasNoSwitcherAndNothingPlayingHasNoNowPlayingButton() {
         val l = layout(model(apps = listOf(app)))
         assertNotNull(l.chip)
         assertTrue(l.headerButtons.none { it.target == MediaTarget.Apps || it.target == MediaTarget.NowPlaying })
+    }
+
+    @Test
+    fun aScrolledListIsTheWholeListCutToTheScreen() {
+        // Rows, category rows and both kinds of tile, in groups of 7.
+        val styles = listOf(ItemStyle.LIST, ItemStyle.GRID, ItemStyle.CATEGORY_LIST, ItemStyle.CATEGORY_GRID)
+        val items = (0 until 70).map { i -> item("$i", styles[i / 5 % 4], group = "Group ${i / 7}") }
+        val entries = (0 until 70).map { QueueEntry(it.toLong(), "Song $it", "", null) }
+        val models = listOf(
+            model(items = items, playback = playback()),
+            model(view = MediaView.QUEUE, playback = playback()).copy(queue = entries),
+            model(view = MediaView.APPS, apps = (0 until 70).map { MediaAppEntry("app$it", "App $it", null) }),
+        )
+        for (m in models) {
+            // Tall enough to show everything at once.
+            val whole = layout(m, area = dhu.copy(height = 100_000))
+            assertEquals(0, whole.maxScroll)
+            val top = layout(m)
+            assertTrue(top.maxScroll > 0)
+            for (scroll in (0..top.maxScroll step 37) + top.maxScroll) {
+                val l = layout(m.copy(scroll = scroll))
+                val content = l.content!!
+                val expected = whole.cells
+                    .map { it.copy(rect = it.rect.copy(top = it.rect.top - scroll)) }
+                    .filter { it.rect.bottom > content.top && it.rect.top < content.bottom }
+                assertEquals("${m.view} at $scroll", expected, l.cells)
+                assertEquals(scroll, l.scroll)
+            }
+            // Past either end: the same as at the end.
+            assertEquals(layout(m.copy(scroll = top.maxScroll)), layout(m.copy(scroll = 1_000_000)))
+            assertEquals(top, layout(m.copy(scroll = -1)))
+        }
     }
 
     @Test
@@ -380,25 +420,15 @@ class MediaLayoutTest {
     }
 
     @Test
-    fun touchTapsOnReleaseAndScrollsOnDrag() {
+    fun onlyALongListScrolls() {
         val l = layout(model())
         val row = l.cells.first { it.kind == CellKind.ROW }
         val (x, y) = centre(row.rect)
-        val touch = MediaTouch()
-        assertTrue(touch.press(x, y, l))
-        assertEquals(MediaTarget.Item(row.item!!), touch.pressed)
-        assertEquals(MediaTarget.Item(row.item!!), touch.release(x, y, l))
-
-        // A drag past the slop scrolls and cancels the tap.
-        assertTrue(touch.press(x, y, l))
-        assertEquals(0, touch.drag(x, y - 4, l))
-        assertEquals(26, touch.drag(x, y - 30, l))
-        assertTrue(touch.scrolling)
-        assertNull(touch.pressed)
-        assertEquals(10, touch.drag(x, y - 40, l))
-        assertNull(touch.release(x, y - 40, l))
-
-        // Outside the media screen (the rail) isn't taken.
-        assertFalse(touch.press(10, 10, l))
+        assertEquals(MediaTarget.Item(row.item!!), l.hitTest(x, y))
+        assertTrue(l.scrollsAt(x, y))
+        val (hx, hy) = centre(l.header)
+        assertFalse(l.scrollsAt(hx, hy))
+        // Outside the media screen (the rail) isn't on it.
+        assertNull(l.hitTest(10, 10))
     }
 }

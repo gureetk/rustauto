@@ -178,32 +178,32 @@ data class MediaLayout(
 
     /** The tappable thing under ([x], [y]), [MediaTarget.Surface] elsewhere on the screen, or null outside it. */
     fun hitTest(x: Int, y: Int): MediaTarget? {
-        if (!contains(area, x, y, 0)) return null
-        keys.firstOrNull { contains(it.rect, x, y, 0) }?.let { return MediaTarget.KeyTarget(it.key) }
-        keyboard?.let { if (contains(it, x, y, 0)) return MediaTarget.Surface }
+        if (!area.contains(x, y)) return null
+        keys.firstOrNull { it.rect.contains(x, y) }?.let { return MediaTarget.KeyTarget(it.key) }
+        keyboard?.let { if (it.contains(x, y)) return MediaTarget.Surface }
         val slop = px(TOUCH_SLOP_DP).roundToInt()
-        if (contains(header, x, y, 0)) {
-            nearest(headerButtons, x, y, slop)?.let { return it.target }
-            searchBox?.let { if (contains(it, x, y, 0)) return MediaTarget.SearchBox }
-            tabs.firstOrNull { contains(it.rect, x, y, 0) }?.let { return MediaTarget.Tab(it.index) }
+        if (header.contains(x, y)) {
+            PixelRect.nearest(headerButtons, x, y, slop) { it.rect }?.let { return it.target }
+            searchBox?.let { if (it.contains(x, y)) return MediaTarget.SearchBox }
+            tabs.firstOrNull { it.rect.contains(x, y) }?.let { return MediaTarget.Tab(it.index) }
             return MediaTarget.Surface
         }
         tabRow?.let { row ->
-            if (contains(row, x, y, 0)) {
-                return tabs.firstOrNull { contains(it.rect, x, y, 0) }?.let { MediaTarget.Tab(it.index) } ?: MediaTarget.Surface
+            if (row.contains(x, y)) {
+                return tabs.firstOrNull { it.rect.contains(x, y) }?.let { MediaTarget.Tab(it.index) } ?: MediaTarget.Surface
             }
         }
-        messageButton?.let { if (contains(it, x, y, slop)) return MediaTarget.Action }
+        messageButton?.let { if (it.contains(x, y, slop)) return MediaTarget.Action }
         playback?.let { slots ->
-            nearest(slots.controls, x, y, slop)?.let { return it.target }
+            PixelRect.nearest(slots.controls, x, y, slop) { it.rect }?.let { return it.target }
             val bar = slots.progress
-            if (contains(PixelRect(bar.left, bar.top - slop, bar.width, px(SEEK_TOUCH_DP).roundToInt()), x, y, 0)) {
+            if (PixelRect(bar.left, bar.top - slop, bar.width, px(SEEK_TOUCH_DP).roundToInt()).contains(x, y)) {
                 return MediaTarget.Seek
             }
         }
         content?.let { c ->
-            if (contains(c, x, y, 0)) {
-                return cells.firstOrNull { contains(it.rect, x, y, 0) }?.target ?: MediaTarget.Surface
+            if (c.contains(x, y)) {
+                return cells.firstOrNull { it.rect.contains(x, y) }?.target ?: MediaTarget.Surface
             }
         }
         return MediaTarget.Surface
@@ -212,7 +212,7 @@ data class MediaLayout(
     /** Whether a drag at ([x], [y]) scrolls the list. */
     fun scrollsAt(x: Int, y: Int): Boolean {
         val c = content ?: return false
-        return maxScroll > 0 && contains(c, x, y, 0)
+        return maxScroll > 0 && c.contains(x, y)
     }
 
     /** Where along the progress bar [x] is, 0 to 1. */
@@ -295,9 +295,6 @@ data class MediaLayout(
         const val NARROW_COLUMN_DP = 300f
         const val SEEK_TOUCH_DP = 28f
 
-        /** At most this many of the app's custom actions show, beside the transport buttons. */
-        const val MAX_CUSTOM = 2
-
         const val MESSAGE_MAX_DP = 520f
         const val MESSAGE_TITLE_DP = 22f
         const val MESSAGE_TEXT_DP = 16f
@@ -313,10 +310,10 @@ data class MediaLayout(
         fun message(model: MediaModel): MediaMessage? {
             val name = model.app?.label ?: "The app"
             return when (model.view) {
-                MediaView.APPS -> if (model.apps.isEmpty()) {
-                    MediaMessage("No media apps found", "rustauto lists apps that work with Android Auto.")
-                } else {
-                    null
+                MediaView.APPS -> when {
+                    model.apps.isNotEmpty() -> null
+                    model.appsLoading -> MediaMessage("Looking for media apps…")
+                    else -> MediaMessage("No media apps found", "rustauto lists apps that work with Android Auto.")
                 }
                 MediaView.QUEUE -> if (model.queue.isEmpty()) MediaMessage("The queue is empty") else null
                 MediaView.PLAYBACK -> playbackMessage(model, name)
@@ -383,17 +380,6 @@ data class MediaLayout(
          */
         fun columns(width: Int, minTile: Int, gap: Int): Int =
             ((width + gap) / (minTile + gap).coerceAtLeast(1)).coerceAtLeast(1)
-
-        private fun contains(r: PixelRect, x: Int, y: Int, slop: Int): Boolean =
-            x >= r.left - slop && x < r.right + slop && y >= r.top - slop && y < r.bottom + slop
-
-        private fun nearest(buttons: List<MediaButton>, x: Int, y: Int, slop: Int): MediaButton? = buttons
-            .filter { contains(it.rect, x, y, slop) }
-            .minByOrNull {
-                val dx = (x - (it.rect.left + it.rect.width / 2)).toLong()
-                val dy = (y - (it.rect.top + it.rect.height / 2)).toLong()
-                dx * dx + dy * dy
-            }
     }
 
     /** Builds one layout; kept separate so each view reads top to bottom. */
@@ -668,56 +654,62 @@ data class MediaLayout(
 
         /** The browse view's (or search's) items as rows, tiles and group headings. */
         private fun items(body: PixelRect, items: List<BrowseItem>) {
-            val c = body
-            content = c
             val side = px(CONTENT_PADDING_DP)
-            val listWidth = min(c.width - 2 * side, px(LIST_MAX_DP)).coerceAtLeast(1)
-            val listLeft = c.left + (c.width - listWidth) / 2
-            val gridWidth = (c.width - 2 * side).coerceAtLeast(1)
-            val gridLeft = c.left + side
+            val listWidth = min(body.width - 2 * side, px(LIST_MAX_DP)).coerceAtLeast(1)
+            val listLeft = body.left + (body.width - listWidth) / 2
+            val gridWidth = (body.width - 2 * side).coerceAtLeast(1)
+            val gridLeft = body.left + side
             val gap = px(TILE_GAP_DP)
+            val cols = columns(gridWidth, px(TILE_MIN_DP), gap)
+            val tile = ((gridWidth - gap * (cols - 1)) / cols).coerceAtLeast(1)
             val playing = model.playback?.mediaId
 
-            val placed = mutableListOf<MediaCell>()
-            var y = px(8f)
-            var group: String? = null
-            var i = 0
-            while (i < items.size) {
-                val item = items[i]
-                if (item.group != null && item.group != group) {
-                    if (placed.isNotEmpty()) y += px(8f)
-                    val rect = PixelRect(listLeft, y, listWidth, px(GROUP_DP))
-                    placed += MediaCell(CellKind.GROUP, rect, null, item.group)
-                    y += rect.height
-                }
-                group = item.group
-                if (!item.style.grid) {
-                    val height = px(if (item.style.category) CATEGORY_ROW_DP else ROW_DP)
-                    val rect = PixelRect(listLeft, y, listWidth, height)
-                    placed += cell(CellKind.ROW, rect, item, playing)
-                    y += height
-                    i++
-                    continue
-                }
-                // A run of grid items in the same group.
-                var j = i
-                while (j < items.size && items[j].style.grid && items[j].group == item.group) j++
-                val run = items.subList(i, j)
-                val cols = columns(gridWidth, px(TILE_MIN_DP), gap)
-                val tile = ((gridWidth - gap * (cols - 1)) / cols).coerceAtLeast(1)
-                y += px(4f)
-                run.chunked(cols).forEach { line ->
-                    val height = line.maxOf { tileHeight(it, tile) }
-                    line.forEachIndexed { k, it ->
-                        val rect = PixelRect(gridLeft + k * (tile + gap), y, tile, tileHeight(it, tile))
-                        placed += cell(CellKind.TILE, rect, it, playing)
+            scrolled(body) { window ->
+                var y = px(8f)
+                var group: String? = null
+                var i = 0
+                while (i < items.size) {
+                    val item = items[i]
+                    if (item.group != null && item.group != group) {
+                        if (i > 0) y += px(8f)
+                        val height = px(GROUP_DP)
+                        if (window.shows(y, height)) {
+                            window.cells += MediaCell(CellKind.GROUP, window.rect(listLeft, y, listWidth, height), null, item.group)
+                        }
+                        y += height
                     }
-                    y += height + gap
+                    group = item.group
+                    if (!item.style.grid) {
+                        val height = px(if (item.style.category) CATEGORY_ROW_DP else ROW_DP)
+                        if (window.shows(y, height)) {
+                            window.cells += cell(CellKind.ROW, window.rect(listLeft, y, listWidth, height), item, playing)
+                        }
+                        y += height
+                        i++
+                        continue
+                    }
+                    // A run of grid items in the same group.
+                    var end = i
+                    while (end < items.size && items[end].style.grid && items[end].group == item.group) end++
+                    y += px(4f)
+                    while (i < end) {
+                        val lineEnd = min(i + cols, end)
+                        var height = 0
+                        for (k in i until lineEnd) height = max(height, tileHeight(items[k], tile))
+                        if (window.shows(y, height)) {
+                            for (k in i until lineEnd) {
+                                val own = tileHeight(items[k], tile)
+                                if (!window.shows(y, own)) continue
+                                val rect = window.rect(gridLeft + (k - i) * (tile + gap), y, tile, own)
+                                window.cells += cell(CellKind.TILE, rect, items[k], playing)
+                            }
+                        }
+                        y += height + gap
+                        i = lineEnd
+                    }
                 }
-                i = j
+                y + px(16f)
             }
-            y += px(16f)
-            finishScroll(c, y, placed)
         }
 
         private fun tileHeight(item: BrowseItem, tile: Int): Int =
@@ -735,62 +727,87 @@ data class MediaLayout(
         )
 
         private fun queue(body: PixelRect) {
-            content = body
             val side = px(CONTENT_PADDING_DP)
             val width = min(body.width - 2 * side, px(LIST_MAX_DP)).coerceAtLeast(1)
             val left = body.left + (body.width - width) / 2
             val height = px(QUEUE_ROW_DP)
             val active = model.playback?.activeQueueId
-            var y = px(8f)
-            val list = model.queue.map { entry ->
-                MediaCell(
-                    CellKind.QUEUE_ROW,
-                    PixelRect(left, y, width, height),
-                    MediaTarget.QueueItem(entry.id),
-                    entry.title,
-                    entry.subtitle,
-                    entry.art,
-                    current = entry.id == active,
-                ).also { y += height }
+            scrolled(body) { window ->
+                var y = px(8f)
+                for (entry in model.queue) {
+                    if (window.shows(y, height)) {
+                        window.cells += MediaCell(
+                            CellKind.QUEUE_ROW,
+                            window.rect(left, y, width, height),
+                            MediaTarget.QueueItem(entry.id),
+                            entry.title,
+                            entry.subtitle,
+                            entry.art,
+                            current = entry.id == active,
+                        )
+                    }
+                    y += height
+                }
+                y + px(16f)
             }
-            finishScroll(body, y + px(16f), list)
         }
 
         private fun apps(body: PixelRect) {
-            content = body
             val side = px(CONTENT_PADDING_DP)
             val width = (body.width - 2 * side).coerceAtLeast(1)
             val gap = px(TILE_GAP_DP)
             val cols = columns(width, px(APP_TILE_MIN_DP), gap)
             val tile = ((width - gap * (cols - 1)) / cols).coerceAtLeast(1)
             val height = px(APP_TILE_DP)
-            var y = px(12f)
-            val list = mutableListOf<MediaCell>()
-            model.apps.chunked(cols).forEach { line ->
-                line.forEachIndexed { k, app ->
-                    list += MediaCell(
-                        CellKind.APP_TILE,
-                        PixelRect(body.left + side + k * (tile + gap), y, tile, height),
-                        MediaTarget.App(app.packageName),
-                        app.label,
-                        art = app.icon,
-                        current = app.packageName == model.app?.packageName,
-                    )
+            scrolled(body) { window ->
+                var y = px(12f)
+                model.apps.chunked(cols).forEach { line ->
+                    if (window.shows(y, height)) {
+                        line.forEachIndexed { k, app ->
+                            window.cells += MediaCell(
+                                CellKind.APP_TILE,
+                                window.rect(body.left + side + k * (tile + gap), y, tile, height),
+                                MediaTarget.App(app.packageName),
+                                app.label,
+                                art = app.icon,
+                                current = app.packageName == model.app?.packageName,
+                            )
+                        }
+                    }
+                    y += height + gap
                 }
-                y += height + gap
+                y + px(8f)
             }
-            finishScroll(body, y + px(8f), list)
         }
 
-        /** Clamps the scroll to [total] pixels of cells (laid out from 0) and moves them onto [area]. */
-        private fun finishScroll(area: PixelRect, total: Int, laidOut: List<MediaCell>) {
-            maxScroll = max(0, total - area.height)
-            scroll = model.scroll.coerceIn(0, maxScroll)
-            cells = offset(area, laidOut, scroll)
+        /**
+         * Fills [body] with a list or grid. [place] goes down it from 0,
+         * making cells only for what the window shows, so dragging a long
+         * list costs little, and returns the full height. That height is what
+         * limits the scroll, so in the rare case that the scroll was past the
+         * end, it runs again from there.
+         */
+        private fun scrolled(body: PixelRect, place: (Window) -> Int) {
+            content = body
+            var window = Window(body, model.scroll.coerceAtLeast(0))
+            maxScroll = max(0, place(window) - body.height)
+            if (window.scroll > maxScroll) {
+                window = Window(body, maxScroll)
+                place(window)
+            }
+            scroll = window.scroll
+            cells = window.cells
         }
+    }
 
-        private fun offset(area: PixelRect, laidOut: List<MediaCell>, by: Int): List<MediaCell> = laidOut
-            .map { it.copy(rect = it.rect.copy(top = area.top + it.rect.top - by)) }
-            .filter { it.rect.bottom > area.top && it.rect.top < area.bottom }
+    /** What's on screen of a list in [area] scrolled by [scroll] pixels, and the [cells] made for it. */
+    private class Window(private val area: PixelRect, val scroll: Int) {
+        val cells = mutableListOf<MediaCell>()
+
+        /** Whether something [height] tall at [y] in the list is at least partly on screen. */
+        fun shows(y: Int, height: Int): Boolean = y - scroll + height > 0 && y - scroll < area.height
+
+        /** Where something at [y] in the list goes on screen. */
+        fun rect(left: Int, y: Int, width: Int, height: Int) = PixelRect(left, area.top + y - scroll, width, height)
     }
 }
