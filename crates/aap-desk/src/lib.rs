@@ -537,7 +537,7 @@ impl DeskObserver {
     fn video_summary(&self, session_end: Instant) -> VideoSummary {
         let send_rate_fps = self.first_frame_at.and_then(|start| {
             let secs = session_end.saturating_duration_since(start).as_secs_f64();
-            (secs > 0.0).then(|| self.video.frames_sent as f64 / secs)
+            (secs > 0.0).then_some(self.video.frames_sent as f64 / secs)
         });
         VideoSummary {
             send_rate_fps,
